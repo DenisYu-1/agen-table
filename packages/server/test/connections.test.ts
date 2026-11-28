@@ -197,6 +197,25 @@ describe('Personal connections', () => {
     expect(existsSync(file)).toBe(false);
   });
 
+  it('keeps the TLS mode and certificate paths of a server connection, and none for SQLite', async () => {
+    const api = await launch();
+    const tls = { tlsMode: 'verify-full', tlsCa: '/certs/ca.pem', tlsCert: '/certs/me.pem', tlsKey: '/certs/me.key' };
+    const { body: created } = await api.create({ ...mysql, ...tls });
+    expect(created).toMatchObject(tls);
+
+    // An empty path is no path, and one taken away is gone.
+    const { body: edited } = await api.update(created.id, { ...mysql, tlsMode: 'require', tlsCa: ' ' });
+    expect(edited).toEqual({ ...mysql, tlsMode: 'require', id: created.id, updatedAt: expect.any(String) });
+
+    const { body: file } = await api.create({ ...sqlite, ...tls });
+    expect(file).toEqual({ ...sqlite, id: expect.any(String), updatedAt: expect.any(String) });
+
+    expect(await api.create({ ...mysql, tlsMode: 'sometimes' })).toMatchObject({
+      status: 400,
+      body: { message: expect.stringContaining('tlsMode') },
+    });
+  });
+
   it('writes only the fields of the Engine, trimmed, and never a password', async () => {
     const api = await launch();
     const sent = { ...mysql, name: ' Shop ', user: ' ', database: '', file: '/x', id: 'mine', password: 'hunter2' };

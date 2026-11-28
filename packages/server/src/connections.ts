@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { ENGINES, SERVER_ENGINES, type Connection, type ConnectionInput } from '@agentable/shared';
+import { ENGINES, SERVER_ENGINES, TLS_MODES, type Connection, type ConnectionInput } from '@agentable/shared';
 import { httpError, newerVersionError, readText, writeJson } from './jsonFile.ts';
 
 const VERSION = 1;
 
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
-const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'file'];
+const TLS_PATHS = ['tlsCa', 'tlsCert', 'tlsKey'] as const;
+const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'file', 'tlsMode', ...TLS_PATHS];
 
 type Fields = Record<string, unknown>;
 type Data = { version?: number; connections: Connection[] };
@@ -42,6 +43,9 @@ export function inputOf(value: unknown): ConnectionInput {
   }
   const user = optional('user');
   const database = optional('database');
+  const tlsMode = TLS_MODES.find((mode) => mode === value.tlsMode);
+  if (value.tlsMode !== undefined && !tlsMode) throw new Error(`tlsMode must be one of ${TLS_MODES.join(', ')}`);
+  const paths = TLS_PATHS.map((field) => [field, optional(field)] as const).filter(([, path]) => path);
   return {
     name,
     engine: engine as Exclude<typeof engine, 'sqlite'>,
@@ -49,6 +53,8 @@ export function inputOf(value: unknown): ConnectionInput {
     port,
     ...(user && { user }),
     ...(database && { database }),
+    ...(tlsMode && { tlsMode }),
+    ...Object.fromEntries(paths),
   };
 }
 

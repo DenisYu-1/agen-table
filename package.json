@@ -14,7 +14,7 @@
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && pnpm -r typecheck",
     "depcruise": "depcruise packages scripts test e2e playwright.config.ts --config .dependency-cruiser.cjs",
-    "engines:up": "docker compose up -d --wait",
+    "engines:up": "docker compose up -d --wait && bash test/engines-tls.sh",
     "build:library": "tsx scripts/buildLibrary.ts",
     "test": "vitest run",
     "test:e2e": "pnpm build:library && pnpm --filter @agentable/app build && playwright test",

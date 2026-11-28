@@ -1,7 +1,7 @@
 import { API_PATHS, type AppInfo, type Connection, type Theme } from '@agentable/shared';
 import { useEffect, useState } from 'react';
 import { errorText, type FetchJson } from './api.ts';
-import { ConnectionPage } from './pages/ConnectionPage.tsx';
+import { ConnectionPage, type PickFile } from './pages/ConnectionPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import { SettingsPage } from './pages/SettingsPage.tsx';
 import { useTheme } from './theme.ts';
@@ -9,6 +9,11 @@ import { useTheme } from './theme.ts';
 export type AgentableProps = {
   /** The data access. It must stay the same function between renders: everything is read again when it changes. */
   fetchJson: FetchJson;
+  /**
+   * A native file picker, for the fields that take a path on the server's machine. Only a host that runs there
+   * has one to give; left out, paths are typed.
+   */
+  pickFile?: PickFile;
 } & (
   | {
       /** Left out, the theme is the one saved in the data folder. */
@@ -25,7 +30,7 @@ export type AgentableProps = {
 );
 
 /** The whole app. It fills its parent, which therefore needs a height. */
-export function Agentable({ fetchJson, theme: hostTheme, onThemeChange }: AgentableProps) {
+export function Agentable({ fetchJson, pickFile, theme: hostTheme, onThemeChange }: AgentableProps) {
   const { theme, dark, choose, error } = useTheme(fetchJson, hostTheme, onThemeChange);
   // Not in the page URL: a host owns that.
   const [page, setPage] = useState<'home' | 'settings' | { connection?: Connection }>('home');
@@ -64,6 +69,7 @@ export function Agentable({ fetchJson, theme: hostTheme, onThemeChange }: Agenta
         ) : (
           <ConnectionPage
             fetchJson={fetchJson}
+            pickFile={pickFile}
             connection={page.connection}
             onToggleTheme={toggle}
             onClose={() => setPage('home')}
