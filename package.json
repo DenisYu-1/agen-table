@@ -10,13 +10,15 @@
   },
   "scripts": {
     "dev": "tsx scripts/dev.ts",
+    "desktop": "pnpm --filter @agentable/desktop start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && pnpm -r typecheck",
     "depcruise": "depcruise packages scripts test e2e playwright.config.ts --config .dependency-cruiser.cjs",
     "engines:up": "docker compose up -d --wait",
     "test": "vitest run",
     "test:e2e": "pnpm --filter @agentable/app build && playwright test",
-    "check": "pnpm lint && pnpm typecheck && pnpm depcruise && pnpm test && pnpm test:e2e"
+    "test:desktop": "pnpm --filter @agentable/desktop test:e2e",
+    "check": "pnpm lint && pnpm typecheck && pnpm depcruise && pnpm test && pnpm test:e2e && pnpm test:desktop"
   },
   "devDependencies": {
     "@agentable/server": "workspace:*",

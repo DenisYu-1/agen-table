@@ -1,0 +1,119 @@
+import { once } from 'node:events';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { createRequire } from 'node:module';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { API_PATHS } from '@agentable/shared';
+import { _electron, test as base, expect, type ElectronApplication, type Page } from '@playwright/test';
+
+const require = createRequire(import.meta.url);
+const packageDir = join(import.meta.dirname, '..');
+const { version } = JSON.parse(readFileSync(join(packageDir, '../../package.json'), 'utf8'));
+
+const test = base.extend<{ homeDir: string; desktop: ElectronApplication; page: Page }>({
+  // eslint-disable-next-line no-empty-pattern
+  homeDir: async ({}, use) => {
+    const root = mkdtempSync(join(tmpdir(), 'agentable-desktop-e2e-'));
+    const home = join(root, 'home');
+    mkdirSync(home);
+    await use(home);
+    rmSync(root, { recursive: true, force: true });
+  },
+  desktop: async ({ homeDir }, use) => {
+    const desktop = await _electron.launch({
+      executablePath: require('electron') as string,
+      // The profile does not follow HOME everywhere (macOS), so it gets a temp folder of its own.
+      args: [packageDir, `--user-data-dir=${join(homeDir, '../profile')}`],
+      env: { ...(process.env as Record<string, string>), HOME: homeDir },
+      // Playwright passes --no-sandbox unless asked not to; the app is tested as users run it.
+      chromiumSandbox: true,
+    });
+    await use(desktop);
+    await desktop.close();
+  },
+  page: async ({ desktop }, use) => {
+    const page = await desktop.firstWindow();
+    await expect(page.getByText(`Agentable ${version}`)).toBeVisible();
+    await use(page);
+  },
+});
+
+test('opens one window whose page got the token and an answer from the server', async ({ desktop, page, homeDir }) => {
+  expect(desktop.windows()).toHaveLength(1);
+  const url = new URL(page.url());
+  expect(url.hostname).toBe('127.0.0.1');
+  // The page takes the token out of its URL, so it is not left there to be read or copied.
+  expect(url.search).toBe('');
+  expect(await page.evaluate(() => sessionStorage.getItem('agentable-token')?.length)).toBeGreaterThanOrEqual(32);
+  expect(await page.evaluate(async (path) => (await fetch(path)).status, API_PATHS.info)).toBe(401);
+  expect(existsSync(join(homeDir, '.agentable'))).toBe(true);
+});
+
+test('keeps Node out of the page', async ({ desktop, page }) => {
+  expect(await page.evaluate(() => [typeof require, typeof process, typeof module])).toEqual(
+    Array(3).fill('undefined'),
+  );
+  const preferences = await desktop.evaluate(({ BrowserWindow }) => {
+    // Not in Electron's types, but the only way to read what a window really got.
+    const contents = BrowserWindow.getAllWindows()[0]!.webContents as unknown as {
+      getLastWebPreferences(): Record<string, unknown>;
+    };
+    return contents.getLastWebPreferences();
+  });
+  expect(preferences).toMatchObject({ contextIsolation: true, nodeIntegration: false, sandbox: true });
+});
+
+test('refuses to navigate away from the app or to open another window', async ({ desktop, page }) => {
+  let requests = 0;
+  const elsewhere = createServer((_req, res) => {
+    requests++;
+    res.end('elsewhere');
+  });
+  elsewhere.listen(0, '127.0.0.1');
+  await once(elsewhere, 'listening');
+  const away = `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}/`;
+  const here = page.url();
+
+  await page.evaluate((to) => void window.open(to), away);
+  await page.evaluate((to) => void setTimeout(() => location.assign(to)), away);
+  // Nothing happens when it is refused, so there is only time to give it.
+  await page.waitForTimeout(1000);
+
+  expect(requests).toBe(0);
+  expect(page.url()).toBe(here);
+  expect(desktop.windows()).toHaveLength(1);
+  elsewhere.close();
+
+  // Its own pages are not "away".
+  await page.reload();
+  await expect(page.getByText(`Agentable ${version}`)).toBeVisible();
+});
+
+test('node:sqlite works inside the shipped Electron', async ({ desktop, homeDir }) => {
+  const result = await desktop.evaluate((_electron, file) => {
+    const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
+    const write = new DatabaseSync(file);
+    write.exec('CREATE TABLE t (name TEXT)');
+    write.prepare('INSERT INTO t VALUES (?)').run('kept');
+    write.close();
+    const read = new DatabaseSync(file);
+    const row = read.prepare('SELECT name FROM t').get();
+    read.close();
+    return { electron: process.versions.electron, name: row?.name };
+  }, join(homeDir, 'proof.sqlite'));
+
+  expect(result).toEqual({ electron: require('electron/package.json').version, name: 'kept' });
+});
+
+test('closing the window quits the app and stops the server', async ({ desktop, page }) => {
+  const { origin } = new URL(page.url());
+  const child = desktop.process();
+  const exited = once(child, 'exit');
+
+  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+
+  expect((await exited)[0]).toBe(0);
+  await expect(fetch(origin)).rejects.toThrow();
+});
