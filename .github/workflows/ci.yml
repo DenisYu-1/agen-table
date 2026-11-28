@@ -61,3 +61,18 @@ jobs:
             playwright-report/
             test-results/
           retention-days: 7
+
+  desktop:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Electron needs a display, and its sandbox needs the user namespaces Ubuntu 24.04 restricts.
+      - run: sudo apt-get update && sudo apt-get install -y xvfb
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - run: xvfb-run -a pnpm test:desktop

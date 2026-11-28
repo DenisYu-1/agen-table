@@ -4,13 +4,15 @@ All-in-one database app: an Electron Desktop app and an embeddable library (used
 
 ## Commands
 
-pnpm workspaces: `packages/{shared,server,app}`. Node 22.13+.
+pnpm workspaces: `packages/{shared,server,app,desktop}`. Node 22.13+.
 
 - `pnpm install`
 - `pnpm dev`: the app in the browser, with the server in the same process (random port and token, printed and opened). Restart after server changes; `BROWSER=none` skips opening.
+- `pnpm desktop`: builds and opens the Desktop app (Electron; data in `~/.agentable/`). The first run downloads Electron.
 - `pnpm check`: everything below, in order.
 - `pnpm lint`, `pnpm typecheck`, `pnpm depcruise` (architecture rules), `pnpm test` (Vitest).
 - `pnpm test:e2e` (builds the app, runs Playwright with system Chrome; `AGENTABLE_E2E_WORKERS` sets the worker count).
+- `pnpm test:desktop` (builds the Desktop app, runs the Electron suite with temp folders; opens windows, so headless Linux needs `xvfb-run -a`).
 
 ## Docs
 
