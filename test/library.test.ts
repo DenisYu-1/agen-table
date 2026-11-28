@@ -58,6 +58,32 @@ describe('the library tarball', () => {
     expect(JSON.parse(answer)).toEqual({ name: 'Agentable', version });
   });
 
+  // The host is run with --input-type=module, which a worker started from source text inherits.
+  it('tests a SQLite connection from its bundled server, in a worker', () => {
+    const answer = inHost(`
+      import { createServer } from 'node:http';
+      import { resolve } from 'node:path';
+      import { DatabaseSync } from 'node:sqlite';
+      import { createHandler } from 'agentable/server';
+      const file = resolve('probe.sqlite');
+      new DatabaseSync(file).exec('CREATE TABLE t (id INTEGER)');
+      const handler = createHandler({ token: 't', dataDir: 'data', homeDir: '.',
+        store: { id: 'host', label: 'Host', projectFolder: '.host' } });
+      const server = createServer(handler).listen(0, '127.0.0.1', async () => {
+        const url = 'http://127.0.0.1:' + server.address().port + '/api/test-connection';
+        const res = await fetch(url, { method: 'POST', body: JSON.stringify({ connection: { engine: 'sqlite', file } }),
+          headers: { 'x-agentable-token': 't', 'content-type': 'application/json' } });
+        console.log(await res.text());
+        server.close();
+        await handler.close();
+      });
+    `);
+    expect(JSON.parse(answer).steps).toMatchObject([
+      { id: 'open', status: 'ok' },
+      { id: 'version', status: 'ok' },
+    ]);
+  });
+
   it('has a component entry and a stylesheet that load', () => {
     const out = inHost(`
       import { createElement } from 'react';

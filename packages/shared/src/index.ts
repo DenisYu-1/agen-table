@@ -5,6 +5,8 @@ export const API_PATHS = {
   settings: '/api/settings',
   /** `GET` and `POST`; one Connection is at `<this>/<id>`, copied by `POST <this>/<id>/duplicate`. */
   connections: '/api/connections',
+  /** `POST` a `TestConnectionRequest`. */
+  testConnection: '/api/test-connection',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -51,6 +53,29 @@ export type Connection = ConnectionInput & {
 /** What `GET` on the connections path answers. */
 export interface ConnectionList {
   connections: Connection[];
+}
+
+/** What Test connection is asked to try. The name does not matter to it. */
+export interface TestConnectionRequest {
+  connection: ConnectionInput;
+  /** Typed for this test only: it is not stored. */
+  password?: string;
+}
+
+/** `open` is SQLite's, whose file has nothing to resolve, reach or sign in to. */
+export type TestStepId = 'resolve' | 'reach' | 'signIn' | 'open' | 'version';
+
+export interface TestStep {
+  id: TestStepId;
+  /** `skipped`: an earlier step failed, so this one did not run. */
+  status: 'ok' | 'failed' | 'skipped';
+  /** What was found, or why it failed. */
+  detail?: string;
+}
+
+/** The steps that apply to the Engine, in the order they run. */
+export interface TestConnectionResult {
+  steps: TestStep[];
 }
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */

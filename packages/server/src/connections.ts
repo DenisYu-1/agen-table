@@ -17,7 +17,7 @@ const isObject = (value: unknown): value is Fields =>
  * The one schema of what the user decides, for what a client sends and for what a file holds: the fields of
  * the Engine, trimmed, without the empty ones. Anything else in `value` is left out. Throws what is wrong.
  */
-function inputOf(value: unknown): ConnectionInput {
+export function inputOf(value: unknown): ConnectionInput {
   if (!isObject(value)) throw new Error('a connection must be an object');
   const optional = (field: string): string | undefined => {
     const text = value[field];

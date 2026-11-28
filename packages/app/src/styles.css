@@ -176,6 +176,13 @@
   border: 1px solid var(--color-neutral-400); border-radius: 8px; box-shadow: var(--shadow-lg); }
 .agentable .dialog::backdrop { background: color-mix(in srgb, #0d0f11 38%, transparent); }
 
+/* Test connection: beside the form, or below it where there is no room; its borders serve both. */
+.agentable .testpane { flex: 1 0 300px; display: flex; flex-direction: column; gap: 12px; padding: 16px; margin: -1px 0 0 -1px;
+  border-left: 1px solid var(--color-divider); border-top: 1px solid var(--color-divider); }
+.agentable .stepmark { width: 16px; height: 18px; flex: none; display: flex; align-items: center; justify-content: center; color: var(--color-neutral-500); }
+.agentable .stepmark.ok { color: var(--color-ok); }
+.agentable .stepmark.failed { color: var(--color-danger); }
+
 /* Last, to win over components. For the descendants of `.agentable` only, so a host's `.flex` is not touched. */
 .agentable {
   @tailwind utilities;

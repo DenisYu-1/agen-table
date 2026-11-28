@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { API_PATHS } from '@agentable/shared';
 import { _electron, test as base, expect, type ElectronApplication, type Page } from '@playwright/test';
@@ -179,6 +180,21 @@ test('node:sqlite works inside the shipped Electron', async ({ desktop, homeDir 
     isPackaged: Boolean(packaged),
     name: 'kept',
   });
+});
+
+// The main process is one bundled file: the SQLite Driver's worker has to start from inside it.
+test('tests a SQLite connection in a worker', async ({ page, homeDir }) => {
+  const file = join(homeDir, 'probe.sqlite');
+  new DatabaseSync(file).exec('CREATE TABLE t (id INTEGER)');
+
+  await page.getByRole('button', { name: 'New connection' }).click();
+  await page.getByRole('button', { name: /^SQLite/ }).click();
+  await page.getByRole('textbox', { name: 'File' }).fill(file);
+  await page.getByRole('button', { name: 'Test connection' }).click();
+
+  await expect(page.getByRole('complementary', { name: 'Connection test' }).getByRole('status')).toHaveText(
+    'The connection works.',
+  );
 });
 
 test('closing the window quits the app and stops the server', async ({ desktop, page }) => {

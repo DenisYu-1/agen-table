@@ -2,6 +2,7 @@ import { API_PATHS, ENGINES, type Connection, type ConnectionInput, type Engine 
 import { X } from 'lucide-react';
 import { useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
+import { TestPane, useConnectionTest } from '../components/TestPane.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
 
@@ -102,20 +103,28 @@ function Details({
   });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  // Apart from the values: it is for Test connection only, and is not saved.
+  const [password, setPassword] = useState('');
+  const test = useConnectionTest(fetchJson);
   const bind = (field: keyof typeof values) => ({
     value: values[field],
-    onChange: (event: { target: { value: string } }) => setValues({ ...values, [field]: event.target.value }),
+    onChange: (event: { target: { value: string } }) => {
+      setValues({ ...values, [field]: event.target.value });
+      // A result is about what was tried; the name was no part of it.
+      if (field !== 'name') test.reset();
+    },
   });
+  const input = (): ConnectionInput => {
+    const { name, host, port, user, database, file } = values;
+    return engine === 'sqlite' ? { name, engine, file } : { name, engine, host, port: Number(port), user, database };
+  };
 
   const save = (event: FormEvent) => {
     event.preventDefault();
-    const { name, host, port, user, database, file } = values;
-    const input: ConnectionInput =
-      engine === 'sqlite' ? { name, engine, file } : { name, engine, host, port: Number(port), user, database };
     setSaving(true);
     fetchJson(connection ? connectionPath(connection.id) : API_PATHS.connections, {
       method: connection ? 'PUT' : 'POST',
-      body: input,
+      body: input(),
     }).then(onClose, (reason) => {
       setSaving(false);
       setError(`Not saved: ${errorText(reason)}`);
@@ -124,41 +133,57 @@ function Details({
 
   return (
     <form className="flex min-h-0 flex-1 flex-col" onSubmit={save}>
-      <main className="min-h-0 flex-1 overflow-auto px-8 py-6">
-        <div className="flex max-w-[760px] flex-col gap-5">
-          {onBack && (
-            <button type="button" className="btn btn-ghost self-start" onClick={onBack}>
-              ← Change driver
-            </button>
-          )}
-          <section className="flex flex-col gap-3">
-            <h2 className="h m-0 text-[22px]">General</h2>
-            <div className="frow">
-              <Field label="Name" required autoFocus {...bind('name')} />
-            </div>
-          </section>
-          <section className="flex flex-col gap-3">
-            <h2 className="h m-0 text-[22px]">Server</h2>
-            <div className="frow">
-              {engine === 'sqlite' ? (
-                <Field label="File" mono required {...bind('file')} />
-              ) : (
-                <>
-                  <Field label="Host" mono required {...bind('host')} />
-                  <Field label="Port" mono required type="number" min={1} max={65535} {...bind('port')} />
-                  <Field label="User" mono {...bind('user')} />
-                  <Field label="Database" mono {...bind('database')} />
-                </>
-              )}
-            </div>
-          </section>
-          {error && (
-            <p role="alert" className="banner-danger m-0">
-              {error}
-            </p>
-          )}
-        </div>
-      </main>
+      {/* The test pane goes below the form where there is no room beside it. */}
+      <div className="flex min-h-0 flex-1 flex-wrap overflow-auto">
+        <main className="min-w-0 flex-[999_1_460px] px-8 py-6">
+          <div className="flex max-w-[760px] flex-col gap-5">
+            {onBack && (
+              <button type="button" className="btn btn-ghost self-start" onClick={onBack}>
+                ← Change driver
+              </button>
+            )}
+            <section className="flex flex-col gap-3">
+              <h2 className="h m-0 text-[22px]">General</h2>
+              <div className="frow">
+                <Field label="Name" required autoFocus {...bind('name')} />
+              </div>
+            </section>
+            <section className="flex flex-col gap-3">
+              <h2 className="h m-0 text-[22px]">Server</h2>
+              <div className="frow">
+                {engine === 'sqlite' ? (
+                  <Field label="File" mono required {...bind('file')} />
+                ) : (
+                  <>
+                    <Field label="Host" mono required {...bind('host')} />
+                    <Field label="Port" mono required type="number" min={1} max={65535} {...bind('port')} />
+                    <Field label="User" mono {...bind('user')} />
+                    <Field
+                      label="Password"
+                      type="password"
+                      // Not this page's own password: the browser must not fill in one it has.
+                      autoComplete="new-password"
+                      help="Used by Test connection only. It is not saved yet."
+                      value={password}
+                      onChange={(event) => {
+                        setPassword(event.target.value);
+                        test.reset();
+                      }}
+                    />
+                    <Field label="Database" mono {...bind('database')} />
+                  </>
+                )}
+              </div>
+            </section>
+            {error && (
+              <p role="alert" className="banner-danger m-0">
+                {error}
+              </p>
+            )}
+          </div>
+        </main>
+        <TestPane test={test} onTest={() => test.run(input(), password || undefined)} />
+      </div>
       <footer className="flex h-14 flex-none items-center gap-2 border-t border-divider px-5">
         <span className="help flex-1">Saved on this machine only.</span>
         <button type="button" className="btn" onClick={onClose}>
@@ -173,7 +198,12 @@ function Details({
 }
 
 /** A label and its input: two cells of a `.frow`. */
-function Field({ label, mono, ...input }: { label: string; mono?: boolean } & InputHTMLAttributes<HTMLInputElement>) {
+function Field({
+  label,
+  mono,
+  help,
+  ...input
+}: { label: string; mono?: boolean; help?: string } & InputHTMLAttributes<HTMLInputElement>) {
   const id = useId();
   return (
     <>
@@ -185,8 +215,14 @@ function Field({ label, mono, ...input }: { label: string; mono?: boolean } & In
         className={`input max-w-[420px]${mono ? ' mono' : ''}`}
         autoComplete="off"
         spellCheck={false}
+        aria-describedby={help ? `${id}-help` : undefined}
         {...input}
       />
+      {help && (
+        <span id={`${id}-help`} className="help col-start-2">
+          {help}
+        </span>
+      )}
     </>
   );
 }

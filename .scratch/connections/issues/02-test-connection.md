@@ -1,6 +1,6 @@
 # 02: Test connection
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/connections/spec.md` (story 3)
 
@@ -8,10 +8,10 @@ Spec: `.scratch/connections/spec.md` (story 3)
 
 **Blocked by:** 01.
 
-- [ ] One internal `Driver` interface with declared capabilities (schemas, triggers, events, routines, grants, TLS, SSH); no external plugin loading
-- [ ] MySQL and MariaDB share one Driver (`mysql2`), PostgreSQL uses `pg`, SQLite uses `node:sqlite` in a worker
-- [ ] No ABI-bound native module is added (ADR 0003)
-- [ ] Each step is shown with its result; a failure names the step and the reason; a hanging server times out
-- [ ] Steps that do not apply to an Engine (SQLite) are not shown as passed
-- [ ] The typed password reaches no file and no log
-- [ ] Server tests against real MySQL, MariaDB, PostgreSQL and SQLite, including wrong host, wrong port and wrong password
+- [x] One internal `Driver` interface with declared capabilities (schemas, triggers, events, routines, grants, TLS, SSH); no external plugin loading
+- [x] MySQL and MariaDB share one Driver (`mysql2`), PostgreSQL uses `pg`, SQLite uses `node:sqlite` in a worker
+- [x] No ABI-bound native module is added (ADR 0003)
+- [x] Each step is shown with its result; a failure names the step and the reason; a hanging server times out
+- [x] Steps that do not apply to an Engine (SQLite) are not shown as passed
+- [x] The typed password reaches no file and no log
+- [x] Server tests against real MySQL, MariaDB, PostgreSQL and SQLite, including wrong host, wrong port and wrong password
