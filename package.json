@@ -12,14 +12,16 @@
     "dev": "tsx scripts/dev.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && pnpm -r typecheck",
-    "depcruise": "depcruise packages scripts test --config .dependency-cruiser.cjs",
+    "depcruise": "depcruise packages scripts test e2e playwright.config.ts --config .dependency-cruiser.cjs",
     "test": "vitest run",
-    "check": "pnpm lint && pnpm typecheck && pnpm depcruise && pnpm test"
+    "test:e2e": "pnpm --filter @agentable/app build && playwright test",
+    "check": "pnpm lint && pnpm typecheck && pnpm depcruise && pnpm test && pnpm test:e2e"
   },
   "devDependencies": {
     "@agentable/server": "workspace:*",
     "@agentable/shared": "workspace:*",
     "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.65.1",
     "@types/node": "^24.19.4",
     "dependency-cruiser": "^18.9.0",
     "eslint": "^10.13.0",

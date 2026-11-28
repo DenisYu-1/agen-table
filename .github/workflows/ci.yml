@@ -13,7 +13,7 @@ concurrency:
 permissions:
   contents: read
 
-# The two jobs together run what `pnpm check` runs.
+# The jobs together run what `pnpm check` runs.
 jobs:
   static:
     runs-on: ubuntu-24.04
@@ -40,3 +40,24 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
+
+  e2e:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Uses the runner's own Chrome. The config keeps a trace of every failed test.
+      - run: pnpm test:e2e --reporter=list,html
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-traces
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

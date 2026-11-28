@@ -1,19 +1,28 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { memorySecrets } from '@agentable/server';
 import { API_PATHS, TOKEN_HEADER, TOKEN_QUERY_PARAM } from '@agentable/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startDevServer, type DevServer } from '../scripts/devServer.ts';
 
 describe('dev server', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'agentable-dev-'));
+  const options = { dataDir: join(dir, 'data'), homeDir: dir, secrets: memorySecrets() };
   let dev: DevServer;
   let url: URL;
   let token: string;
 
   beforeAll(async () => {
-    dev = await startDevServer();
+    dev = await startDevServer(options);
     url = new URL(dev.url);
     token = url.searchParams.get(TOKEN_QUERY_PARAM)!;
   }, 30_000);
 
-  afterAll(() => dev.close());
+  afterAll(async () => {
+    await dev.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   const api = (headers: Record<string, string>) => fetch(new URL(API_PATHS.info, url), { headers });
 
@@ -33,7 +42,7 @@ describe('dev server', () => {
   });
 
   it('makes a new random token on each launch', async () => {
-    const other = await startDevServer();
+    const other = await startDevServer(options);
     const otherToken = new URL(other.url).searchParams.get(TOKEN_QUERY_PARAM);
     await other.close();
     expect(token.length).toBeGreaterThanOrEqual(32);

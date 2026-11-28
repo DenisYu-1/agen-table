@@ -3,8 +3,9 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createHandler, type Handler } from '../src/index.ts';
+import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
 
+const folders = { dataDir: '/nowhere/data', homeDir: '/nowhere/home' };
 const { version } = JSON.parse(readFileSync(new URL('../../../package.json', import.meta.url), 'utf8'));
 
 describe('createHandler', () => {
@@ -13,7 +14,7 @@ describe('createHandler', () => {
   let origin: string;
 
   beforeAll(async () => {
-    handler = createHandler({ token: 'secret' });
+    handler = createHandler({ token: 'secret', ...folders, secrets: memorySecrets() });
     server = createServer((req, res) => handler(req, res));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -66,6 +67,11 @@ describe('createHandler', () => {
   });
 
   it('refuses to start with an empty token', () => {
-    expect(() => createHandler({ token: '' })).toThrow();
+    expect(() => createHandler({ ...folders, token: '' })).toThrow();
+  });
+
+  // There is no default: only the caller decides which folders are touched.
+  it.each(['dataDir', 'homeDir'])('refuses to start without a %s', (option) => {
+    expect(() => createHandler({ ...folders, token: 'secret', [option]: '' })).toThrow(option);
   });
 });
