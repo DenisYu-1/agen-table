@@ -1,0 +1,143 @@
+name: Release
+
+# Run by hand, from `main`. The Release stays a draft until every installer is attached.
+#
+# If any step fails, "Re-run failed jobs" (or "Re-run all jobs") finishes the same version: once the release
+# commit and tag are pushed, later runs of the same dispatch find and reuse them (scripts/release.sh). A new
+# dispatch does so too while `main` is still at that commit; after `main` has moved on, a new dispatch starts
+# a new version, and the unfinished tag and its draft are left for you to delete.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: patch, minor, major, or an exact version such as 1.2.3
+        required: true
+        default: patch
+
+concurrency:
+  group: release
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
+  # Runs dependency code, so it has no secret and cannot write. Before the push, so that a version whose
+  # library does not build is never published.
+  library:
+    needs: check
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Check out the version to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: scripts/release.sh tag "$VERSION"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:library
+      - uses: actions/upload-artifact@v7
+        with:
+          name: library
+          path: dist/library/*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  # Holds the token that can push, and installs nothing: no dependency code runs here.
+  release:
+    needs: library
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.push.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          # The secret is needed only if `main` is protected against the workflow's own token.
+          token: ${{ secrets.RELEASE_PAT || github.token }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: library
+          path: dist/library
+      - name: Bump, tag, push, and create the draft Release with the library tarball
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          tag=$(scripts/release.sh tag "$VERSION")
+          scripts/release.sh draft "$tag" "dist/library/agentable-${tag#v}.tgz"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+  installers:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest # arm64
+            files: '*.dmg'
+          - os: macos-15-intel # x64
+            files: '*.dmg'
+          # The older Ubuntu, so the AppImage asks for no newer a glibc than it has to.
+          - os: ubuntu-22.04
+            files: '*.AppImage'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @agentable/desktop dist
+      # FUSE 2 is what an AppImage mounts itself with.
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb libfuse2
+      # The Desktop suite, run against the very file that gets uploaded: it launches and the API answers.
+      - name: Smoke check the installer
+        env:
+          DISPLAY_WRAPPER: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }}
+        run: $DISPLAY_WRAPPER scripts/smokeInstaller.sh packages/desktop/dist-electron/${{ matrix.files }}
+      - name: Attach the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" packages/desktop/dist-electron/${{ matrix.files }} --clobber
+
+  publish:
+    needs: [release, installers]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release edit "$TAG" --draft=false

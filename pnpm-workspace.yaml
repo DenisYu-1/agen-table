@@ -1,0 +1,6 @@
+packages:
+  - packages/*
+allowBuilds:
+  esbuild: true
+  # Pulled in by electron-builder for Windows installers, which we do not build.
+  electron-winstaller: false
