@@ -1,10 +1,10 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const { version } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
@@ -112,4 +112,14 @@ describe('the library tarball', () => {
     const sources = ['shared', 'server', 'app'].flatMap((name) => files(join(repo, 'packages', name, 'src')));
     for (const { path, text } of [...files(installed), ...sources]) expect(`${path}\n${text}`).not.toMatch(/upside/i);
   });
+});
+
+describe('the output folder of pnpm build:library', () => {
+  it('is refused, and nothing in it deleted, when it holds anything a build did not leave', () => {
+    const out = mkdtempSync(join(tmpdir(), 'agentable-library-out-'));
+    onTestFinished(() => rmSync(out, { recursive: true, force: true }));
+    writeFileSync(join(out, 'keep.txt'), 'mine');
+    expect(() => run('pnpm', ['build:library', out], repo)).toThrow('did not write');
+    expect(existsSync(join(out, 'keep.txt'))).toBe(true);
+  }, 60_000);
 });

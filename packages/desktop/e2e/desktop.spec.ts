@@ -72,6 +72,49 @@ test('keeps Node out of the page', async ({ desktop, page }) => {
   expect(preferences).toMatchObject({ contextIsolation: true, nodeIntegration: false, sandbox: true });
 });
 
+// What a database holds is shown in this page: it must not become code, or reach beyond the app.
+test('runs no inline script and calls nothing but its own server', async ({ page }) => {
+  const outcome = await page.evaluate(async () => {
+    const script = document.createElement('script');
+    script.textContent = 'document.body.dataset.injected = "yes"';
+    document.body.append(script);
+    const refused: string[] = [];
+    document.addEventListener('securitypolicyviolation', (event) => refused.push(event.effectiveDirective));
+    // Another Origin on this machine: refused by the policy whether or not anything listens there.
+    await fetch('http://127.0.0.1:1/', { mode: 'no-cors' }).catch(() => {});
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    return { injected: document.body.dataset.injected ?? 'no', refused };
+  });
+  expect(outcome).toEqual({ injected: 'no', refused: ['script-src-elem', 'connect-src'] });
+});
+
+test("the policy blocks nothing of the app's own", async ({ page }) => {
+  const complaints: string[] = [];
+  page.on('console', (message) => message.text().includes('Content Security Policy') && complaints.push(message.text()));
+  await page.reload();
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'Dark' }).click();
+  await page.evaluate(() => Promise.all([...document.fonts].map((font) => font.load())));
+  expect(complaints).toEqual([]);
+});
+
+test('grants the page no permissions', async ({ page }) => {
+  const states = await page.evaluate(async () => ({
+    asked: await Notification.requestPermission(),
+    location: (await navigator.permissions.query({ name: 'geolocation' })).state,
+    camera: await navigator.mediaDevices.getUserMedia({ video: true }).then(
+      () => 'granted',
+      (error: Error) => error.name,
+    ),
+  }));
+  expect(states).toEqual({ asked: 'denied', location: 'denied', camera: 'NotAllowedError' });
+});
+
+// The AppImage's launcher adds --no-sandbox where it finds no user namespaces.
+test('runs with the sandbox on', async ({ desktop }) => {
+  expect(await desktop.evaluate(({ app }) => app.commandLine.hasSwitch('no-sandbox'))).toBe(false);
+});
+
 test('refuses to navigate away from the app or to open another window', async ({ desktop, page }) => {
   let requests = 0;
   const elsewhere = createServer((_req, res) => {

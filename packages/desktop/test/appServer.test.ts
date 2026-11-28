@@ -38,6 +38,14 @@ describe("the Desktop app's server", () => {
     expect((await api({ [TOKEN_HEADER]: token, origin: 'https://evil.example' })).status).toBe(403);
   });
 
+  it('lets the page load and call only what it serves itself', async () => {
+    const policy = (await fetch(url)).headers.get('content-security-policy');
+    expect(policy?.split('; ')).toEqual(
+      expect.arrayContaining(["default-src 'none'", "script-src 'self'", "connect-src 'self'"]),
+    );
+    expect(policy).not.toMatch(/unsafe-|https?:|\*/);
+  });
+
   it('serves nothing from outside the page folder', async () => {
     writeFileSync(join(dir, 'outside.txt'), 'outside');
     const res = await fetch(`${url.origin}/..%2Foutside.txt`);

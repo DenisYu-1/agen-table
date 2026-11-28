@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { AGENTABLE_STORE } from '@agentable/shared';
-import { app, BrowserWindow, type WebContents } from 'electron';
+import { app, BrowserWindow, session, type WebContents } from 'electron';
 import { startAppServer } from './appServer.ts';
 
 /** The window shows the app and nothing else: no leaving its Origin, no further windows. */
@@ -13,6 +13,12 @@ function confine(contents: WebContents, origin: string) {
   contents.on('will-frame-navigate', refuseAway);
   contents.on('will-redirect', refuseAway);
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
+}
+
+/** Electron grants what a page asks for unless told otherwise, and the app needs none of it. */
+function refusePermissions() {
+  session.defaultSession.setPermissionRequestHandler((_contents, _permission, allow) => allow(false));
+  session.defaultSession.setPermissionCheckHandler(() => false);
 }
 
 async function main() {
@@ -26,6 +32,7 @@ async function main() {
   // Closing the window quits, on macOS too: the server has no reason to outlive it.
   app.on('window-all-closed', () => app.quit());
   await app.whenReady();
+  refusePermissions();
 
   const homeDir = homedir();
   const dataDir = join(homeDir, '.agentable');

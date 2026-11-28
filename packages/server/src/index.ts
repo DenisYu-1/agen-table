@@ -1,4 +1,4 @@
-import { timingSafeEqual } from 'node:crypto';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { API_PATHS, THEMES, TOKEN_HEADER, type AppInfo, type Settings } from '@agentable/shared';
 import Fastify from 'fastify';
@@ -7,6 +7,9 @@ import type { SecretStore } from './secrets.ts';
 import { settingsFile } from './settings.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
+
+/** A new random `token` for `createHandler`; whoever starts the server makes one for each launch. */
+export const launchToken = (): string => randomBytes(32).toString('base64url');
 
 export interface HandlerOptions {
   token: string;
@@ -91,6 +94,8 @@ export function createHandler({ token, dataDir, homeDir, store, origin: allowed 
     async (req) => settings.save({ theme: req.body.theme }),
   );
   const ready = app.ready();
+  // A failure to start is answered request by request; before the first one it must not end the process.
+  ready.then(undefined, () => {});
 
   const handle = (req: IncomingMessage, res: ServerResponse, next?: (error?: unknown) => void) => {
     if (!req.url?.startsWith(API_PREFIX)) {
@@ -98,7 +103,10 @@ export function createHandler({ token, dataDir, homeDir, store, origin: allowed 
       res.writeHead(404).end();
       return;
     }
-    void ready.then(() => app.routing(req, res), next);
+    void ready.then(
+      () => app.routing(req, res),
+      (error: unknown) => (next ? next(error) : void res.writeHead(500).end()),
+    );
   };
   return Object.assign(handle, { close: async () => app.close() });
 }

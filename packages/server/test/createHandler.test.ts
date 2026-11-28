@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import { afterAll, beforeAll, describe, expect, it, onTestFinished } from 'vitest';
-import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
+import { createHandler, launchToken, memorySecrets, type Handler } from '../src/index.ts';
 
 const folders = {
   dataDir: '/nowhere/data',
@@ -133,6 +133,11 @@ describe('createHandler', () => {
     ['store.projectFolder', { ...folders.store, projectFolder: '..' }],
   ])('refuses to start without a usable %s', (name, store) => {
     expect(() => createHandler({ ...folders, token: 'secret', store: store as typeof folders.store })).toThrow(name);
+  });
+
+  it('has launch tokens too long to guess, and never the same twice', () => {
+    expect(launchToken().length).toBeGreaterThanOrEqual(32);
+    expect(launchToken()).not.toBe(launchToken());
   });
 
   it('refuses to start with an empty token', () => {
