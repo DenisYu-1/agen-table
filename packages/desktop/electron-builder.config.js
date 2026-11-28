@@ -26,6 +26,13 @@ export default {
     hardenedRuntime: false,
   },
   dmg: { artifactName: 'Agentable-${version}-${arch}.${ext}' },
-  linux: { target: 'AppImage', executableName: 'agentable', category: 'Development', syncDesktopName: true },
+  linux: {
+    target: 'AppImage',
+    executableName: 'agentable',
+    category: 'Development',
+    syncDesktopName: true,
+    // Left out, the AppImage's desktop entry passes --no-sandbox.
+    executableArgs: [],
+  },
   appImage: { artifactName: 'Agentable-${version}-${arch}.${ext}' },
 };

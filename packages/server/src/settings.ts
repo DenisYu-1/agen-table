@@ -39,7 +39,8 @@ export function settingsFile(dataDir: string) {
         });
       }
       const data = { ...current, ...settings, version: VERSION };
-      mkdirSync(dataDir, { recursive: true });
+      // Only its owner may look inside. A folder that already exists keeps its mode.
+      mkdirSync(dataDir, { recursive: true, mode: 0o700 });
       // Written aside and moved into place, so an interrupted write cannot leave half a file.
       writeFileSync(`${path}.tmp`, `${JSON.stringify(data, null, 2)}\n`);
       renameSync(`${path}.tmp`, path);

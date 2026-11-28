@@ -1,12 +1,11 @@
-import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHandler, memorySecrets } from '@agentable/server';
+import { createHandler, launchToken, memorySecrets } from '@agentable/server';
 import { API_PATHS } from '@agentable/shared';
-import { test as base, expect, type Page } from '@playwright/test';
+import { test as base, expect, type ElementHandle, type Page } from '@playwright/test';
 import { build, preview } from 'vite';
 
 // The design's page backgrounds.
@@ -44,7 +43,7 @@ const test = base.extend<object, { host: Host }>({
 
       // The port is known only once something listens, and the handler needs the Origin up front.
       const mounted: { handler?: ReturnType<typeof createHandler> } = {};
-      const token = randomBytes(32).toString('base64url');
+      const token = launchToken();
       const web = await preview({
         ...vite,
         preview: { host: '127.0.0.1', port: 0, open: false },
@@ -104,19 +103,22 @@ test("leaves the host's own elements as they were", async ({ page, host }) => {
 test('keeps every rule, font family and registered variable to itself', async ({ page, host }) => {
   await open(page, host.url);
   const names = await page.evaluate(() => {
-    const found = { selectors: [] as string[], families: [] as string[], variables: [] as string[] };
+    const found = { selectors: [] as string[], families: [] as string[], variables: [] as string[], layers: 0 };
     const walk = (rules: CSSRuleList) => {
       for (const rule of rules) {
         if (rule instanceof CSSStyleRule) found.selectors.push(...rule.selectorText.split(/,\s*/));
         else if (rule instanceof CSSFontFaceRule) found.families.push(rule.style.getPropertyValue('font-family'));
         else if (rule instanceof CSSPropertyRule) found.variables.push(rule.name);
+        else if (rule instanceof CSSLayerStatementRule || rule instanceof CSSLayerBlockRule) found.layers++;
         else if (rule instanceof CSSGroupingRule) walk(rule.cssRules);
-        else if (!(rule instanceof CSSLayerStatementRule)) found.selectors.push(rule.cssText);
+        else found.selectors.push(rule.cssText);
       }
     };
     for (const sheet of document.styleSheets) walk(sheet.cssRules);
     return found;
   });
+  // A layer's name is global: a host's `utilities` would merge with ours, and its unlayered rules would win.
+  expect(names.layers).toBe(0);
   expect(names.selectors.length).toBeGreaterThan(50);
   expect(names.selectors.filter((selector) => !selector.startsWith('.agentable'))).toEqual([]);
   expect(names.families.length).toBeGreaterThan(5);
@@ -128,6 +130,50 @@ test('keeps every rule, font family and registered variable to itself', async ({
   await expect
     .poll(() => page.evaluate(() => document.fonts.check('600 28px "Agentable Barlow Condensed"')))
     .toBe(true);
+});
+
+// What a host program's own stylesheet may well say. Not covered: `!important`, selectors through the host's
+// ids, and rules for `svg` and its parts.
+const HOSTILE = `
+  @layer base, components, utilities;
+  body { letter-spacing: 3px; word-spacing: 4px; text-transform: uppercase; text-align: right; font-style: italic;
+    font-weight: 900; text-indent: 2em; text-shadow: 1px 1px red; white-space: pre; }
+  * { box-sizing: content-box; margin: 3px; padding: 2px; }
+  div, span, p, h1, nav, aside, header, footer, main, label, b {
+    color: red; border: 2px dashed red; font-family: serif; line-height: 3; text-transform: uppercase;
+    letter-spacing: 2px; background: yellow; box-shadow: 0 0 3px red; position: relative; float: left; }
+  button, input { text-transform: uppercase; font: 20px serif; min-width: 90px; border-radius: 0;
+    box-shadow: 0 0 3px red; background: red; color: white; opacity: .5; }
+  h1 { font-size: 50px; font-weight: 100; }
+  .h, .cap, .vr, .help, .btn, .ib, .search, .kbd, .seg, .topbar, .brand, .statusbar, .navlink, .setrow, .flex,
+  .dark { outline: 3px solid red; text-decoration: underline; opacity: .4; min-height: 50px; filter: blur(1px); }
+`;
+
+test("is not changed by the host's own styles", async ({ page, host }) => {
+  await open(page, host.url);
+  // Every computed style inside the root; an svg's own box is the host's to break, see above.
+  const looks = () =>
+    page.evaluate(() =>
+      [...document.querySelectorAll('.agentable, .agentable *:not(svg, svg *)')].map((element) => {
+        const style = getComputedStyle(element);
+        return [...style].map((name) => `${element.tagName}.${element.className} ${name}: ${style.getPropertyValue(name)}`);
+      }),
+    );
+  const differences = async (act: () => Promise<unknown>) => {
+    const alone = (await looks()).flat();
+    await act();
+    const hosted = (await looks()).flat();
+    return hosted.filter((line, i) => line !== alone[i]).slice(0, 20);
+  };
+  let sheet: ElementHandle | undefined;
+  const addHostStyles = async () => (sheet = await page.addStyleTag({ content: HOSTILE }));
+
+  expect(await differences(addHostStyles)).toEqual([]);
+  // The settings page has controls the home page lacks.
+  await sheet!.evaluate((node) => (node as HTMLElement).remove());
+  await page.getByRole('button', { name: 'Settings' }).click();
+  await page.mouse.move(0, 0);
+  expect(await differences(addHostStyles)).toEqual([]);
 });
 
 test("fills the host's panel, however small", async ({ page, host }) => {

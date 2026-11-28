@@ -1,10 +1,9 @@
-import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHandler, memorySecrets } from '@agentable/server';
+import { createHandler, launchToken, memorySecrets } from '@agentable/server';
 import { AGENTABLE_STORE, TOKEN_QUERY_PARAM } from '@agentable/shared';
 import { test as base } from '@playwright/test';
 import { preview } from 'vite';
@@ -46,7 +45,7 @@ export const test = base.extend<object, { server: TestServer; databases: WorkerD
       const homeDir = join(root, 'home');
       mkdirSync(dataDir);
       mkdirSync(homeDir);
-      const token = randomBytes(32).toString('base64url');
+      const token = launchToken();
       const handler = createHandler({ token, dataDir, homeDir, store: AGENTABLE_STORE, secrets: memorySecrets() });
       const web = await preview({
         root: appRoot,

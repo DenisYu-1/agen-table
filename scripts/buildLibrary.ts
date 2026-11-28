@@ -1,9 +1,10 @@
 /**
  * Builds the library tarball, the release asset a host installs: `pnpm build:library [outDir]` writes
- * `<outDir>/agentable-<version>.tgz` (default `dist/library`), packed from `<outDir>/package`.
+ * `<outDir>/agentable-<version>.tgz` (default `dist/library`), packed from `<outDir>/package`. `outDir` must be new,
+ * empty, or hold an earlier build only.
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -16,6 +17,12 @@ const pkg = join(out, 'package');
 const manifest = (path: string) => JSON.parse(readFileSync(join(repo, path), 'utf8'));
 const root = manifest('package.json');
 
+// The folder is replaced, and its name comes from the command line: only what a build leaves may be in it.
+const built = (name: string) => name === 'package' || name === '.DS_Store' || /^agentable-.*\.tgz$/.test(name);
+if (existsSync(out) && !readdirSync(out).every(built)) {
+  console.error(`${out} holds files this build did not write; give it an empty or a new folder.`);
+  process.exit(1);
+}
 rmSync(out, { recursive: true, force: true });
 
 // Vite takes development JSX from the environment it is run in.

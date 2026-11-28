@@ -1,9 +1,8 @@
-import { randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { TOKEN_QUERY_PARAM } from '@agentable/shared';
 import { createServer } from 'vite';
-import { createHandler, type HandlerOptions } from '@agentable/server';
+import { createHandler, launchToken, type HandlerOptions } from '@agentable/server';
 
 export interface DevServer {
   /** The page, with this launch's token. */
@@ -15,7 +14,7 @@ export interface DevServer {
 
 /** Vite serving the app, with the Embedding API mounted in front of it: one process, one Origin. */
 export async function startDevServer(options: Omit<HandlerOptions, 'token'>): Promise<DevServer> {
-  const token = randomBytes(32).toString('base64url');
+  const token = launchToken();
   const page = `/?${TOKEN_QUERY_PARAM}=${token}`;
   const handler = createHandler({ token, ...options });
   const vite = await createServer({

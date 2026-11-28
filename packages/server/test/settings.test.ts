@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -71,6 +71,11 @@ describe('settings', () => {
 
     await stop();
     expect(await (await launch()).read()).toEqual({ theme: 'dark' });
+  });
+
+  it('creates a data folder that only its owner can open', async () => {
+    await (await launch()).save({ theme: 'dark' });
+    expect(statSync(dataDir).mode & 0o777).toBe(0o700);
   });
 
   const write = (text: string) => {
