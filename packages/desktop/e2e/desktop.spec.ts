@@ -102,12 +102,10 @@ test('grants the page no permissions', async ({ page }) => {
   const states = await page.evaluate(async () => ({
     asked: await Notification.requestPermission(),
     location: (await navigator.permissions.query({ name: 'geolocation' })).state,
-    camera: await navigator.mediaDevices.getUserMedia({ video: true }).then(
-      () => 'granted',
-      (error: Error) => error.name,
-    ),
+    // Asked of the permission, not of the device: a CI machine has no camera.
+    camera: (await navigator.permissions.query({ name: 'camera' as PermissionName })).state,
   }));
-  expect(states).toEqual({ asked: 'denied', location: 'denied', camera: 'NotAllowedError' });
+  expect(states).toEqual({ asked: 'denied', location: 'denied', camera: 'denied' });
 });
 
 // The AppImage's launcher adds --no-sandbox where it finds no user namespaces.

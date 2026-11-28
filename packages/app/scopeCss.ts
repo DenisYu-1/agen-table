@@ -8,7 +8,8 @@ interface AtRule {
   params: string;
   /** Undefined for a statement such as `@layer a, b;`. */
   nodes?: unknown[];
-  replaceWith(nodes: unknown[]): void;
+  // `never`, so that PostCSS's own node type fits this one.
+  replaceWith(nodes: never): void;
   remove(): void;
 }
 interface Root {
@@ -30,7 +31,7 @@ const TAILWIND_FALLBACK = '*,:before,:after,:backdrop';
 export const scopeCss = {
   postcssPlugin: 'agentable-scope',
   OnceExit(root: Root) {
-    root.walkAtRules('layer', (rule) => (rule.nodes ? rule.replaceWith(rule.nodes) : rule.remove()));
+    root.walkAtRules('layer', (rule) => (rule.nodes ? rule.replaceWith(rule.nodes as never) : rule.remove()));
     root.walkDecls((decl) => {
       if (decl.parent?.type === 'atrule' && decl.parent.name === 'font-face' && decl.prop === 'font-family') {
         decl.value = decl.value.replace(/^(['"]?)/, '$1Agentable ');

@@ -1,7 +1,11 @@
 name: Release
 
-# Run by hand, from `main`. The Release stays a draft until every installer is attached; if a build
-# fails, "Re-run failed jobs" finishes the same version.
+# Run by hand, from `main`. The Release stays a draft until every installer is attached.
+#
+# If any step fails, "Re-run failed jobs" (or "Re-run all jobs") finishes the same version: once the release
+# commit and tag are pushed, later runs of the same dispatch find and reuse them (scripts/release.sh). A new
+# dispatch does so too while `main` is still at that commit; after `main` has moved on, a new dispatch starts
+# a new version, and the unfinished tag and its draft are left for you to delete.
 on:
   workflow_dispatch:
     inputs:
@@ -21,43 +25,68 @@ jobs:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci.yml
 
-  release:
+  # Runs dependency code, so it has no secret and cannot write. Before the push, so that a version whose
+  # library does not build is never published.
+  library:
     needs: check
     runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    outputs:
-      tag: ${{ steps.bump.outputs.tag }}
     steps:
       - uses: actions/checkout@v7
         with:
-          # The secret is needed only if `main` is protected against the workflow's own token.
-          token: ${{ secrets.RELEASE_PAT || github.token }}
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Bump the version, commit and tag
-        id: bump
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          tag=$(npm version "$VERSION" -m 'chore: release v%s')
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-      # Before the push, so that a version whose library does not build is never published.
-      - run: pnpm build:library
-      - name: Push, and create the draft Release with the library tarball
+      - name: Check out the version to release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.bump.outputs.tag }}
+          VERSION: ${{ inputs.version }}
+        run: scripts/release.sh tag "$VERSION"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build:library
+      - uses: actions/upload-artifact@v7
+        with:
+          name: library
+          path: dist/library/*.tgz
+          if-no-files-found: error
+          overwrite: true
+
+  # Holds the token that can push, and installs nothing: no dependency code runs here.
+  release:
+    needs: library
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.push.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          # The secret is needed only if `main` is protected against the workflow's own token.
+          token: ${{ secrets.RELEASE_PAT || github.token }}
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: library
+          path: dist/library
+      - name: Bump, tag, push, and create the draft Release with the library tarball
+        id: push
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
         run: |
-          git push --atomic origin HEAD:main "refs/tags/$TAG"
-          gh release create "$TAG" dist/library/*.tgz --verify-tag --draft --title "Agentable $TAG" \
-            --notes-file .github/release-install.md --generate-notes
+          tag=$(scripts/release.sh tag "$VERSION")
+          scripts/release.sh draft "$tag" "dist/library/agentable-${tag#v}.tgz"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
   installers:
     needs: release
@@ -66,14 +95,11 @@ jobs:
       matrix:
         include:
           - os: macos-latest # arm64
-            app: dist-electron/mac-arm64/Agentable.app/Contents/MacOS/Agentable
             files: '*.dmg'
           - os: macos-15-intel # x64
-            app: dist-electron/mac/Agentable.app/Contents/MacOS/Agentable
             files: '*.dmg'
           # The older Ubuntu, so the AppImage asks for no newer a glibc than it has to.
           - os: ubuntu-22.04
-            app: dist-electron/linux-unpacked/agentable
             files: '*.AppImage'
     runs-on: ${{ matrix.os }}
     permissions:
@@ -82,6 +108,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           ref: ${{ needs.release.outputs.tag }}
+          persist-credentials: false
       - uses: pnpm/action-setup@v6
       - uses: actions/setup-node@v7
         with:
@@ -89,15 +116,14 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @agentable/desktop dist
+      # FUSE 2 is what an AppImage mounts itself with.
       - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y xvfb
-      # The Desktop suite, run against the packaged app: it launches and the API answers.
-      - name: Smoke check the packaged app
-        working-directory: packages/desktop
+        run: sudo apt-get update && sudo apt-get install -y xvfb libfuse2
+      # The Desktop suite, run against the very file that gets uploaded: it launches and the API answers.
+      - name: Smoke check the installer
         env:
-          AGENTABLE_APP: ${{ matrix.app }}
           DISPLAY_WRAPPER: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }}
-        run: $DISPLAY_WRAPPER pnpm exec playwright test
+        run: $DISPLAY_WRAPPER scripts/smokeInstaller.sh packages/desktop/dist-electron/${{ matrix.files }}
       - name: Attach the installer
         env:
           GH_TOKEN: ${{ github.token }}
