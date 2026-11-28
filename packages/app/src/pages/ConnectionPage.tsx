@@ -1,4 +1,11 @@
-import { API_PATHS, ENGINES, type Connection, type ConnectionInput, type Engine } from '@agentable/shared';
+import {
+  API_PATHS,
+  ENGINES,
+  type Connection,
+  type ConnectionInput,
+  type Engine,
+  type SavedConnection,
+} from '@agentable/shared';
 import { X } from 'lucide-react';
 import { useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
@@ -11,12 +18,14 @@ interface Props {
   /** The one being edited. Left out, a new one is made. */
   connection?: Connection;
   onToggleTheme: () => void;
-  /** Back to the home page, whether something was saved or not. */
+  /** Back to the home page without saving. */
   onClose: () => void;
+  /** Saved, and back to the home page. `notice` is what the user still has to know. */
+  onSaved: (notice?: string) => void;
 }
 
 /** The design's New connection flow: pick the Engine, then its details. Editing starts at the details. */
-export function ConnectionPage({ fetchJson, connection, onToggleTheme, onClose }: Props) {
+export function ConnectionPage({ fetchJson, connection, onToggleTheme, onClose, onSaved }: Props) {
   const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
   const title = connection?.name ?? (engine ? `New ${ENGINE_INFO[engine].name} connection` : 'New connection');
 
@@ -52,6 +61,7 @@ export function ConnectionPage({ fetchJson, connection, onToggleTheme, onClose }
           connection={connection}
           onBack={connection ? undefined : () => setEngine(undefined)}
           onClose={onClose}
+          onSaved={onSaved}
         />
       ) : (
         <main className="min-h-0 flex-1 overflow-auto px-8 pt-9 pb-12">
@@ -88,7 +98,8 @@ function Details({
   connection,
   onBack,
   onClose,
-}: Pick<Props, 'fetchJson' | 'connection' | 'onClose'> & { engine: Engine; onBack?: () => void }) {
+  onSaved,
+}: Pick<Props, 'fetchJson' | 'connection' | 'onClose' | 'onSaved'> & { engine: Engine; onBack?: () => void }) {
   // Every field as the text in its input.
   const [values, setValues] = useState(() => {
     const server = connection && connection.engine !== 'sqlite' ? connection : undefined;
@@ -103,8 +114,11 @@ function Details({
   });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  // Apart from the values: it is for Test connection only, and is not saved.
+  // Apart from the values: it goes to the keychain, and the server never hands one back.
   const [password, setPassword] = useState('');
+  const [askPassword, setAskPassword] = useState(
+    connection !== undefined && connection.engine !== 'sqlite' && connection.askPassword === true,
+  );
   const test = useConnectionTest(fetchJson);
   const bind = (field: keyof typeof values) => ({
     value: values[field],
@@ -116,7 +130,9 @@ function Details({
   });
   const input = (): ConnectionInput => {
     const { name, host, port, user, database, file } = values;
-    return engine === 'sqlite' ? { name, engine, file } : { name, engine, host, port: Number(port), user, database };
+    return engine === 'sqlite'
+      ? { name, engine, file }
+      : { name, engine, host, port: Number(port), user, database, ...(askPassword && { askPassword }) };
   };
 
   const save = (event: FormEvent) => {
@@ -124,11 +140,14 @@ function Details({
     setSaving(true);
     fetchJson(connection ? connectionPath(connection.id) : API_PATHS.connections, {
       method: connection ? 'PUT' : 'POST',
-      body: input(),
-    }).then(onClose, (reason) => {
-      setSaving(false);
-      setError(`Not saved: ${errorText(reason)}`);
-    });
+      body: { ...input(), password: password || undefined },
+    }).then(
+      (saved) => onSaved((saved as SavedConnection).passwordProblem),
+      (reason) => {
+        setSaving(false);
+        setError(`Not saved: ${errorText(reason)}`);
+      },
+    );
   };
 
   return (
@@ -163,13 +182,32 @@ function Details({
                       type="password"
                       // Not this page's own password: the browser must not fill in one it has.
                       autoComplete="new-password"
-                      help="Used by Test connection only. It is not saved yet."
+                      disabled={askPassword}
+                      help={
+                        askPassword
+                          ? 'Never stored: you are asked on each connect.'
+                          : connection
+                            ? 'Leave empty to keep the saved one. It is sent only to the host and port it was saved for.'
+                            : 'Saved to the system keychain, never to a file.'
+                      }
                       value={password}
                       onChange={(event) => {
                         setPassword(event.target.value);
                         test.reset();
                       }}
                     />
+                    <label className="check col-start-2">
+                      <input
+                        type="checkbox"
+                        checked={askPassword}
+                        onChange={(event) => {
+                          setAskPassword(event.target.checked);
+                          setPassword('');
+                          test.reset();
+                        }}
+                      />
+                      Ask every time
+                    </label>
                     <Field label="Database" mono {...bind('database')} />
                   </>
                 )}
@@ -182,7 +220,8 @@ function Details({
             )}
           </div>
         </main>
-        <TestPane test={test} onTest={() => test.run(input(), password || undefined)} />
+        {/* Without a typed password the server uses the saved one, or says to ask for it. */}
+        <TestPane test={test} onTest={(typed = password || undefined) => test.run(input(), typed, connection?.id)} />
       </div>
       <footer className="flex h-14 flex-none items-center gap-2 border-t border-divider px-5">
         <span className="help flex-1">Saved on this machine only.</span>

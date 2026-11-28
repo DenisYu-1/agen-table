@@ -5,7 +5,7 @@ import { httpError, newerVersionError, readText, writeJson } from './jsonFile.ts
 const VERSION = 1;
 
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
-const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'file'];
+const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'askPassword', 'file'];
 
 type Fields = Record<string, unknown>;
 type Data = { version?: number; connections: Connection[] };
@@ -42,6 +42,8 @@ export function inputOf(value: unknown): ConnectionInput {
   }
   const user = optional('user');
   const database = optional('database');
+  const { askPassword = false } = value;
+  if (typeof askPassword !== 'boolean') throw new Error('askPassword must be true or false');
   return {
     name,
     engine: engine as Exclude<typeof engine, 'sqlite'>,
@@ -49,6 +51,7 @@ export function inputOf(value: unknown): ConnectionInput {
     port,
     ...(user && { user }),
     ...(database && { database }),
+    ...(askPassword && { askPassword }),
   };
 }
 
@@ -138,6 +141,7 @@ export function connectionsFile(path: string) {
       const data = stored();
       const gone = find(data, id);
       save(data, data.connections.filter((connection) => connection !== gone));
+      return gone;
     },
     duplicate(id: string) {
       const data = stored();

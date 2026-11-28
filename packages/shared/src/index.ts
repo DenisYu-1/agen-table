@@ -35,7 +35,15 @@ export type Engine = (typeof ENGINES)[number];
 
 /** What the user decides about a Connection. It never carries a password. */
 export type ConnectionInput = { name: string } & (
-  | { engine: (typeof SERVER_ENGINES)[number]; host: string; port: number; user?: string; database?: string }
+  | {
+      engine: (typeof SERVER_ENGINES)[number];
+      host: string;
+      port: number;
+      user?: string;
+      database?: string;
+      /** The password is asked for on each connect, and never stored. */
+      askPassword?: true;
+    }
   | { engine: 'sqlite'; file: string }
 );
 
@@ -50,6 +58,21 @@ export type Connection = ConnectionInput & {
   updatedAt: string;
 };
 
+/**
+ * What `POST` and `PUT` carry. The password goes to the keychain, bound to the host and port beside it, and
+ * is never answered back. Left out or empty, what is saved stays.
+ */
+export type SaveConnectionRequest = ConnectionInput & { password?: string };
+
+/** What a change to the Connections says about their passwords. */
+export interface PasswordOutcome {
+  /** Why the keychain was not changed, to be shown to the user. The Connection itself was. */
+  passwordProblem?: string;
+}
+
+/** What `POST`, `PUT` and duplicate answer; `DELETE` answers a `PasswordOutcome`. */
+export type SavedConnection = Connection & PasswordOutcome;
+
 /** What `GET` on the connections path answers. */
 export interface ConnectionList {
   connections: Connection[];
@@ -58,8 +81,10 @@ export interface ConnectionList {
 /** What Test connection is asked to try. The name does not matter to it. */
 export interface TestConnectionRequest {
   connection: ConnectionInput;
-  /** Typed for this test only: it is not stored. */
+  /** Typed for this test only: it is not stored. Left out, the saved one is used, if it may be. */
   password?: string;
+  /** The saved Connection being tried, whose password may be used. */
+  id?: string;
 }
 
 /** `open` is SQLite's, whose file has nothing to resolve, reach or sign in to. */
@@ -76,6 +101,8 @@ export interface TestStep {
 /** The steps that apply to the Engine, in the order they run. */
 export interface TestConnectionResult {
   steps: TestStep[];
+  /** Nothing was tried: the user has to type the password, and this says why. */
+  passwordNeeded?: string;
 }
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */

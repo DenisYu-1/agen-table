@@ -9,7 +9,8 @@ export default {
   productName: 'Agentable',
   extraMetadata: { version },
   directories: { output: 'dist-electron' },
-  // The build bundles everything into dist/, and there are no runtime dependencies.
+  // The build bundles everything into dist/ but the one native library, @napi-rs/keyring: electron-builder
+  // adds the `dependencies` of package.json by itself, and unpacks their native files from the archive.
   files: ['dist/**', 'package.json'],
   // No native module is tied to an ABI (ADR 0003).
   npmRebuild: false,

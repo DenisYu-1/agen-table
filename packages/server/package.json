@@ -9,6 +9,7 @@
   },
   "dependencies": {
     "@agentable/shared": "workspace:*",
+    "@napi-rs/keyring": "^2.1.2",
     "fastify": "^5.12.8",
     "mysql2": "^3.24.6",
     "pg": "^8.23.1"

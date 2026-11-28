@@ -182,6 +182,17 @@ test('node:sqlite works inside the shipped Electron', async ({ desktop, homeDir 
   });
 });
 
+// Native, so not part of the bundle. Loaded only: nothing here may reach the user's keychain.
+test('the keyring library loads from where the main process looks for it', async ({ desktop }) => {
+  const loaded = await desktop.evaluate(({ app }) => {
+    const { createRequire } = process.getBuiltinModule('node:module');
+    const { join } = process.getBuiltinModule('node:path');
+    const library = createRequire(join(app.getAppPath(), 'dist/main.cjs'))('@napi-rs/keyring');
+    return typeof library.AsyncEntry;
+  });
+  expect(loaded).toBe('function');
+});
+
 // The main process is one bundled file: the SQLite Driver's worker has to start from inside it.
 test('tests a SQLite connection in a worker', async ({ page, homeDir }) => {
   const file = join(homeDir, 'probe.sqlite');
