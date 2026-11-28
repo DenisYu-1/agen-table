@@ -23,3 +23,6 @@ export type Theme = (typeof THEMES)[number];
 export interface Settings {
   theme: Theme;
 }
+
+/** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */
+export const AGENTABLE_STORE = { id: 'agentable', label: 'Agentable', projectFolder: '.agentable' };

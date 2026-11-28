@@ -14,10 +14,30 @@ export interface HandlerOptions {
   dataDir: string;
   /** The home folder holding `.agentable/stores.json`. No default either. */
   homeDir: string;
+  /** Who this install is among the Stores on this machine. */
+  store: StoreIdentity;
   /** Where passwords are kept. The OS keychain becomes the default with the connections spec. */
   secrets?: SecretStore;
+  /**
+   * The Origin of the page that calls the API, as a browser sends it (`https://host.example`). It replaces
+   * the default, this server's own `http://127.0.0.1:<port>`. CORS, for a page on another Origin than
+   * the API, is the host's job.
+   */
+  origin?: string;
 }
 
+export interface StoreIdentity {
+  id: string;
+  /** What the user is shown. */
+  label: string;
+  /** The folder name this install uses inside a Project, such as `.agentable`. */
+  projectFolder: string;
+}
+
+/**
+ * A `(req, res, next)` handler for `/api/` paths. Mounted under a prefix, the prefix must already be
+ * stripped from `req.url`, as Express's `app.use` does.
+ */
 export interface Handler {
   (req: IncomingMessage, res: ServerResponse, next?: (error?: unknown) => void): void;
   close(): Promise<void>;
@@ -25,9 +45,27 @@ export interface Handler {
 
 const API_PREFIX = '/api/';
 
-export function createHandler({ token, dataDir, homeDir }: HandlerOptions): Handler {
-  for (const [name, value] of Object.entries({ token, dataDir, homeDir })) {
+/** An Origin written any other way than a browser writes it would refuse every request. */
+const isOrigin = (value: string) => URL.canParse(value) && new URL(value).origin === value;
+
+export function createHandler({ token, dataDir, homeDir, store, origin: allowed }: HandlerOptions): Handler {
+  const required = {
+    token,
+    dataDir,
+    homeDir,
+    store,
+    'store.id': store?.id,
+    'store.label': store?.label,
+    'store.projectFolder': store?.projectFolder,
+  };
+  for (const [name, value] of Object.entries(required)) {
     if (!value) throw new Error(`createHandler needs a ${name}`);
+  }
+  if (/[/\\]|^\.\.?$/.test(store.projectFolder)) {
+    throw new Error('createHandler needs store.projectFolder to be one folder name');
+  }
+  if (allowed !== undefined && !isOrigin(allowed)) {
+    throw new Error(`createHandler needs an origin such as https://host.example, not ${JSON.stringify(allowed)}`);
   }
   const expected = Buffer.from(token);
 
@@ -37,10 +75,10 @@ export function createHandler({ token, dataDir, homeDir }: HandlerOptions): Hand
     if (given.length !== expected.length || !timingSafeEqual(given, expected)) {
       return reply.code(401).send({ error: 'unauthorized' });
     }
-    // The page this server serves is the only Origin allowed. Taken from the socket, not from Host,
-    // which a rebound DNS name controls. A same-origin GET carries no Origin at all.
+    // One Origin is allowed: the host's, or else that of a page this server serves, taken from the socket,
+    // not from Host, which a rebound DNS name controls. A same-origin GET carries no Origin at all.
     const { origin } = req.headers;
-    if (origin !== undefined && origin !== `http://127.0.0.1:${req.socket.localPort}`) {
+    if (origin !== undefined && origin !== (allowed ?? `http://127.0.0.1:${req.socket.localPort}`)) {
       return reply.code(403).send({ error: 'forbidden origin' });
     }
   });

@@ -1,6 +1,7 @@
 import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { AGENTABLE_STORE } from '@agentable/shared';
 import { app, BrowserWindow, type WebContents } from 'electron';
 import { startAppServer } from './appServer.ts';
 
@@ -23,7 +24,7 @@ async function main() {
   const dataDir = join(homeDir, '.agentable');
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
   // The build puts the page next to this bundle (CommonJS, hence __dirname).
-  const server = await startAppServer({ dataDir, homeDir, pageDir: join(__dirname, 'page') });
+  const server = await startAppServer({ dataDir, homeDir, store: AGENTABLE_STORE, pageDir: join(__dirname, 'page') });
   app.once('will-quit', (event) => {
     event.preventDefault();
     // exit() does not emit will-quit again.

@@ -12,7 +12,7 @@ interface Props {
 /** The design's home shell: groups, connections and details, all still empty. */
 export function HomePage({ status, error, onToggleTheme, onSettings }: Props) {
   return (
-    <div className="flex h-full min-h-[760px] min-w-[1120px] flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <header className="topbar">
         <Brand />
         <span className="vr" />

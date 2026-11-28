@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHandler, memorySecrets } from '@agentable/server';
-import { TOKEN_QUERY_PARAM } from '@agentable/shared';
+import { AGENTABLE_STORE, TOKEN_QUERY_PARAM } from '@agentable/shared';
 import { test as base } from '@playwright/test';
 import { preview } from 'vite';
 import { createWorkerDatabases, type WorkerDatabases } from '../test/engines.ts';
@@ -47,7 +47,7 @@ export const test = base.extend<object, { server: TestServer; databases: WorkerD
       mkdirSync(dataDir);
       mkdirSync(homeDir);
       const token = randomBytes(32).toString('base64url');
-      const handler = createHandler({ token, dataDir, homeDir, secrets: memorySecrets() });
+      const handler = createHandler({ token, dataDir, homeDir, store: AGENTABLE_STORE, secrets: memorySecrets() });
       const web = await preview({
         root: appRoot,
         preview: { host: '127.0.0.1', port: 0, open: false },

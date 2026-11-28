@@ -15,7 +15,7 @@ interface Props {
 /** The design's settings shell, with the one setting there is: the theme, under Appearance. */
 export function SettingsPage({ theme, error, onTheme, onToggleTheme, onBack }: Props) {
   return (
-    <div className="flex h-full min-h-[760px] min-w-[1100px] flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       <header className="topbar">
         <Brand onClick={onBack} />
         <span className="vr" />
