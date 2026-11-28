@@ -4,7 +4,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   // design/ is a read-only reference export; .scratch/ holds specs and spikes.
-  { ignores: ['**/dist/**', '**/node_modules/**', '.claude/**', 'design/**', '.scratch/**'] },
+  { ignores: ['**/dist/**', '**/node_modules/**', '.claude/**', 'design/**', '.scratch/**', 'playwright-report/**', 'test-results/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -12,7 +12,7 @@ export default tseslint.config(
     languageOptions: { globals: globals.browser },
   },
   {
-    files: ['packages/server/**/*.ts', 'scripts/**/*.ts', 'test/**/*.ts', '**/*.config.{js,ts}', '.dependency-cruiser.cjs'],
+    files: ['packages/server/**/*.ts', 'scripts/**/*.ts', 'test/**/*.ts', 'e2e/**/*.ts', '**/*.config.{js,ts}', '.dependency-cruiser.cjs'],
     languageOptions: { globals: globals.node },
   },
 );

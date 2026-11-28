@@ -2,10 +2,19 @@ import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { API_PATHS, TOKEN_HEADER, type AppInfo } from '@agentable/shared';
 import Fastify from 'fastify';
-import { version } from '../../../package.json' with { type: 'json' };
+import product from '../../../package.json' with { type: 'json' };
+import type { SecretStore } from './secrets.ts';
+
+export { memorySecrets, type SecretStore } from './secrets.ts';
 
 export interface HandlerOptions {
   token: string;
+  /** Where this install keeps its own files. No default: the library never picks a folder. */
+  dataDir: string;
+  /** The home folder holding `.agentable/stores.json`. No default either. */
+  homeDir: string;
+  /** Where passwords are kept. The OS keychain becomes the default with the connections spec. */
+  secrets?: SecretStore;
 }
 
 export interface Handler {
@@ -15,8 +24,10 @@ export interface Handler {
 
 const API_PREFIX = '/api/';
 
-export function createHandler({ token }: HandlerOptions): Handler {
-  if (!token) throw new Error('createHandler needs a token');
+export function createHandler({ token, dataDir, homeDir }: HandlerOptions): Handler {
+  for (const [name, value] of Object.entries({ token, dataDir, homeDir })) {
+    if (!value) throw new Error(`createHandler needs a ${name}`);
+  }
   const expected = Buffer.from(token);
 
   const app = Fastify();
@@ -32,7 +43,7 @@ export function createHandler({ token }: HandlerOptions): Handler {
       return reply.code(403).send({ error: 'forbidden origin' });
     }
   });
-  app.get(API_PATHS.info, async (): Promise<AppInfo> => ({ name: 'Agentable', version }));
+  app.get(API_PATHS.info, async (): Promise<AppInfo> => ({ name: 'Agentable', version: product.version }));
   const ready = app.ready();
 
   const handle = (req: IncomingMessage, res: ServerResponse, next?: (error?: unknown) => void) => {
