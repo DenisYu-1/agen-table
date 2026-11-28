@@ -1,16 +1,46 @@
-import { Settings } from 'lucide-react';
+import { API_PATHS, type Connection, type ConnectionList } from '@agentable/shared';
+import { Copy, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { connectionPath, errorText, type FetchJson } from '../api.ts';
 import { Brand, SearchField, ThemeButton } from '../components/TopBar.tsx';
+import { ENGINE_INFO } from '../engines.ts';
 
 interface Props {
+  fetchJson: FetchJson;
   /** The server's name and version, or why it did not answer. */
   status: string;
   error: string;
   onToggleTheme: () => void;
   onSettings: () => void;
+  onNew: () => void;
+  onEdit: (connection: Connection) => void;
 }
 
-/** The design's home shell: groups, connections and details, all still empty. */
-export function HomePage({ status, error, onToggleTheme, onSettings }: Props) {
+/** The design's home: groups and details still empty, the Connections between them. */
+export function HomePage({ fetchJson, status, error, onToggleTheme, onSettings, onNew, onEdit }: Props) {
+  const [connections, setConnections] = useState<Connection[]>();
+  /** Why the Connections could not be read or changed. */
+  const [problem, setProblem] = useState('');
+  const [deleting, setDeleting] = useState<Connection>();
+
+  const read = useCallback(
+    () =>
+      fetchJson(API_PATHS.connections).then(
+        (list) => setConnections((list as ConnectionList).connections),
+        (reason) => setProblem(errorText(reason)),
+      ),
+    [fetchJson],
+  );
+  useEffect(() => void read(), [read]);
+
+  const change = (path: string, method: string) => {
+    setProblem('');
+    fetchJson(path, { method }).then(read, (reason) => {
+      setProblem(errorText(reason));
+      void read();
+    });
+  };
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="topbar">
@@ -37,12 +67,56 @@ export function HomePage({ status, error, onToggleTheme, onSettings }: Props) {
 
       <div className="flex min-h-0 flex-1">
         <aside aria-label="Groups" className="w-[236px] flex-none border-r border-divider" />
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <div className="flex flex-none items-end px-6 pt-4.5 pb-3.5">
-            <h1 className="h m-0 text-[28px]">Connections</h1>
+        {/* In a small panel the page scrolls rather than squeeze the Connections away. */}
+        <main className="flex min-h-0 min-w-[300px] flex-1 flex-col">
+          <div className="flex flex-none items-end gap-3 px-6 pt-4.5 pb-3.5">
+            <h1 className="h m-0 flex-1 text-[28px]">Connections</h1>
+            <button type="button" className="btn btn-primary" onClick={onNew}>
+              <Plus size={14} strokeWidth={1.75} aria-hidden />
+              New connection
+            </button>
           </div>
           <div className="flex min-h-0 flex-1">
-            <div className="min-w-0 flex-1" />
+            <div className="min-w-0 flex-1 overflow-auto px-6 pb-6">
+              {problem && (
+                <p role="alert" className="banner-danger mt-0 mb-3">
+                  {problem}
+                </p>
+              )}
+              {connections?.length === 0 && <p className="help m-0">No connections yet.</p>}
+              {!!connections?.length && (
+                <ul aria-label="Saved connections" className="cards">
+                  {connections.map((connection) => (
+                    <li key={connection.id} className="card flex-col gap-2 p-3">
+                      <h2 className="h m-0 truncate text-[17px]">{connection.name}</h2>
+                      <span className="help truncate font-mono" title={address(connection)}>
+                        {ENGINE_INFO[connection.engine].name} · {address(connection)}
+                      </span>
+                      <div className="flex justify-end gap-0.5">
+                        {(
+                          [
+                            ['Edit', Pencil, () => onEdit(connection)],
+                            ['Duplicate', Copy, () => change(`${connectionPath(connection.id)}/duplicate`, 'POST')],
+                            ['Delete', Trash2, () => setDeleting(connection)],
+                          ] as const
+                        ).map(([action, Icon, onClick]) => (
+                          <button
+                            key={action}
+                            type="button"
+                            className="ib"
+                            onClick={onClick}
+                            aria-label={`${action} ${connection.name}`}
+                            title={action}
+                          >
+                            <Icon size={14} strokeWidth={1.5} aria-hidden />
+                          </button>
+                        ))}
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
             <aside aria-label="Connection details" className="w-[330px] flex-none border-l border-divider" />
           </div>
         </main>
@@ -53,6 +127,47 @@ export function HomePage({ status, error, onToggleTheme, onSettings }: Props) {
         <span className="flex-1" />
         <span className="font-mono">{status}</span>
       </footer>
+
+      {deleting && (
+        <ConfirmDelete
+          name={deleting.name}
+          onCancel={() => setDeleting(undefined)}
+          onDelete={() => {
+            setDeleting(undefined);
+            change(connectionPath(deleting.id), 'DELETE');
+          }}
+        />
+      )}
     </div>
+  );
+}
+
+/** Where the database is: `host:port/database`, or the file. */
+const address = (connection: Connection) =>
+  connection.engine === 'sqlite'
+    ? connection.file
+    : `${connection.host}:${connection.port}${connection.database ? `/${connection.database}` : ''}`;
+
+/** A modal dialog of the browser's own: it holds the focus, and Esc cancels. */
+function ConfirmDelete({ name, onCancel, onDelete }: { name: string; onCancel: () => void; onDelete: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  useEffect(() => dialog.current?.showModal(), []);
+  return (
+    <dialog ref={dialog} className="dialog" aria-labelledby={title} onClose={onCancel}>
+      <h2 id={title} className="h m-0 text-[20px] wrap-anywhere">
+        Delete {name}?
+      </h2>
+      <p className="mt-2 mb-4">The connection is removed from Agentable. The database itself is not touched.</p>
+      <div className="flex justify-end gap-2">
+        {/* First, so it has the focus when the dialog opens. */}
+        <button type="button" className="btn" onClick={onCancel}>
+          Cancel
+        </button>
+        <button type="button" className="btn btn-danger" onClick={onDelete}>
+          Delete
+        </button>
+      </div>
+    </dialog>
   );
 }

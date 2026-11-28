@@ -1,0 +1,148 @@
+import { randomUUID } from 'node:crypto';
+import { ENGINES, SERVER_ENGINES, type Connection, type ConnectionInput } from '@agentable/shared';
+import { httpError, newerVersionError, readText, writeJson } from './jsonFile.ts';
+
+const VERSION = 1;
+
+/** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
+const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'file'];
+
+type Fields = Record<string, unknown>;
+type Data = { version?: number; connections: Connection[] };
+
+const isObject = (value: unknown): value is Fields =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * The one schema of what the user decides, for what a client sends and for what a file holds: the fields of
+ * the Engine, trimmed, without the empty ones. Anything else in `value` is left out. Throws what is wrong.
+ */
+function inputOf(value: unknown): ConnectionInput {
+  if (!isObject(value)) throw new Error('a connection must be an object');
+  const optional = (field: string): string | undefined => {
+    const text = value[field];
+    if (text === undefined) return undefined;
+    if (typeof text !== 'string') throw new Error(`${field} must be text`);
+    return text.trim() || undefined;
+  };
+  const required = (field: string) => {
+    const text = optional(field);
+    if (text === undefined) throw new Error(`${field} must not be empty`);
+    return text;
+  };
+  const engine = ENGINES.find((engine) => engine === value.engine);
+  if (!engine) throw new Error(`engine must be one of ${ENGINES.join(', ')}`);
+  const name = required('name');
+  if (!SERVER_ENGINES.some((server) => server === engine)) return { name, engine: 'sqlite', file: required('file') };
+
+  const host = required('host');
+  const { port } = value;
+  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error('port must be a whole number from 1 to 65535');
+  }
+  const user = optional('user');
+  const database = optional('database');
+  return {
+    name,
+    engine: engine as Exclude<typeof engine, 'sqlite'>,
+    host,
+    port,
+    ...(user && { user }),
+    ...(database && { database }),
+  };
+}
+
+/** What is in a file's `connections`, or a throw saying where the schema is broken. */
+function connectionsOf(list: unknown): Connection[] {
+  if (!Array.isArray(list)) throw new Error('connections must be a list');
+  const ids = new Set<string>();
+  list.forEach((entry: unknown, index) => {
+    try {
+      inputOf(entry);
+      const { id, updatedAt } = entry as Fields;
+      if (typeof id !== 'string' || !id) throw new Error('id must be a non-empty text');
+      if (typeof updatedAt !== 'string' || Number.isNaN(Date.parse(updatedAt))) {
+        throw new Error('updatedAt must be a time such as 2026-01-31T12:00:00.000Z');
+      }
+      if (ids.has(id)) throw new Error('another connection has the same id');
+      ids.add(id);
+    } catch (error) {
+      throw new Error(`connection ${index + 1}: ${(error as Error).message}`, { cause: error });
+    }
+  });
+  return list as Connection[];
+}
+
+/** A file of Connections: the Personal `connections.json`, and any other of the same schema. */
+export function connectionsFile(path: string) {
+  /** The file's content, what this version does not know about included. A file that is wrong throws. */
+  const stored = (): Data => {
+    const text = readText(path);
+    if (text === undefined) return { connections: [] };
+    const invalid = (problem: string) => httpError(409, `${path} is not valid and was left as it is: ${problem}`);
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw invalid('it is not JSON');
+    }
+    if (!isObject(data) || !Number.isInteger(data.version)) throw invalid('it needs a version number');
+    try {
+      return { ...data, connections: connectionsOf(data.connections) };
+    } catch (error) {
+      // A newer version may well have another schema.
+      if ((data.version as number) > VERSION) throw newerVersionError(path);
+      throw invalid((error as Error).message);
+    }
+  };
+
+  /** What a client sent, checked. */
+  const accept = (value: unknown) => {
+    try {
+      return inputOf(value);
+    } catch (error) {
+      throw httpError(400, (error as Error).message);
+    }
+  };
+
+  const save = (data: Data, connections: Connection[]) => {
+    if ((data.version ?? VERSION) > VERSION) throw newerVersionError(path);
+    writeJson(path, { ...data, version: VERSION, connections });
+  };
+  const find = ({ connections }: Data, id: string) => {
+    const found = connections.find((connection) => connection.id === id);
+    if (!found) throw httpError(404, 'There is no such connection; it may have been deleted');
+    return found;
+  };
+  const stamp = () => ({ updatedAt: new Date().toISOString() });
+  const add = (data: Data, connection: Connection) => {
+    save(data, [...data.connections, connection]);
+    return connection;
+  };
+
+  return {
+    list: () => stored().connections,
+    create(input: unknown) {
+      return add(stored(), { id: randomUUID(), ...stamp(), ...accept(input) });
+    },
+    update(id: string, input: unknown) {
+      const accepted = accept(input);
+      const data = stored();
+      const current = find(data, id);
+      const kept = Object.fromEntries(Object.entries(current).filter(([key]) => !INPUT_FIELDS.includes(key)));
+      const next = { ...kept, ...stamp(), ...accepted } as Connection;
+      save(data, data.connections.map((connection) => (connection === current ? next : connection)));
+      return next;
+    },
+    remove(id: string) {
+      const data = stored();
+      const gone = find(data, id);
+      save(data, data.connections.filter((connection) => connection !== gone));
+    },
+    duplicate(id: string) {
+      const data = stored();
+      const original = find(data, id);
+      return add(data, { ...original, id: randomUUID(), ...stamp(), name: `${original.name} copy` });
+    },
+  };
+}

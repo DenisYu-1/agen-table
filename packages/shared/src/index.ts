@@ -3,6 +3,8 @@
 export const API_PATHS = {
   info: '/api/info',
   settings: '/api/settings',
+  /** `GET` and `POST`; one Connection is at `<this>/<id>`, copied by `POST <this>/<id>/duplicate`. */
+  connections: '/api/connections',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -22,6 +24,33 @@ export type Theme = (typeof THEMES)[number];
 /** What `GET` and `PUT` on the settings path carry. */
 export interface Settings {
   theme: Theme;
+}
+
+/** The Engines reached over the network. SQLite, the other one, is a file. */
+export const SERVER_ENGINES = ['mysql', 'mariadb', 'postgresql'] as const;
+export const ENGINES = [...SERVER_ENGINES, 'sqlite'] as const;
+export type Engine = (typeof ENGINES)[number];
+
+/** What the user decides about a Connection. It never carries a password. */
+export type ConnectionInput = { name: string } & (
+  | { engine: (typeof SERVER_ENGINES)[number]; host: string; port: number; user?: string; database?: string }
+  | { engine: 'sqlite'; file: string }
+);
+
+/**
+ * A saved Connection, as it is in `connections.json`: `{ "version": 1, "connections": [...] }`. A Project's
+ * file has the same schema. What a file holds beyond these fields is kept.
+ */
+export type Connection = ConnectionInput & {
+  /** Stable and random. */
+  id: string;
+  /** When it was last changed, as an ISO 8601 time. */
+  updatedAt: string;
+};
+
+/** What `GET` on the connections path answers. */
+export interface ConnectionList {
+  connections: Connection[];
 }
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */

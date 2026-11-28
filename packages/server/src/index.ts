@@ -1,8 +1,17 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { API_PATHS, THEMES, TOKEN_HEADER, type AppInfo, type Settings } from '@agentable/shared';
+import { join } from 'node:path';
+import {
+  API_PATHS,
+  THEMES,
+  TOKEN_HEADER,
+  type AppInfo,
+  type ConnectionList,
+  type Settings,
+} from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
+import { connectionsFile } from './connections.ts';
 import type { SecretStore } from './secrets.ts';
 import { settingsFile } from './settings.ts';
 
@@ -93,6 +102,19 @@ export function createHandler({ token, dataDir, homeDir, store, origin: allowed 
     { schema: { body: { type: 'object', required: ['theme'], properties: { theme: { enum: THEMES } } } } },
     async (req) => settings.save({ theme: req.body.theme }),
   );
+  const personal = connectionsFile(join(dataDir, 'connections.json'));
+  // The body is checked by the file's own schema, which the files read from disk go through as well.
+  const withBody = { schema: { body: { type: 'object' } } };
+  const one = `${API_PATHS.connections}/:id`;
+  type One = { Params: { id: string } };
+  app.get(API_PATHS.connections, async (): Promise<ConnectionList> => ({ connections: personal.list() }));
+  app.post(API_PATHS.connections, withBody, async (req) => personal.create(req.body));
+  app.put<One>(one, withBody, async (req) => personal.update(req.params.id, req.body));
+  app.delete<One>(one, async (req) => {
+    personal.remove(req.params.id);
+    return {};
+  });
+  app.post<One>(`${one}/duplicate`, async (req) => personal.duplicate(req.params.id));
   const ready = app.ready();
   // A failure to start is answered request by request; before the first one it must not end the process.
   ready.then(undefined, () => {});

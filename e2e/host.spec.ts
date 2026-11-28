@@ -179,6 +179,13 @@ test("is not changed by the host's own styles", async ({ page, host }) => {
   await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible();
   await page.mouse.move(0, 0);
   expect(await differences(addHostStyles)).toEqual([]);
+  // And the connection form its inputs.
+  await sheet!.evaluate((node) => (node as HTMLElement).remove());
+  await page.getByRole('button', { name: 'Back to connections' }).click();
+  await page.getByRole('button', { name: 'New connection' }).click();
+  await page.getByRole('button', { name: /^MySQL/ }).click();
+  await page.mouse.move(0, 0);
+  expect(await differences(addHostStyles)).toEqual([]);
 });
 
 test("fills the host's panel, however small", async ({ page, host }) => {
