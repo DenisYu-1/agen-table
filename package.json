@@ -10,12 +10,15 @@
   },
   "scripts": {
     "dev": "tsx scripts/dev.ts",
+    "desktop": "pnpm --filter @agentable/desktop start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit && pnpm -r typecheck",
     "depcruise": "depcruise packages scripts test e2e playwright.config.ts --config .dependency-cruiser.cjs",
+    "engines:up": "docker compose up -d --wait",
     "test": "vitest run",
     "test:e2e": "pnpm --filter @agentable/app build && playwright test",
-    "check": "pnpm lint && pnpm typecheck && pnpm depcruise && pnpm test && pnpm test:e2e"
+    "test:desktop": "pnpm --filter @agentable/desktop test:e2e",
+    "check": "pnpm lint && pnpm typecheck && pnpm depcruise && pnpm test && pnpm test:e2e && pnpm test:desktop"
   },
   "devDependencies": {
     "@agentable/server": "workspace:*",
@@ -23,9 +26,12 @@
     "@eslint/js": "^10.0.1",
     "@playwright/test": "^1.65.1",
     "@types/node": "^24.19.4",
+    "@types/pg": "^8.23.1",
     "dependency-cruiser": "^18.9.0",
     "eslint": "^10.13.0",
     "globals": "^17.14.0",
+    "mysql2": "^3.24.6",
+    "pg": "^8.23.1",
     "tsx": "^4.23.15",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8.74.0",
