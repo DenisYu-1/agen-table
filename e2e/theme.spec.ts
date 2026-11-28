@@ -74,6 +74,6 @@ test('takes its fonts from the app and loads nothing from the network', async ({
     const loaded = [...document.fonts].filter((font) => font.status === 'loaded');
     return [...new Set(loaded.map((font) => `${font.family.replaceAll('"', '')} ${font.weight}`))];
   });
-  expect(fonts).toEqual(expect.arrayContaining(['Barlow 400', 'Barlow Condensed 600']));
+  expect(fonts).toEqual(expect.arrayContaining(['Agentable Barlow 400', 'Agentable Barlow Condensed 600']));
   expect(outside).toEqual([]);
 });

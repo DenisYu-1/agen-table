@@ -5,3 +5,8 @@ body,
   height: 100%;
   margin: 0;
 }
+/* The design's smallest window. A host's panel may be smaller, so the components themselves ask for none. */
+#root > .agentable {
+  min-width: 1120px;
+  min-height: 760px;
+}

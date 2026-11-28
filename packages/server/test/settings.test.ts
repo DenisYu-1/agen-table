@@ -15,7 +15,12 @@ describe('settings', () => {
 
   /** One launch of the server on the data folder; returns a client for its settings. */
   async function launch() {
-    const handler = createHandler({ token: 'secret', dataDir, homeDir: root });
+    const handler = createHandler({
+      token: 'secret',
+      dataDir,
+      homeDir: root,
+      store: { id: 'test', label: 'Test', projectFolder: '.test' },
+    });
     const server = createServer((req, res) => handler(req, res));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
     running.push({ handler, server });

@@ -2,13 +2,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { memorySecrets } from '@agentable/server';
-import { API_PATHS, TOKEN_HEADER, TOKEN_QUERY_PARAM } from '@agentable/shared';
+import { AGENTABLE_STORE, API_PATHS, TOKEN_HEADER, TOKEN_QUERY_PARAM } from '@agentable/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startDevServer, type DevServer } from '../scripts/devServer.ts';
 
 describe('dev server', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agentable-dev-'));
-  const options = { dataDir: join(dir, 'data'), homeDir: dir, secrets: memorySecrets() };
+  const options = { dataDir: join(dir, 'data'), homeDir: dir, store: AGENTABLE_STORE, secrets: memorySecrets() };
   let dev: DevServer;
   let url: URL;
   let token: string;

@@ -1,13 +1,13 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { API_PATHS, TOKEN_HEADER, TOKEN_QUERY_PARAM } from '@agentable/shared';
+import { AGENTABLE_STORE, API_PATHS, TOKEN_HEADER, TOKEN_QUERY_PARAM } from '@agentable/shared';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { startAppServer, type AppServer } from '../src/appServer.ts';
 
 describe("the Desktop app's server", () => {
   const dir = mkdtempSync(join(tmpdir(), 'agentable-desktop-'));
-  const options = { dataDir: join(dir, 'data'), homeDir: dir, pageDir: join(dir, 'page') };
+  const options = { dataDir: join(dir, 'data'), homeDir: dir, store: AGENTABLE_STORE, pageDir: join(dir, 'page') };
   let server: AppServer;
   let url: URL;
   let token: string;

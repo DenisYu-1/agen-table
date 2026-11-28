@@ -1,10 +1,16 @@
 /*
  * The design's tokens and component classes (design/ is the reference; nothing is imported from it).
  * Everything is scoped under `.agentable`, so a host page keeps its own styles: there is no global
- * reset, and the tokens are not put on :root. `.agentable.dark` swaps the ramps.
+ * reset, and the tokens are not put on :root. `.agentable.dark` swaps the ramps. What CSS cannot
+ * scope (font families, `--tw-*` variables) is renamed by ../scopeCss.ts.
  */
 @layer theme, base, components, utilities;
-@import 'tailwindcss/utilities.css' layer(utilities);
+/* For the descendants of `.agentable` only, so a host's own `.flex` is not touched. */
+@layer utilities {
+  .agentable {
+    @tailwind utilities;
+  }
+}
 
 /* Shipped with the app: nothing is loaded from the network. */
 @import '@fontsource/barlow/400.css';
@@ -46,9 +52,15 @@
     --shadow-sm: 0 1px 2px color-mix(in srgb, #2b2b2d 14%, transparent);
     --shadow-md: 0 3px 10px color-mix(in srgb, #2b2b2d 16%, transparent);
     --shadow-lg: 0 12px 32px color-mix(in srgb, #2b2b2d 22%, transparent);
-    --font-heading: 'Barlow Condensed', system-ui, sans-serif;
-    --font-body: 'Barlow', system-ui, sans-serif;
-    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --font-heading: 'Agentable Barlow Condensed', system-ui, sans-serif;
+    --font-body: 'Agentable Barlow', system-ui, sans-serif;
+    --font-mono: 'Agentable JetBrains Mono', ui-monospace, monospace;
+
+    /* The root fills what it is given, and what does not fit scrolls inside it. */
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    overflow: auto;
 
     background: var(--color-bg);
     color: var(--color-text);
