@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createHandler, type Handler } from '../src/index.ts';
+import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
 
 const mysql = { name: 'Shop', engine: 'mysql', host: 'localhost', port: 3306, user: 'app', database: 'shop' };
 const sqlite = { name: 'Blog', engine: 'sqlite', file: '/data/blog.sqlite' };
@@ -23,6 +23,7 @@ describe('Personal connections', () => {
       dataDir,
       homeDir: root,
       store: { id: 'test', label: 'Test', projectFolder: '.test' },
+      secrets: memorySecrets(),
     });
     const server = createServer((req, res) => handler(req, res));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

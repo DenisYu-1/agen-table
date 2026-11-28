@@ -34,6 +34,8 @@ export function Agentable({ fetchJson, pickFile, theme: hostTheme, onThemeChange
   const { theme, dark, choose, error } = useTheme(fetchJson, hostTheme, onThemeChange);
   // Not in the page URL: a host owns that.
   const [page, setPage] = useState<'home' | 'settings' | { connection?: Connection }>('home');
+  /** What the user still has to know after leaving a page. */
+  const [notice, setNotice] = useState<string>();
   const [status, setStatus] = useState('Connecting…');
 
   useEffect(() => {
@@ -53,6 +55,8 @@ export function Agentable({ fetchJson, pickFile, theme: hostTheme, onThemeChange
             fetchJson={fetchJson}
             status={status}
             error={error}
+            notice={notice}
+            onNotice={setNotice}
             onToggleTheme={toggle}
             onSettings={() => setPage('settings')}
             onNew={() => setPage({})}
@@ -73,6 +77,10 @@ export function Agentable({ fetchJson, pickFile, theme: hostTheme, onThemeChange
             connection={page.connection}
             onToggleTheme={toggle}
             onClose={() => setPage('home')}
+            onSaved={(notice) => {
+              setNotice(notice);
+              setPage('home');
+            }}
           />
         ))}
     </div>

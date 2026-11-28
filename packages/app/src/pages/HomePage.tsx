@@ -1,4 +1,4 @@
-import { API_PATHS, type Connection, type ConnectionList } from '@agentable/shared';
+import { API_PATHS, type Connection, type ConnectionList, type PasswordOutcome } from '@agentable/shared';
 import { Copy, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
@@ -10,6 +10,9 @@ interface Props {
   /** The server's name and version, or why it did not answer. */
   status: string;
   error: string;
+  /** What the last change left for the user to know. */
+  notice?: string;
+  onNotice: (notice?: string) => void;
   onToggleTheme: () => void;
   onSettings: () => void;
   onNew: () => void;
@@ -17,7 +20,8 @@ interface Props {
 }
 
 /** The design's home: groups and details still empty, the Connections between them. */
-export function HomePage({ fetchJson, status, error, onToggleTheme, onSettings, onNew, onEdit }: Props) {
+export function HomePage(props: Props) {
+  const { fetchJson, status, error, notice, onNotice, onToggleTheme, onSettings, onNew, onEdit } = props;
   const [connections, setConnections] = useState<Connection[]>();
   /** Why the Connections could not be read or changed. */
   const [problem, setProblem] = useState('');
@@ -35,10 +39,17 @@ export function HomePage({ fetchJson, status, error, onToggleTheme, onSettings, 
 
   const change = (path: string, method: string) => {
     setProblem('');
-    fetchJson(path, { method }).then(read, (reason) => {
-      setProblem(errorText(reason));
-      void read();
-    });
+    onNotice(undefined);
+    fetchJson(path, { method }).then(
+      (outcome) => {
+        onNotice((outcome as PasswordOutcome).passwordProblem);
+        return read();
+      },
+      (reason) => {
+        setProblem(errorText(reason));
+        void read();
+      },
+    );
   };
 
   return (
@@ -81,6 +92,12 @@ export function HomePage({ fetchJson, status, error, onToggleTheme, onSettings, 
               {problem && (
                 <p role="alert" className="banner-danger mt-0 mb-3">
                   {problem}
+                </p>
+              )}
+              {/* An alert, which is announced as it appears; a status has to be there beforehand. */}
+              {notice && (
+                <p role="alert" className="banner-warn mt-0 mb-3">
+                  {notice}
                 </p>
               )}
               {connections?.length === 0 && <p className="help m-0">No connections yet.</p>}

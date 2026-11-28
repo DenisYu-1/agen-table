@@ -2,11 +2,14 @@ import { API_PATHS, type ConnectionInput, type TestConnectionResult, type TestSt
 import { Check, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
+import { PasswordDialog } from './PasswordDialog.tsx';
 
 interface Tried {
   target: ConnectionInput;
   /** Left out while the server is still at it. */
   steps?: TestStep[];
+  /** Why the password has to be typed before anything is tried. */
+  passwordNeeded?: string;
   /** Why the test could not run at all. */
   error?: string;
 }
@@ -21,14 +24,17 @@ export function useConnectionTest(fetchJson: FetchJson) {
       latest.current++;
       setTried(undefined);
     },
-    run(target: ConnectionInput, password?: string) {
+    run(target: ConnectionInput, password?: string, id?: string) {
       const mine = ++latest.current;
       const settle = (outcome: Omit<Tried, 'target'>) => {
         if (mine === latest.current) setTried({ target, ...outcome });
       };
       setTried({ target });
-      fetchJson(API_PATHS.testConnection, { method: 'POST', body: { connection: target, password } }).then(
-        (result) => settle({ steps: (result as TestConnectionResult).steps }),
+      fetchJson(API_PATHS.testConnection, { method: 'POST', body: { connection: target, password, id } }).then(
+        (result) => {
+          const { steps, passwordNeeded } = result as TestConnectionResult;
+          settle(passwordNeeded ? { passwordNeeded } : { steps });
+        },
         (reason) => settle({ error: `Not tested: ${errorText(reason)}` }),
       );
     },
@@ -52,9 +58,16 @@ const MARKS = {
 };
 
 /** The design's Test aside: the button, and how each step went. */
-export function TestPane({ test, onTest }: { test: ReturnType<typeof useConnectionTest>; onTest: () => void }) {
+export function TestPane({
+  test,
+  onTest,
+}: {
+  test: ReturnType<typeof useConnectionTest>;
+  /** `password`: the one the user was just asked for. */
+  onTest: (password?: string) => void;
+}) {
   const { tried } = test;
-  const running = tried !== undefined && !tried.steps && !tried.error;
+  const running = tried !== undefined && !tried.steps && !tried.error && !tried.passwordNeeded;
   const failed = tried?.steps?.find((step) => step.status === 'failed');
   let outcome = '';
   if (running) outcome = 'Testing…';
@@ -64,7 +77,7 @@ export function TestPane({ test, onTest }: { test: ReturnType<typeof useConnecti
   return (
     <aside aria-label="Connection test" className="testpane">
       <span className="cap">Test</span>
-      <button type="button" className="btn self-start" disabled={running} onClick={onTest}>
+      <button type="button" className="btn self-start" disabled={running} onClick={() => onTest()}>
         {running ? 'Testing…' : tried ? 'Test again' : 'Test connection'}
       </button>
       {tried?.steps && (
@@ -93,6 +106,15 @@ export function TestPane({ test, onTest }: { test: ReturnType<typeof useConnecti
         <p role="alert" className="banner-danger m-0">
           {tried.error}
         </p>
+      )}
+      {tried?.passwordNeeded && tried.target.engine !== 'sqlite' && (
+        <PasswordDialog
+          title={`Password for ${tried.target.user ? `${tried.target.user}@` : ''}${tried.target.host}`}
+          why={tried.passwordNeeded}
+          // Empty is an answer too: not every account has a password.
+          onSubmit={onTest}
+          onCancel={test.reset}
+        />
       )}
     </aside>
   );

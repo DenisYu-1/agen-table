@@ -6,7 +6,7 @@ const VERSION = 1;
 
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
 const TLS_PATHS = ['tlsCa', 'tlsCert', 'tlsKey'] as const;
-const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'file', 'tlsMode', ...TLS_PATHS];
+const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'askPassword', 'file', 'tlsMode', ...TLS_PATHS];
 
 type Fields = Record<string, unknown>;
 type Data = { version?: number; connections: Connection[] };
@@ -43,6 +43,8 @@ export function inputOf(value: unknown): ConnectionInput {
   }
   const user = optional('user');
   const database = optional('database');
+  const { askPassword = false } = value;
+  if (typeof askPassword !== 'boolean') throw new Error('askPassword must be true or false');
   const tlsMode = TLS_MODES.find((mode) => mode === value.tlsMode);
   if (value.tlsMode !== undefined && !tlsMode) throw new Error(`tlsMode must be one of ${TLS_MODES.join(', ')}`);
   const paths = TLS_PATHS.map((field) => [field, optional(field)] as const).filter(([, path]) => path);
@@ -53,6 +55,7 @@ export function inputOf(value: unknown): ConnectionInput {
     port,
     ...(user && { user }),
     ...(database && { database }),
+    ...(askPassword && { askPassword }),
     ...(tlsMode && { tlsMode }),
     ...Object.fromEntries(paths),
   };
@@ -144,6 +147,7 @@ export function connectionsFile(path: string) {
       const data = stored();
       const gone = find(data, id);
       save(data, data.connections.filter((connection) => connection !== gone));
+      return gone;
     },
     duplicate(id: string) {
       const data = stored();

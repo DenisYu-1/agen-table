@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER, type TestStep } from '@agentable/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { createWorkerDatabases, type WorkerDatabases } from '../../../test/engines.ts';
-import { createHandler, type Handler } from '../src/index.ts';
+import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
 
 describe('Test connection', () => {
   let root: string;
@@ -23,6 +23,7 @@ describe('Test connection', () => {
       dataDir: join(root, 'data'),
       homeDir: root,
       store: { id: 'test', label: 'Test', projectFolder: '.test' },
+      secrets: memorySecrets(),
     });
     server = createServer((req, res) => handler(req, res));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));

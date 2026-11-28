@@ -6,14 +6,18 @@ import {
   THEMES,
   TOKEN_HEADER,
   type AppInfo,
+  type Connection,
   type ConnectionList,
+  type PasswordOutcome,
+  type SavedConnection,
   type Settings,
   type TestConnectionResult,
 } from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { connectionsFile, inputOf } from './connections.ts';
-import type { SecretStore } from './secrets.ts';
+import { passwordsIn } from './passwords.ts';
+import { keychainSecrets, type SecretStore } from './secrets.ts';
 import { httpError } from './jsonFile.ts';
 import { settingsFile } from './settings.ts';
 import { testConnection } from './testConnection.ts';
@@ -31,7 +35,7 @@ export interface HandlerOptions {
   homeDir: string;
   /** Who this install is among the Stores on this machine. */
   store: StoreIdentity;
-  /** Where passwords are kept. The OS keychain becomes the default with the connections spec. */
+  /** Where passwords are kept. Left out, the OS keychain, under the service `agentable:<store.id>`. */
   secrets?: SecretStore;
   /**
    * The Origin of the page that calls the API, as a browser sends it (`https://host.example`). It replaces
@@ -63,7 +67,8 @@ const API_PREFIX = '/api/';
 /** An Origin written any other way than a browser writes it would refuse every request. */
 const isOrigin = (value: string) => URL.canParse(value) && new URL(value).origin === value;
 
-export function createHandler({ token, dataDir, homeDir, store, origin: allowed }: HandlerOptions): Handler {
+export function createHandler(options: HandlerOptions): Handler {
+  const { token, dataDir, homeDir, store, secrets, origin: allowed } = options;
   const required = {
     token,
     dataDir,
@@ -111,30 +116,61 @@ export function createHandler({ token, dataDir, homeDir, store, origin: allowed 
   const one = `${API_PATHS.connections}/:id`;
   type One = { Params: { id: string } };
   app.get(API_PATHS.connections, async (): Promise<ConnectionList> => ({ connections: personal.list() }));
-  app.post(API_PATHS.connections, withBody, async (req) => personal.create(req.body));
-  app.put<One>(one, withBody, async (req) => personal.update(req.params.id, req.body));
-  app.delete<One>(one, async (req) => {
-    personal.remove(req.params.id);
-    return {};
+  const passwords = passwordsIn(secrets ?? keychainSecrets(`agentable:${store.id}`));
+  const outcome = (problem: string | undefined): PasswordOutcome => (problem ? { passwordProblem: problem } : {});
+  type Body = { Body: Record<string, unknown> };
+  /** The password a body carries, apart from the Connection: it never goes into a file. */
+  const typed = ({ password }: Record<string, unknown>): string | undefined => {
+    if (password !== undefined && typeof password !== 'string') throw httpError(400, 'password must be text');
+    return password;
+  };
+  /** After a Connection was written: its password follows what was decided. */
+  const keep = async (saved: Connection, password: string | undefined, isNew = false): Promise<SavedConnection> => {
+    let problem;
+    if (saved.engine !== 'sqlite') {
+      // A new one has no password to remove.
+      if (saved.askPassword) problem = isNew ? undefined : await passwords.remove(saved.id);
+      else if (password) problem = await passwords.save(saved.id, saved, password);
+    }
+    return { ...saved, ...outcome(problem) };
+  };
+  app.post<Body>(API_PATHS.connections, withBody, async (req) => {
+    const password = typed(req.body);
+    return keep(personal.create(req.body), password, true);
   });
-  app.post<One>(`${one}/duplicate`, async (req) => personal.duplicate(req.params.id));
-  // Fastify has no logger here, and must not get one that records bodies: this one carries a password.
-  app.post<{ Body: Record<string, unknown> }>(
-    API_PATHS.testConnection,
-    withBody,
-    async (req): Promise<TestConnectionResult> => {
-      const { connection, password } = req.body;
-      if (password !== undefined && typeof password !== 'string') throw httpError(400, 'password must be text');
-      let target;
-      try {
-        // A test needs no name.
-        target = inputOf({ ...(connection as object), name: 'Test' });
-      } catch (error) {
-        throw httpError(400, (error as Error).message);
-      }
-      return testConnection(target, password);
-    },
-  );
+  app.put<One & Body>(one, withBody, async (req) => {
+    const password = typed(req.body);
+    return keep(personal.update(req.params.id, req.body), password);
+  });
+  /** Whether a password may be kept for it. */
+  const keeps = (connection: Connection) => connection.engine !== 'sqlite' && !connection.askPassword;
+  app.delete<One>(one, async (req) => {
+    const gone = personal.remove(req.params.id);
+    return outcome(keeps(gone) ? await passwords.remove(gone.id) : undefined);
+  });
+  app.post<One>(`${one}/duplicate`, async (req): Promise<SavedConnection> => {
+    const copy = personal.duplicate(req.params.id);
+    return { ...copy, ...outcome(keeps(copy) ? await passwords.copy(req.params.id, copy.id) : undefined) };
+  });
+  // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
+  app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
+    const { connection, id } = req.body;
+    let password = typed(req.body);
+    if (id !== undefined && typeof id !== 'string') throw httpError(400, 'id must be text');
+    let target;
+    try {
+      // A test needs no name.
+      target = inputOf({ ...(connection as object), name: 'Test' });
+    } catch (error) {
+      throw httpError(400, (error as Error).message);
+    }
+    if (password === undefined && target.engine !== 'sqlite') {
+      const found = await passwords.find(id, target);
+      if (found.needed) return { steps: [], passwordNeeded: found.needed };
+      password = found.password;
+    }
+    return testConnection(target, password);
+  });
   const ready = app.ready();
   // A failure to start is answered request by request; before the first one it must not end the process.
   ready.then(undefined, () => {});
