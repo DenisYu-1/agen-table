@@ -1,16 +1,29 @@
+import { execFile } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
+import { promisify } from 'node:util';
 import { API_PATHS } from '@agentable/shared';
 import { _electron, test as base, expect, type ElectronApplication, type Page } from '@playwright/test';
 
 const require = createRequire(import.meta.url);
 const packageDir = join(import.meta.dirname, '..');
 const { version } = JSON.parse(readFileSync(join(packageDir, '../../package.json'), 'utf8'));
+
+/** The packaged app's executable, to run this suite against what ships rather than against the sources. */
+const packaged = process.env.AGENTABLE_APP && resolve(packageDir, process.env.AGENTABLE_APP);
+
+/** How to start the app so that everything it writes lands next to `homeDir`, a temp folder. */
+const launch = (homeDir: string) => ({
+  executablePath: packaged || (require('electron') as string),
+  // The profile does not follow HOME everywhere (macOS), so it gets a temp folder of its own.
+  args: [...(packaged ? [] : [packageDir]), `--user-data-dir=${join(homeDir, '../profile')}`],
+  env: { ...(process.env as Record<string, string>), HOME: homeDir },
+});
 
 const test = base.extend<{ homeDir: string; desktop: ElectronApplication; page: Page }>({
   // eslint-disable-next-line no-empty-pattern
@@ -22,14 +35,8 @@ const test = base.extend<{ homeDir: string; desktop: ElectronApplication; page: 
     rmSync(root, { recursive: true, force: true });
   },
   desktop: async ({ homeDir }, use) => {
-    const desktop = await _electron.launch({
-      executablePath: require('electron') as string,
-      // The profile does not follow HOME everywhere (macOS), so it gets a temp folder of its own.
-      args: [packageDir, `--user-data-dir=${join(homeDir, '../profile')}`],
-      env: { ...(process.env as Record<string, string>), HOME: homeDir },
-      // Playwright passes --no-sandbox unless asked not to; the app is tested as users run it.
-      chromiumSandbox: true,
-    });
+    // Playwright passes --no-sandbox unless asked not to; the app is tested as users run it.
+    const desktop = await _electron.launch({ ...launch(homeDir), chromiumSandbox: true });
     await use(desktop);
     await desktop.close();
   },
@@ -91,8 +98,30 @@ test('refuses to navigate away from the app or to open another window', async ({
   await expect(page.getByText(`Agentable ${version}`)).toBeVisible();
 });
 
+test('a second launch with the same profile quits and leaves the first as it was', async ({
+  desktop,
+  page,
+  homeDir,
+}) => {
+  const { executablePath, args, env } = launch(homeDir);
+  // Resolves on exit code 0. A second app that stays up is killed at the timeout and rejects; SIGKILL, because
+  // Electron answers SIGTERM by quitting with 0.
+  await promisify(execFile)(executablePath, args, { env, timeout: 20_000, killSignal: 'SIGKILL' });
+  expect(desktop.windows()).toHaveLength(1);
+  await expect(page.getByText(`Agentable ${version}`)).toBeVisible();
+});
+
+test('the packaged app carries its license and those of its fonts', async ({ desktop }) => {
+  test.skip(!packaged, 'needs a packaged app (AGENTABLE_APP)');
+  const resources = await desktop.evaluate(() => process.resourcesPath);
+  expect(readFileSync(join(resources, 'LICENSE'), 'utf8')).toMatch(/Apache License\s+Version 2\.0/);
+  for (const font of ['barlow', 'barlow-condensed', 'jetbrains-mono']) {
+    expect(readFileSync(join(resources, `licenses/${font}-OFL.txt`), 'utf8')).toContain('SIL OPEN FONT LICENSE');
+  }
+});
+
 test('node:sqlite works inside the shipped Electron', async ({ desktop, homeDir }) => {
-  const result = await desktop.evaluate((_electron, file) => {
+  const result = await desktop.evaluate(({ app }, file) => {
     const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
     const write = new DatabaseSync(file);
     write.exec('CREATE TABLE t (name TEXT)');
@@ -101,10 +130,14 @@ test('node:sqlite works inside the shipped Electron', async ({ desktop, homeDir 
     const read = new DatabaseSync(file);
     const row = read.prepare('SELECT name FROM t').get();
     read.close();
-    return { electron: process.versions.electron, name: row?.name };
+    return { electron: process.versions.electron, isPackaged: app.isPackaged, name: row?.name };
   }, join(homeDir, 'proof.sqlite'));
 
-  expect(result).toEqual({ electron: require('electron/package.json').version, name: 'kept' });
+  expect(result).toEqual({
+    electron: require('electron/package.json').version,
+    isPackaged: Boolean(packaged),
+    name: 'kept',
+  });
 });
 
 test('closing the window quits the app and stops the server', async ({ desktop, page }) => {

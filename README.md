@@ -1,0 +1,34 @@
+# Agentable
+
+An all-in-one database app: a desktop app for macOS and Linux, and a library that other products can embed.
+
+It is at the start: the app opens its shell with light, dark and system themes, and has no database features yet. What comes next is in [docs/roadmap.md](docs/roadmap.md).
+
+## Install
+
+Download from [GitHub Releases](https://github.com/DenisYu-1/agen-table/releases). Each release's notes explain the first launch ([the same text](.github/release-install.md)). The app keeps its files in `~/.agentable/`.
+
+## Embed
+
+Each release carries `agentable-<version>.tgz`:
+
+- `agentable/server`: `createHandler(options)`, a `(req, res, next)` handler for the `/api/` paths, with `close()`. Strip your own path prefix from `req.url` before calling it.
+- `agentable/react`: the `Agentable` component and `createFetchJson(token, prefix)`. React 19 comes from your program.
+- `agentable/style.css`: import it once.
+
+## Develop
+
+Needs Node 22.13 or later, pnpm, Docker and Google Chrome.
+
+```sh
+pnpm install
+pnpm dev          # the UI in a browser
+pnpm desktop      # the desktop app
+pnpm engines:up   # the test databases
+pnpm check        # what CI runs
+pnpm --filter @agentable/desktop dist   # an installer for this machine, in packages/desktop/dist-electron/
+```
+
+## License
+
+[Apache-2.0](LICENSE). The bundled fonts (Barlow, Barlow Condensed, JetBrains Mono) are under the SIL Open Font License; its text is shipped with every build.

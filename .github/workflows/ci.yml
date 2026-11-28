@@ -4,10 +4,13 @@ on:
   pull_request:
   push:
     branches: [main]
+  # The release workflow runs these same checks.
+  workflow_call:
 
 # A new push to a PR cancels its older run; runs on main always finish.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  # By workflow name too: called by the release, these jobs must not displace a push's own run.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

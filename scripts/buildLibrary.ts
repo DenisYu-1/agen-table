@@ -3,7 +3,7 @@
  * `<outDir>/agentable-<version>.tgz` (default `dist/library`), packed from `<outDir>/package`.
  */
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -100,7 +100,7 @@ writeFileSync(
     2,
   )}\n`,
 );
-if (existsSync(join(repo, 'LICENSE'))) cpSync(join(repo, 'LICENSE'), join(pkg, 'LICENSE'));
+cpSync(join(repo, 'LICENSE'), join(pkg, 'LICENSE'));
 
 execFileSync('npm', ['pack', '--pack-destination', out], { cwd: pkg, stdio: ['ignore', 'ignore', 'inherit'] });
 console.log(join(out, `agentable-${root.version}.tgz`));

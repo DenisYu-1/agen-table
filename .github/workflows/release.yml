@@ -1,0 +1,117 @@
+name: Release
+
+# Run by hand, from `main`. The Release stays a draft until every installer is attached; if a build
+# fails, "Re-run failed jobs" finishes the same version.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: patch, minor, major, or an exact version such as 1.2.3
+        required: true
+        default: patch
+
+concurrency:
+  group: release
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: check
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The secret is needed only if `main` is protected against the workflow's own token.
+          token: ${{ secrets.RELEASE_PAT || github.token }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Bump the version, commit and tag
+        id: bump
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          tag=$(npm version "$VERSION" -m 'chore: release v%s')
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      # Before the push, so that a version whose library does not build is never published.
+      - run: pnpm build:library
+      - name: Push, and create the draft Release with the library tarball
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.bump.outputs.tag }}
+        run: |
+          git push --atomic origin HEAD:main "refs/tags/$TAG"
+          gh release create "$TAG" dist/library/*.tgz --verify-tag --draft --title "Agentable $TAG" \
+            --notes-file .github/release-install.md --generate-notes
+
+  installers:
+    needs: release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest # arm64
+            app: dist-electron/mac-arm64/Agentable.app/Contents/MacOS/Agentable
+            files: '*.dmg'
+          - os: macos-15-intel # x64
+            app: dist-electron/mac/Agentable.app/Contents/MacOS/Agentable
+            files: '*.dmg'
+          # The older Ubuntu, so the AppImage asks for no newer a glibc than it has to.
+          - os: ubuntu-22.04
+            app: dist-electron/linux-unpacked/agentable
+            files: '*.AppImage'
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @agentable/desktop dist
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xvfb
+      # The Desktop suite, run against the packaged app: it launches and the API answers.
+      - name: Smoke check the packaged app
+        working-directory: packages/desktop
+        env:
+          AGENTABLE_APP: ${{ matrix.app }}
+          DISPLAY_WRAPPER: ${{ runner.os == 'Linux' && 'xvfb-run -a' || '' }}
+        run: $DISPLAY_WRAPPER pnpm exec playwright test
+      - name: Attach the installer
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" packages/desktop/dist-electron/${{ matrix.files }} --clobber
+
+  publish:
+    needs: [release, installers]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release edit "$TAG" --draft=false
