@@ -1,0 +1,7 @@
+/* The page's own rules, for the Desktop app and `pnpm dev`. Not part of the components. */
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+}

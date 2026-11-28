@@ -1,9 +1,10 @@
 import { timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { API_PATHS, TOKEN_HEADER, type AppInfo } from '@agentable/shared';
+import { API_PATHS, THEMES, TOKEN_HEADER, type AppInfo, type Settings } from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import type { SecretStore } from './secrets.ts';
+import { settingsFile } from './settings.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
 
@@ -44,6 +45,13 @@ export function createHandler({ token, dataDir, homeDir }: HandlerOptions): Hand
     }
   });
   app.get(API_PATHS.info, async (): Promise<AppInfo> => ({ name: 'Agentable', version: product.version }));
+  const settings = settingsFile(dataDir);
+  app.get(API_PATHS.settings, async () => settings.read());
+  app.put<{ Body: Settings }>(
+    API_PATHS.settings,
+    { schema: { body: { type: 'object', required: ['theme'], properties: { theme: { enum: THEMES } } } } },
+    async (req) => settings.save({ theme: req.body.theme }),
+  );
   const ready = app.ready();
 
   const handle = (req: IncomingMessage, res: ServerResponse, next?: (error?: unknown) => void) => {
