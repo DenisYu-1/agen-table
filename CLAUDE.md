@@ -10,6 +10,7 @@ pnpm workspaces: `packages/{shared,server,app}`. Node 22.13+.
 - `pnpm dev`: the app in the browser, with the server in the same process (random port and token, printed and opened). Restart after server changes; `BROWSER=none` skips opening.
 - `pnpm check`: everything below, in order.
 - `pnpm lint`, `pnpm typecheck`, `pnpm depcruise` (architecture rules), `pnpm test` (Vitest).
+- `pnpm test:e2e` (builds the app, runs Playwright with system Chrome; `AGENTABLE_E2E_WORKERS` sets the worker count).
 
 ## Docs
 
