@@ -1,6 +1,7 @@
-import { API_PATHS, type AppInfo, type Theme } from '@agentable/shared';
+import { API_PATHS, type AppInfo, type Connection, type Theme } from '@agentable/shared';
 import { useEffect, useState } from 'react';
 import { errorText, type FetchJson } from './api.ts';
+import { ConnectionPage } from './pages/ConnectionPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import { SettingsPage } from './pages/SettingsPage.tsx';
 import { useTheme } from './theme.ts';
@@ -27,7 +28,7 @@ export type AgentableProps = {
 export function Agentable({ fetchJson, theme: hostTheme, onThemeChange }: AgentableProps) {
   const { theme, dark, choose, error } = useTheme(fetchJson, hostTheme, onThemeChange);
   // Not in the page URL: a host owns that.
-  const [page, setPage] = useState<'home' | 'settings'>('home');
+  const [page, setPage] = useState<'home' | 'settings' | { connection?: Connection }>('home');
   const [status, setStatus] = useState('Connecting…');
 
   useEffect(() => {
@@ -43,14 +44,29 @@ export function Agentable({ fetchJson, theme: hostTheme, onThemeChange }: Agenta
     <div className={`agentable${dark ? ' dark' : ''}`}>
       {theme &&
         (page === 'home' ? (
-          <HomePage status={status} error={error} onToggleTheme={toggle} onSettings={() => setPage('settings')} />
-        ) : (
+          <HomePage
+            fetchJson={fetchJson}
+            status={status}
+            error={error}
+            onToggleTheme={toggle}
+            onSettings={() => setPage('settings')}
+            onNew={() => setPage({})}
+            onEdit={(connection) => setPage({ connection })}
+          />
+        ) : page === 'settings' ? (
           <SettingsPage
             theme={theme}
             error={error}
             onTheme={choose}
             onToggleTheme={toggle}
             onBack={() => setPage('home')}
+          />
+        ) : (
+          <ConnectionPage
+            fetchJson={fetchJson}
+            connection={page.connection}
+            onToggleTheme={toggle}
+            onClose={() => setPage('home')}
           />
         ))}
     </div>

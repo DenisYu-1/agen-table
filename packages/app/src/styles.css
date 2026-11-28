@@ -145,6 +145,37 @@
 
 .agentable .setrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center; padding: 12px 0; }
 
+.agentable .btn:disabled { opacity: .45; cursor: not-allowed; }
+.agentable .btn-primary, .agentable .btn-primary:hover { background: var(--color-accent); border-color: var(--color-accent); color: var(--color-bg); }
+.agentable .btn-primary:hover:enabled { background: var(--color-accent-600); border-color: var(--color-accent-600); }
+.agentable .btn-danger, .agentable .btn-danger:hover { background: var(--color-danger); border-color: var(--color-danger); color: var(--color-bg); }
+.agentable .btn-danger:hover { filter: brightness(.92); }
+.agentable .btn-ghost { border-color: transparent; color: var(--color-accent-700); padding: 0 7px; }
+
+.agentable .input { width: 100%; min-width: 0; height: 30px; padding: 0 9px; font: inherit; font-size: 13px; color: var(--color-text); caret-color: var(--color-accent);
+  background: var(--color-surface); border: 1px solid var(--color-divider); border-radius: 6px; }
+.agentable.dark .input { background: var(--color-neutral-100); }
+.agentable .input:hover { border-color: color-mix(in srgb, var(--color-text) 40%, transparent); }
+.agentable .input:focus-visible { border-color: var(--color-accent); outline: 2px solid color-mix(in srgb, var(--color-accent) 35%, transparent); outline-offset: 0; }
+.agentable .input.mono { font-family: var(--font-mono); font-size: 12px; }
+.agentable .lbl { font-size: 12.5px; color: var(--color-neutral-800); }
+.agentable .frow { display: grid; grid-template-columns: 150px minmax(0, 1fr); gap: 10px 16px; align-items: center; }
+
+.agentable .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(258px, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.agentable .card {display: flex; border: 1px solid var(--color-divider); border-radius: 6px; background: transparent; }
+.agentable .card-hover { cursor: pointer; text-align: left; font: inherit; color: inherit; }
+.agentable .card-hover:hover { border-color: var(--color-accent-400); background: color-mix(in srgb, var(--color-accent) 4%, transparent); }
+/* An Engine's two letters. */
+.agentable .abbr { width: 38px; height: 38px; flex: none; border-radius: 6px; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600;
+  background: var(--color-accent-100); color: var(--color-accent-800); }
+
+.agentable .banner-danger { padding: 8px 10px; border-radius: 6px; font-size: 12px; overflow-wrap: anywhere;
+  border: 1px solid color-mix(in oklch, var(--color-danger) 40%, transparent); background: var(--color-danger-bg); color: var(--color-text); }
+
+.agentable .dialog { width: min(420px, calc(100% - 32px)); padding: 18px; color: var(--color-text); background: var(--color-bg);
+  border: 1px solid var(--color-neutral-400); border-radius: 8px; box-shadow: var(--shadow-lg); }
+.agentable .dialog::backdrop { background: color-mix(in srgb, #0d0f11 38%, transparent); }
+
 /* Last, to win over components. For the descendants of `.agentable` only, so a host's `.flex` is not touched. */
 .agentable {
   @tailwind utilities;
