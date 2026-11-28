@@ -1,21 +1,41 @@
-import { API_PATHS, TOKEN_HEADER, type AppInfo } from '@agentable/shared';
+import { API_PATHS, type AppInfo } from '@agentable/shared';
 import { useEffect, useState } from 'react';
+import { errorText, type FetchJson } from './api.ts';
+import { HomePage } from './pages/HomePage.tsx';
+import { SettingsPage } from './pages/SettingsPage.tsx';
+import './styles.css';
+import { useTheme } from './theme.ts';
 
-export function App({ token }: { token: string }) {
-  const [text, setText] = useState('Connecting…');
+/** `fetchJson` must stay the same function between renders: everything is read again when it changes. */
+export function App({ fetchJson }: { fetchJson: FetchJson }) {
+  const { theme, dark, choose, error } = useTheme(fetchJson);
+  // Not in the page URL: a host owns that.
+  const [page, setPage] = useState<'home' | 'settings'>('home');
+  const [status, setStatus] = useState('Connecting…');
 
   useEffect(() => {
-    void (async () => {
-      try {
-        const res = await fetch(API_PATHS.info, { headers: { [TOKEN_HEADER]: token } });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const info = (await res.json()) as AppInfo;
-        setText(`${info.name} ${info.version}`);
-      } catch (error) {
-        setText(`The server did not answer: ${error instanceof Error ? error.message : String(error)}`);
-      }
-    })();
-  }, [token]);
+    fetchJson(API_PATHS.info).then(
+      (info) => setStatus(`${(info as AppInfo).name} ${(info as AppInfo).version}`),
+      (reason) => setStatus(`The server did not answer: ${errorText(reason)}`),
+    );
+  }, [fetchJson]);
 
-  return <p>{text}</p>;
+  const toggle = () => choose(dark ? 'light' : 'dark');
+
+  return (
+    <div className={`agentable h-full${dark ? ' dark' : ''}`}>
+      {theme &&
+        (page === 'home' ? (
+          <HomePage status={status} error={error} onToggleTheme={toggle} onSettings={() => setPage('settings')} />
+        ) : (
+          <SettingsPage
+            theme={theme}
+            error={error}
+            onTheme={choose}
+            onToggleTheme={toggle}
+            onBack={() => setPage('home')}
+          />
+        ))}
+    </div>
+  );
 }

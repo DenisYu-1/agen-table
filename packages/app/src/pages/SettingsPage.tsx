@@ -1,0 +1,72 @@
+import { THEMES, type Theme } from '@agentable/shared';
+import { Eye } from 'lucide-react';
+import { Brand, SearchField, ThemeButton } from '../components/TopBar.tsx';
+
+const LABELS: Record<Theme, string> = { system: 'System', light: 'Light', dark: 'Dark' };
+
+interface Props {
+  theme: Theme;
+  error: string;
+  onTheme: (theme: Theme) => void;
+  onToggleTheme: () => void;
+  onBack: () => void;
+}
+
+/** The design's settings shell, with the one setting there is: the theme, under Appearance. */
+export function SettingsPage({ theme, error, onTheme, onToggleTheme, onBack }: Props) {
+  return (
+    <div className="flex h-full min-h-[760px] min-w-[1100px] flex-col">
+      <header className="topbar">
+        <Brand onClick={onBack} />
+        <span className="vr" />
+        <span className="h text-[17px]">Settings</span>
+        <span className="flex-1" />
+        <div className="w-[280px]">
+          <SearchField label="Search settings" placeholder="Search settings" />
+        </div>
+        <ThemeButton onClick={onToggleTheme} />
+        <button type="button" className="btn" onClick={onBack}>
+          Back to connections
+        </button>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        <nav
+          aria-label="Settings sections"
+          className="flex w-[232px] flex-none flex-col gap-px overflow-auto border-r border-divider px-2 py-3"
+        >
+          <span className="cap px-2.5 pt-3 pb-1">App</span>
+          <button type="button" className="navlink" aria-current="page">
+            <Eye size={14} strokeWidth={1.5} className="text-accent-700" aria-hidden />
+            Appearance
+          </button>
+        </nav>
+        <main className="min-w-0 flex-1 overflow-auto px-9 pt-6 pb-12">
+          <div className="flex max-w-[900px] flex-col gap-7">
+            <h1 className="h m-0 text-[30px]">Appearance</h1>
+            <div>
+              <div className="setrow">
+                <div className="flex flex-col gap-0.5">
+                  <span className="font-semibold">Theme</span>
+                  <span className="help">Follows the system unless you pick one.</span>
+                </div>
+                <div className="seg" role="group" aria-label="Theme">
+                  {THEMES.map((option) => (
+                    <button type="button" key={option} aria-pressed={option === theme} onClick={() => onTheme(option)}>
+                      {LABELS[option]}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              {error && (
+                <p role="status" className="help m-0">
+                  {error}
+                </p>
+              )}
+            </div>
+          </div>
+        </main>
+      </div>
+    </div>
+  );
+}
