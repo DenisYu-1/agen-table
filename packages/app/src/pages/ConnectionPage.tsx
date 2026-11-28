@@ -1,4 +1,12 @@
-import { API_PATHS, ENGINES, type Connection, type ConnectionInput, type Engine } from '@agentable/shared';
+import {
+  API_PATHS,
+  ENGINES,
+  TLS_MODES,
+  type Connection,
+  type ConnectionInput,
+  type Engine,
+  type TlsMode,
+} from '@agentable/shared';
 import { X } from 'lucide-react';
 import { useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
@@ -6,7 +14,20 @@ import { TestPane, useConnectionTest } from '../components/TestPane.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
 
+const TLS_MODE_NAMES: Record<TlsMode, string> = {
+  disable: 'Disable',
+  prefer: 'Prefer',
+  require: 'Require',
+  'verify-ca': 'Verify CA',
+  'verify-full': 'Verify full',
+};
+
+/** Asks for one of this machine's files and answers its absolute path, or nothing if the user gave up. */
+export type PickFile = () => Promise<string | undefined>;
+
 interface Props {
+  /** The host's native file picker. Left out, paths are typed. */
+  pickFile?: PickFile;
   fetchJson: FetchJson;
   /** The one being edited. Left out, a new one is made. */
   connection?: Connection;
@@ -16,7 +37,7 @@ interface Props {
 }
 
 /** The design's New connection flow: pick the Engine, then its details. Editing starts at the details. */
-export function ConnectionPage({ fetchJson, connection, onToggleTheme, onClose }: Props) {
+export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme, onClose }: Props) {
   const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
   const title = connection?.name ?? (engine ? `New ${ENGINE_INFO[engine].name} connection` : 'New connection');
 
@@ -48,6 +69,7 @@ export function ConnectionPage({ fetchJson, connection, onToggleTheme, onClose }
           // Another Engine starts over, with its own port.
           key={engine}
           fetchJson={fetchJson}
+          pickFile={pickFile}
           engine={engine}
           connection={connection}
           onBack={connection ? undefined : () => setEngine(undefined)}
@@ -84,11 +106,12 @@ export function ConnectionPage({ fetchJson, connection, onToggleTheme, onClose }
 
 function Details({
   fetchJson,
+  pickFile,
   engine,
   connection,
   onBack,
   onClose,
-}: Pick<Props, 'fetchJson' | 'connection' | 'onClose'> & { engine: Engine; onBack?: () => void }) {
+}: Pick<Props, 'fetchJson' | 'pickFile' | 'connection' | 'onClose'> & { engine: Engine; onBack?: () => void }) {
   // Every field as the text in its input.
   const [values, setValues] = useState(() => {
     const server = connection && connection.engine !== 'sqlite' ? connection : undefined;
@@ -99,6 +122,10 @@ function Details({
       user: server?.user ?? '',
       database: server?.database ?? '',
       file: connection?.engine === 'sqlite' ? connection.file : '',
+      tlsMode: server?.tlsMode ?? 'prefer',
+      tlsCa: server?.tlsCa ?? '',
+      tlsCert: server?.tlsCert ?? '',
+      tlsKey: server?.tlsKey ?? '',
     };
   });
   const [error, setError] = useState('');
@@ -106,17 +133,32 @@ function Details({
   // Apart from the values: it is for Test connection only, and is not saved.
   const [password, setPassword] = useState('');
   const test = useConnectionTest(fetchJson);
+  const change = (field: keyof typeof values, value: string) => {
+    // From the latest values: a picked file arrives after other fields may have changed.
+    setValues((current) => ({ ...current, [field]: value }));
+    // A result is about what was tried; the name was no part of it.
+    if (field !== 'name') test.reset();
+  };
   const bind = (field: keyof typeof values) => ({
     value: values[field],
-    onChange: (event: { target: { value: string } }) => {
-      setValues({ ...values, [field]: event.target.value });
-      // A result is about what was tried; the name was no part of it.
-      if (field !== 'name') test.reset();
-    },
+    onChange: (event: { target: { value: string } }) => change(field, event.target.value),
+  });
+  /** A field for the path of a file, with a button for the host's picker where there is one. */
+  const bindFile = (field: keyof typeof values) => ({
+    ...bind(field),
+    onBrowse:
+      pickFile &&
+      (() =>
+        void pickFile().then(
+          (path) => path !== undefined && change(field, path),
+          (reason) => setError(`No file was picked: ${errorText(reason)}`),
+        )),
   });
   const input = (): ConnectionInput => {
-    const { name, host, port, user, database, file } = values;
-    return engine === 'sqlite' ? { name, engine, file } : { name, engine, host, port: Number(port), user, database };
+    const { name, host, port, user, database, file, tlsMode, tlsCa, tlsCert, tlsKey } = values;
+    if (engine === 'sqlite') return { name, engine, file };
+    const tls = { tlsMode: tlsMode as TlsMode, tlsCa, tlsCert, tlsKey };
+    return { name, engine, host, port: Number(port), user, database, ...tls };
   };
 
   const save = (event: FormEvent) => {
@@ -175,6 +217,7 @@ function Details({
                 )}
               </div>
             </section>
+            {engine !== 'sqlite' && <TlsSection bind={bind} bindFile={bindFile} />}
             {error && (
               <p role="alert" className="banner-danger m-0">
                 {error}
@@ -197,27 +240,76 @@ function Details({
   );
 }
 
-/** A label and its input: two cells of a `.frow`. */
-function Field({
-  label,
-  mono,
-  help,
-  ...input
-}: { label: string; mono?: boolean; help?: string } & InputHTMLAttributes<HTMLInputElement>) {
+type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
+  label: string;
+  mono?: boolean;
+  help?: string;
+  onBrowse?: () => void;
+};
+
+/** The design's SSL / TLS section. */
+function TlsSection({
+  bind,
+  bindFile,
+}: {
+  bind: (field: 'tlsMode') => { value: string; onChange: (event: { target: { value: string } }) => void };
+  bindFile: (field: 'tlsCa' | 'tlsCert' | 'tlsKey') => Omit<FieldProps, 'label'>;
+}) {
   const id = useId();
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="h m-0 text-[22px]">SSL / TLS</h2>
+      <div className="frow">
+        <label className="lbl" htmlFor={id}>
+          Mode
+        </label>
+        <select id={id} className="input max-w-[320px]" aria-describedby={`${id}-help`} {...bind('tlsMode')}>
+          {TLS_MODES.map((mode) => (
+            <option key={mode} value={mode}>
+              {TLS_MODE_NAMES[mode]}
+            </option>
+          ))}
+        </select>
+        <span id={`${id}-help`} className="help col-start-2">
+          Prefer encrypts if the server can. Require always encrypts, without checking who answers. Verify CA checks the
+          server’s certificate; Verify full also checks that it is for this host.
+        </span>
+        <Field label="CA certificate" mono placeholder="Well known authorities" {...bindFile('tlsCa')} />
+        <Field label="Client certificate" mono placeholder="Optional" {...bindFile('tlsCert')} />
+        <Field label="Client key" mono placeholder="Optional" {...bindFile('tlsKey')} />
+      </div>
+    </section>
+  );
+}
+
+/** A label and its input: two cells of a `.frow`. With `onBrowse`, a button beside the input. */
+function Field({ label, mono, help, onBrowse, ...input }: FieldProps) {
+  const id = useId();
+  const box = (
+    <input
+      id={id}
+      className={`input max-w-[420px]${mono ? ' mono' : ''}`}
+      autoComplete="off"
+      spellCheck={false}
+      aria-describedby={help ? `${id}-help` : undefined}
+      {...input}
+    />
+  );
   return (
     <>
       <label className="lbl" htmlFor={id}>
         {label}
       </label>
-      <input
-        id={id}
-        className={`input max-w-[420px]${mono ? ' mono' : ''}`}
-        autoComplete="off"
-        spellCheck={false}
-        aria-describedby={help ? `${id}-help` : undefined}
-        {...input}
-      />
+      {onBrowse ? (
+        <div className="flex gap-2">
+          {box}
+          <button type="button" className="btn" aria-label={`Browse for ${label}`} onClick={onBrowse}>
+            Browse…
+          </button>
+        </div>
+      ) : (
+        box
+      )}
       {help && (
         <span id={`${id}-help`} className="help col-start-2">
           {help}

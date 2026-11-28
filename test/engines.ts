@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -25,6 +26,30 @@ export const SERVERS: Record<ServerEngine, Server> = {
 const LABELS: Record<ServerEngine, string> = { mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL' };
 
 type Row = Record<string, unknown>;
+
+/**
+ * The test engines' throwaway certificates (test/engines-tls.sh), copied into `dir`. The engines accept the
+ * client one for the user `agentable_cert`; their own is for 127.0.0.1 and was not issued by `otherCa`.
+ */
+export function testCertificates(dir: string) {
+  const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', stdio: 'pipe' });
+  const copy = (name: string) => {
+    try {
+      const container = docker('ps', '-q', '--filter', `publish=${SERVERS.postgresql.port}`).trim();
+      const file = join(dir, name);
+      writeFileSync(file, docker('exec', container, 'cat', `/etc/agentable-tls/${name}`), { mode: 0o600 });
+      return file;
+    } catch (cause) {
+      throw new Error('The test engines have no certificates. Run `pnpm engines:up` (needs Docker).', { cause });
+    }
+  };
+  return {
+    ca: copy('ca.crt'),
+    otherCa: copy('other-ca.crt'),
+    cert: copy('client.crt'),
+    key: copy('client.key'),
+  };
+}
 
 export interface WorkerDatabases {
   /** `e2e_w<index>_<run>`, the database on each server. */
