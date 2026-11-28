@@ -1,0 +1,18 @@
+import js from '@eslint/js';
+import globals from 'globals';
+import tseslint from 'typescript-eslint';
+
+export default tseslint.config(
+  // design/ is a read-only reference export; .scratch/ holds specs and spikes.
+  { ignores: ['**/dist/**', '**/node_modules/**', '.claude/**', 'design/**', '.scratch/**'] },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    files: ['packages/app/src/**/*.{ts,tsx}'],
+    languageOptions: { globals: globals.browser },
+  },
+  {
+    files: ['packages/server/**/*.ts', 'scripts/**/*.ts', 'test/**/*.ts', '**/*.config.{js,ts}', '.dependency-cruiser.cjs'],
+    languageOptions: { globals: globals.node },
+  },
+);

@@ -1,0 +1,33 @@
+{
+  "name": "agentable",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "packageManager": "pnpm@12.11.2",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "dev": "tsx scripts/dev.ts",
+    "lint": "eslint .",
+    "typecheck": "tsc --noEmit && pnpm -r typecheck",
+    "depcruise": "depcruise packages scripts test --config .dependency-cruiser.cjs",
+    "test": "vitest run",
+    "check": "pnpm lint && pnpm typecheck && pnpm depcruise && pnpm test"
+  },
+  "devDependencies": {
+    "@agentable/server": "workspace:*",
+    "@agentable/shared": "workspace:*",
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.19.4",
+    "dependency-cruiser": "^18.9.0",
+    "eslint": "^10.13.0",
+    "globals": "^17.14.0",
+    "tsx": "^4.23.15",
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

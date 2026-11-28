@@ -1,6 +1,18 @@
 # Agentable
 
-All-in-one database app: an Electron Desktop app and an embeddable library (used by UpsIDE). Apache-2.0. No code yet.
+All-in-one database app: an Electron Desktop app and an embeddable library (used by UpsIDE). Apache-2.0.
+
+## Commands
+
+pnpm workspaces: `packages/{shared,server,app}`. Node 22.13+.
+
+- `pnpm install`
+- `pnpm dev`: the app in the browser, with the server in the same process (random port and token, printed and opened). Restart after server changes; `BROWSER=none` skips opening.
+- `pnpm check`: everything below, in order.
+- `pnpm lint`, `pnpm typecheck`, `pnpm depcruise` (architecture rules), `pnpm test` (Vitest).
+
+## Docs
+
 
 - Terms: `GLOSSARY.md`. Decisions: `docs/adr/`. Order of work: `docs/roadmap.md`.
 - UI source of truth: `design/Database app design.html` (a bundled page; unpack its `__bundler/*` scripts to read it). Where a spec departs from the design, the spec says so and wins.
