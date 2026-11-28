@@ -153,12 +153,16 @@ test("is not changed by the host's own styles", async ({ page, host }) => {
   await open(page, host.url);
   // Every computed style inside the root; an svg's own box is the host's to break, see above.
   const looks = () =>
-    page.evaluate(() =>
-      [...document.querySelectorAll('.agentable, .agentable *:not(svg, svg *)')].map((element) => {
+    page.evaluate(async () => {
+      // A font is asked for by the first layout that needs it, and until it arrives text is measured in another:
+      // lay out, then wait, or two snapshots differ by when they were taken.
+      document.body.getBoundingClientRect();
+      await document.fonts.ready;
+      return [...document.querySelectorAll('.agentable, .agentable *:not(svg, svg *)')].map((element) => {
         const style = getComputedStyle(element);
         return [...style].map((name) => `${element.tagName}.${element.className} ${name}: ${style.getPropertyValue(name)}`);
-      }),
-    );
+      });
+    });
   const differences = async (act: () => Promise<unknown>) => {
     const alone = (await looks()).flat();
     await act();
@@ -172,6 +176,7 @@ test("is not changed by the host's own styles", async ({ page, host }) => {
   // The settings page has controls the home page lacks.
   await sheet!.evaluate((node) => (node as HTMLElement).remove());
   await page.getByRole('button', { name: 'Settings' }).click();
+  await expect(page.getByRole('heading', { name: 'Appearance' })).toBeVisible();
   await page.mouse.move(0, 0);
   expect(await differences(addHostStyles)).toEqual([]);
 });
