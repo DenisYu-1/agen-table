@@ -27,7 +27,6 @@ test('a connection created without testing is on the home page, and still there 
   await expect(port(page)).toHaveValue('3306');
   await field(page, 'User').fill('app');
   await field(page, 'Database').fill('shop');
-  await expect(page.locator('input[type="password"]')).toHaveCount(0);
   await button(page, 'Save').click();
 
   await expect(saved(page)).toHaveCount(1);

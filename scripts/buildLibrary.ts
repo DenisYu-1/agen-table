@@ -54,7 +54,12 @@ await vite({
   },
 });
 
-// The server half, with the shared contract and the version built in.
+// The server half, with the shared contract and the version built in. Its dependencies are installed with it.
+const serverDependencies: Record<string, string> = Object.fromEntries(
+  Object.entries<string>(manifest('packages/server/package.json').dependencies).filter(
+    ([name]) => name !== '@agentable/shared',
+  ),
+);
 await esbuild({
   entryPoints: [join(repo, 'packages/server/src/index.ts')],
   outfile: join(pkg, 'server.js'),
@@ -62,7 +67,7 @@ await esbuild({
   platform: 'node',
   format: 'esm',
   target: 'node22',
-  external: ['fastify'],
+  external: Object.keys(serverDependencies),
 });
 
 // Types. They keep their folders; only the workspace name, which a host does not have, is rewritten.
@@ -98,7 +103,7 @@ writeFileSync(
         './style.css': './style.css',
       },
       dependencies: {
-        fastify: manifest('packages/server/package.json').dependencies.fastify,
+        ...serverDependencies,
         'lucide-react': manifest('packages/app/package.json').dependencies['lucide-react'],
       },
       peerDependencies: { react: '^19.0.0' },

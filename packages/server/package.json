@@ -9,9 +9,12 @@
   },
   "dependencies": {
     "@agentable/shared": "workspace:*",
-    "fastify": "^5.12.8"
+    "fastify": "^5.12.8",
+    "mysql2": "^3.24.6",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
-    "@types/node": "^24.19.4"
+    "@types/node": "^24.19.4",
+    "@types/pg": "^8.23.1"
   }
 }

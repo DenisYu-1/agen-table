@@ -8,12 +8,15 @@ import {
   type AppInfo,
   type ConnectionList,
   type Settings,
+  type TestConnectionResult,
 } from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
-import { connectionsFile } from './connections.ts';
+import { connectionsFile, inputOf } from './connections.ts';
 import type { SecretStore } from './secrets.ts';
+import { httpError } from './jsonFile.ts';
 import { settingsFile } from './settings.ts';
+import { testConnection } from './testConnection.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
 
@@ -115,6 +118,23 @@ export function createHandler({ token, dataDir, homeDir, store, origin: allowed 
     return {};
   });
   app.post<One>(`${one}/duplicate`, async (req) => personal.duplicate(req.params.id));
+  // Fastify has no logger here, and must not get one that records bodies: this one carries a password.
+  app.post<{ Body: Record<string, unknown> }>(
+    API_PATHS.testConnection,
+    withBody,
+    async (req): Promise<TestConnectionResult> => {
+      const { connection, password } = req.body;
+      if (password !== undefined && typeof password !== 'string') throw httpError(400, 'password must be text');
+      let target;
+      try {
+        // A test needs no name.
+        target = inputOf({ ...(connection as object), name: 'Test' });
+      } catch (error) {
+        throw httpError(400, (error as Error).message);
+      }
+      return testConnection(target, password);
+    },
+  );
   const ready = app.ready();
   // A failure to start is answered request by request; before the first one it must not end the process.
   ready.then(undefined, () => {});
