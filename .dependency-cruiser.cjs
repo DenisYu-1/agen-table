@@ -39,7 +39,7 @@ module.exports = {
     // Count `import type` too.
     tsPreCompilationDeps: true,
     doNotFollow: { path: 'node_modules' },
-    exclude: { path: '/dist/' },
+    exclude: { path: '/dist(-electron)?/' },
     tsConfig: { fileName: 'tsconfig.base.json' },
     // Follow workspace packages to their real paths so the rules above see them.
     enhancedResolveOptions: { exportsFields: ['exports'], conditionNames: ['import', 'require', 'node', 'default'] },

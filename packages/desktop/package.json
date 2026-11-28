@@ -4,10 +4,15 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "description": "All-in-one database app",
+  "author": "DenisYu-1",
+  "license": "Apache-2.0",
   "main": "dist/main.cjs",
+  "desktopName": "agentable.desktop",
   "scripts": {
     "build": "pnpm --filter @agentable/app build && esbuild src/main.ts --bundle --platform=node --target=node24 --external:electron --outfile=dist/main.cjs && node -e \"fs.rmSync('dist/page',{recursive:true,force:true});fs.cpSync('../app/dist','dist/page',{recursive:true})\"",
     "start": "pnpm build && electron .",
+    "dist": "pnpm build && electron-builder --config electron-builder.config.js --publish never",
     "typecheck": "tsc --noEmit",
     "test:e2e": "pnpm build && install-electron && playwright test"
   },
@@ -17,6 +22,7 @@
     "@playwright/test": "^1.65.1",
     "@types/node": "^24.19.4",
     "electron": "^45.5.0",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.1",
     "sirv": "^3.0.2"
   }

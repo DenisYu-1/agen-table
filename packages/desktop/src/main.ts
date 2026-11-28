@@ -16,6 +16,13 @@ function confine(contents: WebContents, origin: string) {
 }
 
 async function main() {
+  // One app per profile: two would write the same files in the data folder. The first one comes forward.
+  if (!app.requestSingleInstanceLock()) return app.quit();
+  app.on('second-instance', () => {
+    const [window] = BrowserWindow.getAllWindows();
+    if (window?.isMinimized()) window.restore();
+    window?.focus();
+  });
   // Closing the window quits, on macOS too: the server has no reason to outlive it.
   app.on('window-all-closed', () => app.quit());
   await app.whenReady();

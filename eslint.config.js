@@ -4,7 +4,7 @@ import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
   // design/ is a read-only reference export; .scratch/ holds specs and spikes.
-  { ignores: ['**/dist/**', '**/node_modules/**', '.claude/**', 'design/**', '.scratch/**', 'playwright-report/**', 'test-results/**'] },
+  { ignores: ['**/dist/**', '**/dist-electron/**', '**/node_modules/**', '.claude/**', 'design/**', '.scratch/**', 'playwright-report/**', 'test-results/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

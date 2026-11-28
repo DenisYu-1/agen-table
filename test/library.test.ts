@@ -100,6 +100,14 @@ describe('the library tarball', () => {
     expect(run('node', [tsc, ...options, '--lib', 'es2023,dom', '--types', 'node', 'host.ts'], host)).toBe('');
   }, 60_000);
 
+  it('carries its own license and the one of each bundled font', () => {
+    expect(readFileSync(join(installed, 'LICENSE'), 'utf8')).toMatch(/Apache License\s+Version 2\.0/);
+    for (const font of ['barlow', 'barlow-condensed', 'jetbrains-mono']) {
+      const text = readFileSync(join(installed, `licenses/${font}-OFL.txt`), 'utf8');
+      expect(text).toContain('SIL OPEN FONT LICENSE Version 1.1');
+    }
+  });
+
   it('never names UpsIDE', () => {
     const sources = ['shared', 'server', 'app'].flatMap((name) => files(join(repo, 'packages', name, 'src')));
     for (const { path, text } of [...files(installed), ...sources]) expect(`${path}\n${text}`).not.toMatch(/upside/i);
