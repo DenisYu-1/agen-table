@@ -53,7 +53,7 @@ export async function testConnection(target: ConnectionInput, password?: string)
             async () => (await lookup(target.host, { all: true })).map(({ address }) => address).join(', '),
           ],
           ['reach', async () => void (await reach(target.host, target.port))],
-          ['signIn', async () => void (await open())],
+          ['signIn', async () => (await open(), session!.tls ?? 'not encrypted')],
         ];
   runs.push(['version', () => session!.serverVersion()]);
 

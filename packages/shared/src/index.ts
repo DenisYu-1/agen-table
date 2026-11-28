@@ -33,9 +33,25 @@ export const SERVER_ENGINES = ['mysql', 'mariadb', 'postgresql'] as const;
 export const ENGINES = [...SERVER_ENGINES, 'sqlite'] as const;
 export type Engine = (typeof ENGINES)[number];
 
+/**
+ * How a server Connection uses TLS. `prefer` falls back to no encryption when the server offers none;
+ * the modes after it never do. Only the `verify` ones check the server's certificate.
+ */
+export const TLS_MODES = ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'] as const;
+export type TlsMode = (typeof TLS_MODES)[number];
+
+export interface TlsSettings {
+  /** Left out, it is `prefer`. */
+  tlsMode?: TlsMode;
+  /** Absolute paths of PEM files on the server's machine; the files stay where they are. */
+  tlsCa?: string;
+  tlsCert?: string;
+  tlsKey?: string;
+}
+
 /** What the user decides about a Connection. It never carries a password. */
 export type ConnectionInput = { name: string } & (
-  | {
+  | (TlsSettings & {
       engine: (typeof SERVER_ENGINES)[number];
       host: string;
       port: number;
@@ -43,7 +59,7 @@ export type ConnectionInput = { name: string } & (
       database?: string;
       /** The password is asked for on each connect, and never stored. */
       askPassword?: true;
-    }
+    })
   | { engine: 'sqlite'; file: string }
 );
 
@@ -94,7 +110,7 @@ export interface TestStep {
   id: TestStepId;
   /** `skipped`: an earlier step failed, so this one did not run. */
   status: 'ok' | 'failed' | 'skipped';
-  /** What was found, or why it failed. */
+  /** What was found, or why it failed. For `signIn`, the TLS version, or that there is no encryption. */
   detail?: string;
 }
 

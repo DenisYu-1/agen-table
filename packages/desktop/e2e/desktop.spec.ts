@@ -208,6 +208,26 @@ test('tests a SQLite connection in a worker', async ({ page, homeDir }) => {
   );
 });
 
+test("fills a certificate path from the system's file picker", async ({ desktop, page, homeDir }) => {
+  const file = join(homeDir, 'ca.pem');
+  // The dialog itself is the system's and cannot be driven: it answers what a user who chose the file would.
+  await desktop.evaluate(({ dialog }, chosen) => {
+    let asked = 0;
+    // The first time the user gives up.
+    dialog.showOpenDialog = async () => ({ canceled: asked++ === 0, filePaths: asked === 1 ? [] : [chosen] });
+  }, file);
+
+  await page.getByRole('button', { name: 'New connection' }).click();
+  await page.getByRole('button', { name: /^PostgreSQL/ }).click();
+  const input = page.getByRole('textbox', { name: 'CA certificate' });
+  await input.fill('typed.pem');
+  const browse = page.getByRole('button', { name: 'Browse for CA certificate' });
+  await browse.click();
+  await expect(input).toHaveValue('typed.pem');
+  await browse.click();
+  await expect(input).toHaveValue(file);
+});
+
 test('closing the window quits the app and stops the server', async ({ desktop, page }) => {
   const { origin } = new URL(page.url());
   const child = desktop.process();

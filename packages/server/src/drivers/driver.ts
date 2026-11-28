@@ -15,6 +15,8 @@ export interface Capabilities {
 
 /** An open connection to one database. */
 export interface Session {
+  /** The TLS version in use; left out when nothing is encrypted. */
+  tls?: string;
   serverVersion(): Promise<string>;
   close(): Promise<void>;
 }

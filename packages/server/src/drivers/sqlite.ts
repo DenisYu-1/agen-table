@@ -1,8 +1,7 @@
 import { once } from 'node:events';
-import { statSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import type { Driver, FileTarget } from './driver.ts';
+import { checkFile } from './file.ts';
 
 /**
  * What the worker runs: `node:sqlite` is synchronous, so it must not run on the server's thread. Source text,
@@ -30,12 +29,7 @@ export const sqlite: Driver<FileTarget> = {
     ssh: false,
   },
   async connect({ file }, { timeoutMs }) {
-    // A relative path would be taken from wherever the server happened to be started.
-    if (!isAbsolute(file)) throw new Error('the file path must be absolute');
-    const found = statSync(file, { throwIfNoEntry: false });
-    if (!found) throw new Error('there is no such file');
-    // Reading a pipe or a device could block for ever.
-    if (!found.isFile()) throw new Error('this is not a file');
+    checkFile(file);
 
     const worker = new Worker(WORKER, { eval: true, workerData: file });
     // An error between two questions would otherwise end the process.
