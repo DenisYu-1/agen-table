@@ -8,9 +8,9 @@ Spec: `.scratch/foundation/spec.md`
 
 **Blocked by:** None (can start immediately).
 
-- [ ] pnpm workspaces `shared`, `server`, `app`, strict TypeScript, a `.gitignore`
-- [ ] `createHandler(options)` returns a `(req, res, next)` handler and `close()`; the library reads no environment variables
-- [ ] The dev server binds 127.0.0.1; a request without the token, or with a foreign `Origin`, is refused (tested over real HTTP)
-- [ ] The page shows the server's answer using the shared API contract
-- [ ] `pnpm check` runs lint, typecheck, dependency-cruiser rules (app never imports server, shared imports neither, no Electron in server or app) and Vitest
-- [ ] `CLAUDE.md` lists the commands
+- [x] pnpm workspaces `shared`, `server`, `app`, strict TypeScript, a `.gitignore`
+- [x] `createHandler(options)` returns a `(req, res, next)` handler and `close()`; the library reads no environment variables
+- [x] The dev server binds 127.0.0.1; a request without the token, or with a foreign `Origin`, is refused (tested over real HTTP)
+- [x] The page shows the server's answer using the shared API contract
+- [x] `pnpm check` runs lint, typecheck, dependency-cruiser rules (app never imports server, shared imports neither, no Electron in server or app) and Vitest
+- [x] `CLAUDE.md` lists the commands
