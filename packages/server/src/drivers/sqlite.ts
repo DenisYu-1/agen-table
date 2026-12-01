@@ -1,6 +1,7 @@
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import type { Driver, FileTarget } from './driver.ts';
+import { safetyOf } from '@agentable/shared';
+import { oneAtATime, type Driver, type FileTarget } from './driver.ts';
 import { checkFile } from './file.ts';
 
 /**
@@ -11,10 +12,16 @@ import { checkFile } from './file.ts';
 const WORKER = `
 const { parentPort, workerData } = process.getBuiltinModule('node:worker_threads');
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-const database = new DatabaseSync(workerData, { readOnly: true });
+const database = new DatabaseSync(workerData.file, { readOnly: workerData.readOnly });
 // Opening reads nothing: this fails on a file that is not a database.
 database.prepare('PRAGMA schema_version').get();
-parentPort.on('message', (sql) => parentPort.postMessage(database.prepare(sql).all()));
+parentPort.on('message', (sql) => {
+  try {
+    parentPort.postMessage({ rows: database.prepare(sql).all() });
+  } catch (error) {
+    parentPort.postMessage({ error: error.message });
+  }
+});
 parentPort.postMessage('open');
 `;
 
@@ -28,10 +35,12 @@ export const sqlite: Driver<FileTarget> = {
     tls: false,
     ssh: false,
   },
-  async connect({ file }, { timeoutMs }) {
+  async connect(target, { timeoutMs }) {
+    const { file } = target;
     checkFile(file);
 
-    const worker = new Worker(WORKER, { eval: true, workerData: file });
+    const { readOnly } = safetyOf(target);
+    const worker = new Worker(WORKER, { eval: true, workerData: { file, readOnly } });
     // An error between two questions would otherwise end the process.
     worker.on('error', () => {});
     /** The worker's next message; its error, or silence for too long, throws and ends it. */
@@ -45,11 +54,19 @@ export const sqlite: Driver<FileTarget> = {
       }
     };
     await answer();
+    const inTurn = oneAtATime();
+    const query = (sql: string) =>
+      inTurn(async () => {
+        const answered = answer();
+        worker.postMessage(sql);
+        const { rows, error } = (await answered) as { rows?: unknown[]; error?: string };
+        if (!rows) throw new Error(error);
+        return rows;
+      });
     return {
+      query,
       async serverVersion() {
-        const rows = answer();
-        worker.postMessage('SELECT sqlite_version() AS version');
-        return String(((await rows) as { version: string }[])[0]!.version);
+        return String(((await query('SELECT sqlite_version() AS version')) as { version: string }[])[0]!.version);
       },
       close: async () => void (await worker.terminate()),
     };

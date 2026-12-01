@@ -18,6 +18,11 @@ export interface Session {
   /** The TLS version in use; left out when nothing is encrypted. */
   tls?: string;
   serverVersion(): Promise<string>;
+  /**
+   * Runs one statement and answers its rows; for a write, none. On a Read-only connection it runs in a way
+   * the Engine itself cannot write.
+   */
+  query(sql: string): Promise<unknown[]>;
   close(): Promise<void>;
 }
 
@@ -27,10 +32,20 @@ export interface ConnectOptions {
   timeoutMs: number;
 }
 
+/** Runs one piece of work at a time: what is asked on one connection must not get in each other's way. */
+export function oneAtATime() {
+  let last: Promise<unknown> = Promise.resolve();
+  return <T>(work: () => Promise<T>): Promise<T> => {
+    const next = last.then(work, work);
+    last = next;
+    return next;
+  };
+}
+
 /** The part of Agentable that knows how to work with one Engine. They are all built in. */
 export interface Driver<Target extends ConnectionInput = ConnectionInput> {
   capabilities: Capabilities;
-  /** Signs in, or for a file opens it. */
+  /** Signs in, or for a file opens it. A Read-only connection is opened so that the Engine refuses writes. */
   connect(target: Target, options: ConnectOptions): Promise<Session>;
 }
 

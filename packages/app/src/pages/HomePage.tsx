@@ -1,14 +1,16 @@
 import {
   API_PATHS,
+  safetyOf,
   type Connection,
   type ConnectionList,
   type PasswordOutcome,
   type ProjectConnections,
 } from '@agentable/shared';
-import { Copy, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
+import { Copy, Lock, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
 import { ProjectsNav } from '../components/ProjectsNav.tsx';
+import { TierTag } from '../components/Safety.tsx';
 import { Brand, SearchField, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
 import { projectName, type PickPath } from '../paths.ts';
@@ -69,12 +71,21 @@ export function HomePage(props: Props) {
     return (
       <ul aria-label={label} className="cards">
         {connections.map((connection) => (
-          <li key={connection.id} className="card flex-col gap-2 p-3">
-            <Name className="h m-0 truncate text-[17px]">{connection.name}</Name>
+          <li key={connection.id} className="card flex-col gap-2 p-3" data-color={connection.color}>
+            <div className="flex items-center gap-2">
+              <Name className="h m-0 min-w-0 flex-1 truncate text-[17px]">{connection.name}</Name>
+              <TierTag tier={safetyOf(connection).tier} />
+            </div>
             <span className="help truncate font-mono" title={address(connection)}>
               {ENGINE_INFO[connection.engine].name} · {address(connection)}
             </span>
-            <div className="flex justify-end gap-0.5">
+            <div className="flex items-center justify-end gap-0.5">
+              {safetyOf(connection).readOnly && (
+                <span className="help mr-auto flex items-center gap-1">
+                  <Lock size={12} strokeWidth={1.5} aria-hidden />
+                  Read-only
+                </span>
+              )}
               {(
                 [
                   ['Edit', Pencil, () => onEdit(connection, project?.path, projects)],
@@ -203,7 +214,7 @@ export function HomePage(props: Props) {
 
       {deleting && (
         <ConfirmDelete
-          name={deleting.connection.name}
+          connection={deleting.connection}
           file={deleting.project?.file}
           onCancel={() => setDeleting(undefined)}
           onDelete={() => {
@@ -261,12 +272,12 @@ const address = (connection: Connection) =>
 
 /** A modal dialog of the browser's own: it holds the focus, and Esc cancels. */
 function ConfirmDelete({
-  name,
+  connection,
   file,
   onCancel,
   onDelete,
 }: {
-  name: string;
+  connection: Connection;
   /** The Project file it is in, which others share. */
   file?: string;
   onCancel: () => void;
@@ -276,10 +287,19 @@ function ConfirmDelete({
   const title = useId();
   useEffect(() => dialog.current?.showModal(), []);
   return (
-    <dialog ref={dialog} className="dialog" aria-labelledby={title} onClose={onCancel}>
+    <dialog
+      ref={dialog}
+      className="dialog"
+      data-color={connection.color}
+      aria-labelledby={title}
+      onClose={onCancel}
+    >
       <h2 id={title} className="h m-0 text-[20px] wrap-anywhere">
-        Delete {name}?
+        Delete {connection.name}?
       </h2>
+      <div className="mt-2">
+        <TierTag tier={safetyOf(connection).tier} />
+      </div>
       <p className="mt-2 mb-4 wrap-anywhere">
         The connection is removed from {file ?? 'Agentable'}. The database itself is not touched.
       </p>

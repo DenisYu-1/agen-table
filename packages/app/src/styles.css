@@ -190,6 +190,28 @@
 .agentable .stepmark.ok { color: var(--color-ok); }
 .agentable .stepmark.failed { color: var(--color-danger); }
 
+/* A Connection's color: a bar on whatever holds it, and the swatch that picks it. */
+.agentable [data-color='red'] { --color-env: oklch(0.6 0.16 25); }
+.agentable [data-color='orange'] { --color-env: oklch(0.7 0.14 60); }
+.agentable [data-color='yellow'] { --color-env: oklch(0.82 0.13 95); }
+.agentable [data-color='green'] { --color-env: oklch(0.64 0.12 150); }
+.agentable [data-color='blue'] { --color-env: oklch(0.6 0.1 245); }
+.agentable [data-color='violet'] { --color-env: oklch(0.58 0.12 300); }
+.agentable [data-color]:not(.swatch) { border-top: 3px solid var(--color-env); }
+.agentable .swatch { width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid var(--color-neutral-500); background: var(--color-env); cursor: pointer; }
+.agentable .swatch[data-color='none'] { background: linear-gradient(to top right, transparent 46%, var(--color-neutral-600) 46% 54%, transparent 54%); }
+.agentable .swatch[aria-pressed='true'] { box-shadow: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-text); }
+
+.agentable .tag { display: inline-flex; flex: none; align-items: center; gap: 4px; font-size: 10.5px; line-height: 16px; padding: 0 6px; border-radius: 4px; white-space: nowrap;
+  border: 1px solid var(--color-divider); background: var(--color-neutral-200); color: var(--color-neutral-800); }
+.agentable .tag.test { border-color: var(--color-accent-300); background: var(--color-accent-100); color: var(--color-accent-800); }
+.agentable .tag.staging { border-color: color-mix(in oklch, var(--color-warn) 45%, transparent); background: var(--color-warn-bg); color: var(--color-warn); }
+/* Filled and heavier than the others, besides its sign. */
+.agentable .tag.production { border-color: var(--color-danger); background: var(--color-danger); color: var(--color-bg); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
+
+.agentable .toggle { width: 15px; height: 15px; margin: 0; justify-self: start; accent-color: var(--color-accent); cursor: pointer; }
+.agentable .seg button:disabled { opacity: .45; cursor: not-allowed; }
+
 /* Last, to win over components. For the descendants of `.agentable` only, so a host's `.flex` is not touched. */
 .agentable {
   @tailwind utilities;

@@ -1,5 +1,14 @@
 import { randomUUID } from 'node:crypto';
-import { ENGINES, SERVER_ENGINES, TLS_MODES, type Connection, type ConnectionInput } from '@agentable/shared';
+import {
+  COLORS,
+  CONFIRM_WRITES,
+  ENGINES,
+  SERVER_ENGINES,
+  TIERS,
+  TLS_MODES,
+  type Connection,
+  type ConnectionInput,
+} from '@agentable/shared';
 import { httpError, newerVersionError, readText, writeJson } from './jsonFile.ts';
 
 const VERSION = 1;
@@ -9,7 +18,9 @@ export const PATH_FIELDS = ['file', 'tlsCa', 'tlsCert', 'tlsKey'] as const;
 
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
 const TLS_PATHS = ['tlsCa', 'tlsCert', 'tlsKey'] as const;
-const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'askPassword', 'file', 'tlsMode', ...TLS_PATHS];
+const SAFETY_FIELDS = ['tier', 'color', 'readOnly', 'confirmWrites'];
+const SERVER_FIELDS = ['host', 'port', 'user', 'database', 'askPassword', 'tlsMode', ...TLS_PATHS];
+const INPUT_FIELDS = ['name', 'engine', 'file', ...SERVER_FIELDS, ...SAFETY_FIELDS];
 
 type Fields = Record<string, unknown>;
 type Data = { version?: number; connections: Connection[] };
@@ -34,10 +45,29 @@ export function inputOf(value: unknown): ConnectionInput {
     if (text === undefined) throw new Error(`${field} must not be empty`);
     return text;
   };
+  /** One of `allowed`, or nothing when left out. */
+  const choice = <T extends string>(field: string, allowed: readonly T[]): T | undefined => {
+    const found = allowed.find((option) => option === value[field]);
+    if (value[field] !== undefined && !found) throw new Error(`${field} must be one of ${allowed.join(', ')}`);
+    return found;
+  };
   const engine = ENGINES.find((engine) => engine === value.engine);
   if (!engine) throw new Error(`engine must be one of ${ENGINES.join(', ')}`);
   const name = required('name');
-  if (!SERVER_ENGINES.some((server) => server === engine)) return { name, engine: 'sqlite', file: required('file') };
+  const tier = choice('tier', TIERS);
+  const color = choice('color', COLORS);
+  const confirmWrites = choice('confirmWrites', CONFIRM_WRITES);
+  const { readOnly } = value;
+  if (readOnly !== undefined && typeof readOnly !== 'boolean') throw new Error('readOnly must be true or false');
+  const safety = {
+    ...(tier && { tier }),
+    ...(color && { color }),
+    ...(readOnly !== undefined && { readOnly }),
+    ...(confirmWrites && { confirmWrites }),
+  };
+  if (!SERVER_ENGINES.some((server) => server === engine)) {
+    return { name, engine: 'sqlite', file: required('file'), ...safety };
+  }
 
   const host = required('host');
   const { port } = value;
@@ -48,8 +78,7 @@ export function inputOf(value: unknown): ConnectionInput {
   const database = optional('database');
   const { askPassword = false } = value;
   if (typeof askPassword !== 'boolean') throw new Error('askPassword must be true or false');
-  const tlsMode = TLS_MODES.find((mode) => mode === value.tlsMode);
-  if (value.tlsMode !== undefined && !tlsMode) throw new Error(`tlsMode must be one of ${TLS_MODES.join(', ')}`);
+  const tlsMode = choice('tlsMode', TLS_MODES);
   const paths = TLS_PATHS.map((field) => [field, optional(field)] as const).filter(([, path]) => path);
   return {
     name,
@@ -61,6 +90,7 @@ export function inputOf(value: unknown): ConnectionInput {
     ...(askPassword && { askPassword }),
     ...(tlsMode && { tlsMode }),
     ...Object.fromEntries(paths),
+    ...safety,
   };
 }
 

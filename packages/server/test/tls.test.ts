@@ -59,6 +59,17 @@ describe.each(['mysql', 'mariadb', 'postgresql'] as const)('TLS on %s', (engine)
   it('prefers TLS when no mode is said', async () => {
     expect(await signIn(engine, {})).toMatchObject(encrypted);
   });
+
+  it("takes the Tier's mode when none is said: verify full for staging and production", async () => {
+    // The test engines' certificates are from no well known authority, so only a check can fail.
+    const untrusted = { status: 'failed', detail: expect.stringMatching(/certificate|self.signed/i) };
+    for (const tier of ['staging', 'production']) {
+      expect(await signIn(engine, { tier })).toMatchObject(untrusted);
+      expect(await signIn(engine, { tier, tlsCa: certificates.ca })).toMatchObject(encrypted);
+      expect(await signIn(engine, { tier, tlsMode: 'prefer' })).toMatchObject(encrypted);
+    }
+    expect(await signIn(engine, { tier: 'test' })).toMatchObject(encrypted);
+  });
 });
 
 /**

@@ -1,17 +1,21 @@
 import {
   API_PATHS,
   ENGINES,
+  safetyOf,
+  TIER_DEFAULTS,
   TLS_MODES,
   type Connection,
   type ConnectionInput,
   type Engine,
   type ProjectConnections,
   type SavedConnection,
+  type Tier,
   type TlsMode,
 } from '@agentable/shared';
 import { X } from 'lucide-react';
 import { useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
+import { AccessSection, TierFields, TierTag, withTier, type Safety } from '../components/Safety.tsx';
 import { TestPane, useConnectionTest } from '../components/TestPane.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
@@ -47,10 +51,18 @@ export function ConnectionPage(props: Props) {
   const { fetchJson, pickFile, connection, project, projects, onToggleTheme, onClose, onSaved } = props;
   const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
   const title = connection?.name ?? (engine ? `New ${ENGINE_INFO[engine].name} connection` : 'New connection');
+  const [safety, setSafety] = useState<Safety>(() => {
+    if (!connection) return { tier: 'local', ...TIER_DEFAULTS.local };
+    return { color: connection.color ?? '', ...safetyOf(connection) };
+  });
+  // What a saved Connection holds was decided by someone; of a new one, only what the user has touched.
+  const [decided, setDecided] = useState(
+    () => new Set<keyof Safety>(connection ? ['color', 'readOnly', 'confirmWrites', 'tlsMode'] : []),
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="topbar">
+      <header className="topbar" data-color={(engine && safety.color) || undefined}>
         <Brand onClick={onClose} />
         <span className="vr" />
         <nav aria-label="Breadcrumb" className="flex min-w-0 gap-1.5">
@@ -64,6 +76,7 @@ export function ConnectionPage(props: Props) {
             {title}
           </span>
         </nav>
+        {engine && <TierTag tier={safety.tier} />}
         <span className="flex-1" />
         <ThemeButton onClick={onToggleTheme} />
         <button type="button" className="ib" onClick={onClose} aria-label="Close" title="Close">
@@ -81,6 +94,12 @@ export function ConnectionPage(props: Props) {
           connection={connection}
           project={project}
           projects={projects}
+          safety={safety}
+          onTier={(tier) => setSafety((current) => withTier(current, tier, decided))}
+          onSafety={(field, value) => {
+            setSafety((current) => ({ ...current, [field]: value }));
+            setDecided((current) => new Set(current).add(field));
+          }}
           onBack={connection ? undefined : () => setEngine(undefined)}
           onClose={onClose}
           onSaved={onSaved}
@@ -121,11 +140,17 @@ function Details({
   connection,
   project,
   projects,
+  safety,
+  onTier,
+  onSafety,
   onBack,
   onClose,
   onSaved,
 }: Pick<Props, 'fetchJson' | 'pickFile' | 'connection' | 'project' | 'projects' | 'onClose' | 'onSaved'> & {
   engine: Engine;
+  safety: Safety;
+  onTier: (tier: Tier) => void;
+  onSafety: <K extends keyof Safety>(field: K, value: Safety[K]) => void;
   onBack?: () => void;
 }) {
   // Every field as the text in its input.
@@ -138,7 +163,6 @@ function Details({
       user: server?.user ?? '',
       database: server?.database ?? '',
       file: connection?.engine === 'sqlite' ? connection.file : '',
-      tlsMode: server?.tlsMode ?? 'prefer',
       tlsCa: server?.tlsCa ?? '',
       tlsCert: server?.tlsCert ?? '',
       tlsKey: server?.tlsKey ?? '',
@@ -163,6 +187,14 @@ function Details({
     // A result is about what was tried; the name was no part of it.
     if (field !== 'name') test.reset();
   };
+  const chooseTier = (tier: Tier) => {
+    onTier(tier);
+    test.reset();
+  };
+  const changeSafety: typeof onSafety = (field, value) => {
+    onSafety(field, value);
+    if (field !== 'color') test.reset();
+  };
   const bind = (field: keyof typeof values) => ({
     value: values[field],
     onChange: (event: { target: { value: string } }) => change(field, event.target.value),
@@ -179,10 +211,13 @@ function Details({
         )),
   });
   const input = (): ConnectionInput => {
-    const { name, host, port, user, database, file, tlsMode, tlsCa, tlsCert, tlsKey } = values;
-    if (engine === 'sqlite') return { name, engine, file };
-    const tls = { tlsMode: tlsMode as TlsMode, tlsCa, tlsCert, tlsKey };
-    return { name, engine, host, port: Number(port), user, database, ...tls, ...(askPassword && { askPassword }) };
+    const { name, host, port, user, database, file, tlsCa, tlsCert, tlsKey } = values;
+    const { color, tlsMode, ...rest } = safety;
+    const marked = { ...rest, color: color || undefined };
+    if (engine === 'sqlite') return { name, engine, file, ...marked };
+    const tls = { tlsMode, tlsCa, tlsCert, tlsKey };
+    const server = { host, port: Number(port), user, database, ...(askPassword && { askPassword }) };
+    return { name, engine, ...server, ...tls, ...marked };
   };
 
   const save = (event: FormEvent) => {
@@ -216,6 +251,7 @@ function Details({
               <div className="frow">
                 <Field label="Name" required autoFocus {...bind('name')} />
                 <StoredIn projects={targets} value={storedIn} onChange={setStoredIn} />
+                <TierFields safety={safety} onTier={chooseTier} onChange={changeSafety} />
               </div>
             </section>
             <section className="flex flex-col gap-3">
@@ -264,7 +300,14 @@ function Details({
                 )}
               </div>
             </section>
-            {engine !== 'sqlite' && <TlsSection bind={bind} bindFile={bindFile} />}
+            <AccessSection safety={safety} tls={engine !== 'sqlite'} onChange={changeSafety} />
+            {engine !== 'sqlite' && (
+              <TlsSection
+                mode={safety.tlsMode}
+                onMode={(mode) => changeSafety('tlsMode', mode)}
+                bindFile={bindFile}
+              />
+            )}
             {error && (
               <p role="alert" className="banner-danger m-0">
                 {error}
@@ -333,10 +376,12 @@ type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
 
 /** The design's SSL / TLS section. */
 function TlsSection({
-  bind,
+  mode,
+  onMode,
   bindFile,
 }: {
-  bind: (field: 'tlsMode') => { value: string; onChange: (event: { target: { value: string } }) => void };
+  mode: TlsMode;
+  onMode: (mode: TlsMode) => void;
   bindFile: (field: 'tlsCa' | 'tlsCert' | 'tlsKey') => Omit<FieldProps, 'label'>;
 }) {
   const id = useId();
@@ -347,16 +392,23 @@ function TlsSection({
         <label className="lbl" htmlFor={id}>
           Mode
         </label>
-        <select id={id} className="input max-w-[320px]" aria-describedby={`${id}-help`} {...bind('tlsMode')}>
-          {TLS_MODES.map((mode) => (
-            <option key={mode} value={mode}>
-              {TLS_MODE_NAMES[mode]}
+        <select
+          id={id}
+          className="input max-w-[320px]"
+          aria-describedby={`${id}-help`}
+          value={mode}
+          onChange={(event) => onMode(event.target.value as TlsMode)}
+        >
+          {TLS_MODES.map((option) => (
+            <option key={option} value={option}>
+              {TLS_MODE_NAMES[option]}
             </option>
           ))}
         </select>
         <span id={`${id}-help`} className="help col-start-2">
           Prefer encrypts if the server can. Require always encrypts, without checking who answers. Verify CA checks the
           server’s certificate; Verify full also checks that it is for this host.
+          Staging and production default to Verify full.
         </span>
         <Field label="CA certificate" mono placeholder="Well known authorities" {...bindFile('tlsCa')} />
         <Field label="Client certificate" mono placeholder="Optional" {...bindFile('tlsCert')} />
