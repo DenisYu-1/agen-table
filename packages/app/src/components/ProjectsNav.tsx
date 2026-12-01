@@ -1,21 +1,27 @@
 import { API_PATHS, type ProjectConnections } from '@agentable/shared';
-import { FolderOpen, X } from 'lucide-react';
+import { Folder, FolderOpen, Monitor, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { projectName, type PickPath } from '../paths.ts';
+import { FilterButton } from './FilterButton.tsx';
 
 interface Props {
   fetchJson: FetchJson;
   /** The host's native folder picker. Left out, the path is typed. */
   pickFolder?: PickPath;
   projects: ProjectConnections[];
+  /** The one filtered by: a Project's path, or '' for this machine. */
+  selected?: string;
+  onSelect: (project: string) => void;
+  /** How many Personal connections there are. */
+  personal: number;
   /** A Project was opened or closed. */
   onChange: () => void;
   onProblem: (problem: string) => void;
 }
 
 /** The opened Projects, in the design's Groups aside. */
-export function ProjectsNav({ fetchJson, pickFolder, projects, onChange, onProblem }: Props) {
+export function ProjectsNav({ fetchJson, pickFolder, projects, selected, onSelect, personal, onChange, onProblem }: Props) {
   const [typing, setTyping] = useState(false);
 
   const open = (path: string) =>
@@ -35,7 +41,7 @@ export function ProjectsNav({ fetchJson, pickFolder, projects, onChange, onProbl
   };
 
   return (
-    <div className="flex flex-col gap-1 p-2">
+    <div className="flex flex-col gap-px">
       <div className="flex items-center gap-2 pl-2.5">
         <span className="cap flex-1">Projects</span>
         <button
@@ -49,11 +55,16 @@ export function ProjectsNav({ fetchJson, pickFolder, projects, onChange, onProbl
         </button>
       </div>
       <ul aria-label="Projects" className="m-0 flex list-none flex-col p-0">
-        {projects.map(({ path }) => (
-          <li key={path} className="flex h-[30px] items-center gap-2 pl-2.5">
-            <span className="min-w-0 flex-1 truncate" title={path}>
-              {projectName(path)}
-            </span>
+        {projects.map(({ path, connections }) => (
+          <li key={path} className="flex items-center gap-1">
+            <FilterButton
+              label={projectName(path)}
+              count={connections.length}
+              title={path}
+              pressed={selected === path}
+              onClick={() => onSelect(path)}
+              icon={<Folder size={14} strokeWidth={1.5} aria-hidden />}
+            />
             <button
               type="button"
               className="ib"
@@ -66,6 +77,14 @@ export function ProjectsNav({ fetchJson, pickFolder, projects, onChange, onProbl
           </li>
         ))}
       </ul>
+      <FilterButton
+        label="This machine"
+        count={personal}
+        title="Connections saved only on this machine"
+        pressed={selected === ''}
+        onClick={() => onSelect('')}
+        icon={<Monitor size={14} strokeWidth={1.5} aria-hidden />}
+      />
       {typing && <OpenProject open={open} onClose={() => setTyping(false)} />}
     </div>
   );

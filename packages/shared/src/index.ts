@@ -12,6 +12,8 @@ export const API_PATHS = {
   projects: '/api/projects',
   /** `POST` a `TestConnectionRequest`. */
   testConnection: '/api/test-connection',
+  /** `GET` the `HomeState`; `PUT` a `HomeChange`, which answers the new one. */
+  home: '/api/home',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -203,6 +205,45 @@ export interface TestConnectionResult {
   passwordNeeded?: string;
   /** Why a password that was to be kept was not. */
   passwordProblem?: string;
+}
+
+/** One saved Connection: its id, and the Project it is in unless it is a Personal connection. */
+export interface ConnectionRef {
+  id: string;
+  project?: string;
+}
+
+/** How the home page shows the Connections. */
+export const LAYOUTS = ['cards', 'list'] as const;
+export type Layout = (typeof LAYOUTS)[number];
+
+/** What this install remembers of one Connection. It is never part of a Connections file. */
+export type HomeEntry = ConnectionRef & {
+  pinned?: true;
+  /** When it was last tested, as an ISO 8601 time. */
+  testedAt?: string;
+  /** What the server said it is, at that test. */
+  serverVersion?: string;
+};
+
+export interface HomeState {
+  layout: Layout;
+  connections: HomeEntry[];
+  /** Where Personal connections are saved. */
+  personalFile: string;
+  /** Where a Project's are, inside its folder. */
+  projectFile: string;
+}
+
+/** Another layout, or, with `connection`, what changed about that one. */
+export interface HomeChange {
+  layout?: Layout;
+  connection?: ConnectionRef;
+  pinned?: boolean;
+  /** It was tested just now. */
+  tested?: true;
+  /** With `tested`. */
+  serverVersion?: string;
 }
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */
