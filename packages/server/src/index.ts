@@ -21,6 +21,7 @@ import product from '../../../package.json' with { type: 'json' };
 import { connectionsFile, inputOf } from './connections.ts';
 import { scanEnv } from './envImport.ts';
 import { importRoutes } from './importing.ts';
+import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, sshSecretOf } from './passwords.ts';
 import { projectsIn } from './projects.ts';
@@ -193,7 +194,9 @@ export function createHandler(options: HandlerOptions): Handler {
     ]);
     return { ...saved, ...outcome(problem) };
   };
-  importRoutes(app, API_PATHS.importEnv, scanEnv, { personal, projectFile: projects.file, keep });
+  const places = { personal, projectFile: projects.file, keep };
+  importRoutes(app, API_PATHS.importEnv, scanEnv, places);
+  importRoutes(app, API_PATHS.importPhpStorm, (project) => scanPhpStorm(project, homeDir), places);
   app.post<Body>(API_PATHS.connections, withBody, async (req) => {
     const given = secretsIn(req.body);
     return keep(fileOf(req.body.project).create(req.body), given);

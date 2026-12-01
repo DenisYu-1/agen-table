@@ -136,6 +136,26 @@ describe('importing a Project’s .env and test configuration', () => {
     expect(existsSync(personalFile())).toBe(false);
   });
 
+  it('offers the data sources of PhpStorm the same way, without the password in their URL', async () => {
+    mkdirSync(join(project, '.idea'));
+    writeFileSync(
+      join(project, '.idea', 'dataSources.xml'),
+      '<project><data-source name="live" uuid="1"><jdbc-url>jdbc:mysql://app:hunter2@db.example/shop</jdbc-url></data-source></project>',
+    );
+    await open();
+    const path = `${API_PATHS.importPhpStorm}?${new URLSearchParams({ project })}`;
+    const { body } = await send('GET', path);
+    expect(body).toMatchObject({ candidates: [{ connection: { name: 'live', host: 'db.example' } }] });
+    expect(JSON.stringify(body)).not.toContain('hunter2');
+    const [{ key }] = (body as ImportScan).candidates as [ImportScan['candidates'][number]];
+
+    const accepted = { project, accept: [{ key, inProject: false }] };
+    expect((await send('POST', API_PATHS.importPhpStorm, accepted)).status).toBe(200);
+    expect((await list()).connections).toMatchObject([{ name: 'live', user: 'app' }]);
+    expect(await secrets.get(`${(await list()).connections[0].id}:password`)).toBeFalsy();
+    expect((await send('GET', path)).body.candidates[0].added).toBe(true);
+  });
+
   it('reads only an opened Project, and a request that says what is accepted', async () => {
     expect((await review()).status).toBe(404);
     expect((await accept()).status).toBe(404);
