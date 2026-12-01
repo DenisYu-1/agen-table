@@ -1,5 +1,5 @@
 # The database Engines the tests run against. Throwaway data, reachable from this machine only.
-# `pnpm engines:up` then gives them TLS (test/engines-tls.sh), as CI does.
+# `pnpm engines:up` then gives them TLS and SSH keys (test/engines-tls.sh, test/engines-ssh.sh), as CI does.
 # test/engines.ts and the service containers in .github/workflows/ci.yml use the same ports and passwords.
 # The project name is fixed so that every checkout and worktree shares one set of containers.
 name: agentable-test
@@ -36,5 +36,18 @@ services:
     tmpfs: [/var/lib/postgresql/data]
     healthcheck:
       test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres']
+      interval: 2s
+      retries: 60
+
+  # Where the SSH tunnel tests connect through; the other services are the hosts it reaches.
+  ssh:
+    image: linuxserver/openssh-server:10.3_p1-r2-ls244
+    environment:
+      PASSWORD_ACCESS: 'true'
+      USER_NAME: agentable
+      USER_PASSWORD: agentable-ssh-password
+    ports: ['127.0.0.1:42222:2222']
+    healthcheck:
+      test: ['CMD', 'nc', '-z', '127.0.0.1', '2222']
       interval: 2s
       retries: 60
