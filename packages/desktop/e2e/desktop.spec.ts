@@ -112,10 +112,19 @@ test("the policy blocks nothing of the app's own", async ({ page }) => {
   expect(await editor.evaluate((element) => getComputedStyle(element).fontFamily)).toContain('JetBrains Mono');
   await page.evaluate(() => Promise.all([...document.fonts].map((font) => font.load())));
   expect(complaints).toEqual([]);
-  // SQLite runs in a process of its own, here Electron's, and reads a result page by page. In a Console of
-  // its own: replacing highlighted text, as `fill` does, makes Chromium try an inline style.
-  await page.getByRole('button', { name: 'New console', exact: true }).click();
-  await expect(editor).toHaveText('');
+  // Typing over highlighted text, as a user does: left to itself, Chromium would try an inline style.
+  await editor.press('ControlOrMeta+a');
+  await editor.pressSequentially('SEL');
+  // The completion popup, and the formatter, bring nothing the policy refuses either.
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await editor.press('Escape');
+  await editor.press('ControlOrMeta+a');
+  await editor.pressSequentially('select 2 as two');
+  await page.getByRole('button', { name: 'Format' }).click();
+  await expect(editor.locator('.cm-line')).toHaveText(['select', '  2 as two']);
+  expect(complaints).toEqual([]);
+  // SQLite runs in a process of its own, here Electron's, and reads a result page by page.
+  await editor.press('ControlOrMeta+a');
   await editor.fill('WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 600) SELECT n FROM c');
   await editor.press('ControlOrMeta+Enter');
   await page.getByRole('button', { name: 'Load more rows' }).click();

@@ -338,6 +338,14 @@ export function ConsoleView(props: Props) {
         >
           Explain
         </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => editor.current!.format()}
+          title="Format the selected statements, or all of them (⌥⌘L)"
+        >
+          Format
+        </button>
         <SaveQuery
           fetchJson={fetchJson}
           text={() => editor.current!.text()}
@@ -412,7 +420,15 @@ export function ConsoleView(props: Props) {
           <span className="help">Its connection is gone.</span>
         )}
       </div>
-      <SqlEditor ref={editor} engine={engine} initialText={tab.text} onRun={() => runNow()} onChange={onChange} />
+      <SqlEditor
+        ref={editor}
+        engine={engine}
+        fetchJson={fetchJson}
+        connection={tab.connection}
+        initialText={tab.text}
+        onRun={() => runNow()}
+        onChange={onChange}
+      />
       <ResultPane
         key={runs}
         running={!!output.running}
