@@ -1,20 +1,30 @@
-import { API_PATHS, type ConnectionInput, type TestConnectionResult, type TestStep } from '@agentable/shared';
+import {
+  API_PATHS,
+  type ConnectionInput,
+  type TestConnectionRequest,
+  type TestConnectionResult,
+  type TestStep,
+} from '@agentable/shared';
 import { Check, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
+import { HostKeyDialog } from './HostKeyDialog.tsx';
 import { PasswordDialog } from './PasswordDialog.tsx';
 
-interface Tried {
+/** What was typed or accepted for a test. */
+export type Answers = Pick<
+  TestConnectionRequest,
+  'password' | 'sshSecret' | 'trustHostKey' | 'keep' | 'keepSshSecret'
+>;
+
+/** The server's answer, but for the steps of a test that did not run. */
+type Tried = Partial<TestConnectionResult> & {
   target: ConnectionInput;
-  /** Left out while the server is still at it. */
-  steps?: TestStep[];
-  /** Why the password has to be typed before anything is tried. */
-  passwordNeeded?: string;
-  /** Why the password that was asked for was not kept. */
-  passwordProblem?: string;
+  /** Sent with it, and sent again with the next answer the user is asked for. */
+  answers: Answers;
   /** Why the test could not run at all. */
   error?: string;
-}
+};
 
 export function useConnectionTest(fetchJson: FetchJson) {
   const [tried, setTried] = useState<Tried>();
@@ -26,17 +36,21 @@ export function useConnectionTest(fetchJson: FetchJson) {
       latest.current++;
       setTried(undefined);
     },
-    /** `keep`: the password was asked for, so the server is to keep it if none is kept. */
-    run(target: ConnectionInput, password?: string, id?: string, keep?: boolean) {
+    /** The user would not accept the host key: the steps stay. */
+    dismissHostKey() {
+      setTried((current) => current && { ...current, hostKey: undefined });
+    },
+    run(target: ConnectionInput, answers: Answers, id?: string) {
       const mine = ++latest.current;
-      const settle = (outcome: Omit<Tried, 'target'>) => {
-        if (mine === latest.current) setTried({ target, ...outcome });
+      const settle = (outcome: Omit<Tried, 'target' | 'answers'>) => {
+        if (mine === latest.current) setTried({ target, answers, ...outcome });
       };
-      setTried({ target });
-      fetchJson(API_PATHS.testConnection, { method: 'POST', body: { connection: target, password, id, keep } }).then(
+      setTried({ target, answers });
+      fetchJson(API_PATHS.testConnection, { method: 'POST', body: { connection: target, ...answers, id } }).then(
         (result) => {
-          const { steps, passwordNeeded, passwordProblem } = result as TestConnectionResult;
-          settle(passwordNeeded ? { passwordNeeded } : { steps, passwordProblem });
+          const { steps, ...rest } = result as TestConnectionResult;
+          // A question about a secret comes with no steps: nothing was tried.
+          settle(rest.passwordNeeded || rest.sshSecretNeeded ? rest : { steps, ...rest });
         },
         (reason) => settle({ error: `Not tested: ${errorText(reason)}` }),
       );
@@ -47,7 +61,8 @@ export function useConnectionTest(fetchJson: FetchJson) {
 /** What each step is about, for this target. */
 function labelOf(id: TestStep['id'], target: ConnectionInput) {
   if (target.engine === 'sqlite') return id === 'open' ? `Open ${target.file}` : 'SQLite version';
-  if (id === 'resolve') return `Resolve ${target.host}`;
+  if (id === 'resolve') return `Resolve ${target.sshHost ?? target.host}`;
+  if (id === 'tunnel') return `SSH tunnel as ${target.sshUser}`;
   if (id === 'reach') return `Reach ${target.host}:${target.port}`;
   if (id === 'signIn') return target.user ? `Sign in as ${target.user}` : 'Sign in';
   return 'Server version';
@@ -66,11 +81,14 @@ export function TestPane({
   onTest,
 }: {
   test: ReturnType<typeof useConnectionTest>;
-  /** `password`: the one the user was just asked for. */
-  onTest: (password?: string) => void;
+  /** `answers`: what the user was just asked for, with what was sent before. */
+  onTest: (answers?: Answers) => void;
 }) {
   const { tried } = test;
-  const running = tried !== undefined && !tried.steps && !tried.error && !tried.passwordNeeded;
+  const asking = tried?.passwordNeeded ?? tried?.sshSecretNeeded;
+  const running = tried !== undefined && !tried.steps && !tried.error && !asking;
+  const answer = (more: Answers) => onTest({ ...tried!.answers, ...more });
+  const server = tried && tried.target.engine !== 'sqlite' ? tried.target : undefined;
   const failed = tried?.steps?.find((step) => step.status === 'failed');
   let outcome = '';
   if (running) outcome = 'Testing…';
@@ -115,13 +133,37 @@ export function TestPane({
           {tried.error}
         </p>
       )}
-      {tried?.passwordNeeded && tried.target.engine !== 'sqlite' && (
+      {tried?.passwordNeeded && server && (
         <PasswordDialog
-          title={`Password for ${tried.target.user ? `${tried.target.user}@` : ''}${tried.target.host}`}
+          // One dialog after the other: neither starts with what was typed into the one before.
+          key="password"
+          title={`Password for ${server.user ? `${server.user}@` : ''}${server.host}`}
           why={tried.passwordNeeded}
           // Empty is an answer too: not every account has a password.
-          onSubmit={onTest}
+          // What was asked for is to be asked for once: the server keeps it, if none is kept yet.
+          onSubmit={(password) => answer({ password, keep: true })}
           onCancel={test.reset}
+        />
+      )}
+      {tried?.sshSecretNeeded && server && (
+        <PasswordDialog
+          key="sshSecret"
+          title={
+            server.sshAuth === 'key'
+              ? `Passphrase for ${server.sshKey}`
+              : `SSH password for ${server.sshUser}@${server.sshHost}`
+          }
+          label={server.sshAuth === 'key' ? 'Passphrase' : 'Password'}
+          why={tried.sshSecretNeeded}
+          onSubmit={(sshSecret) => answer({ sshSecret, keepSshSecret: true })}
+          onCancel={test.reset}
+        />
+      )}
+      {tried?.hostKey && (
+        <HostKeyDialog
+          hostKey={tried.hostKey}
+          onTrust={() => answer({ trustHostKey: tried.hostKey!.fingerprint })}
+          onCancel={test.dismissHostKey}
         />
       )}
     </aside>

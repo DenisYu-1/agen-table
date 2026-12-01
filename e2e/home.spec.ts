@@ -34,7 +34,10 @@ function seed({ dataDir, homeDir }: { dataDir: string; homeDir: string }, sqlite
     file,
     holding(
       server('d', 'billing_dev', 'localhost', 'local'),
-      server('s', 'billing_staging', 'pg.staging.internal', 'staging'),
+      {
+        ...server('s', 'billing_staging', 'pg.staging.internal', 'staging'),
+        ...{ sshHost: 'bastion.staging', sshPort: 22, sshUser: 'deploy', sshAuth: 'agent' },
+      },
     ),
   );
   writeFileSync(join(dataDir, 'projects.json'), JSON.stringify({ version: 1, projects: [project] }));
@@ -208,6 +211,8 @@ test('shows the details of the selected connection', async ({ page, server }) =>
   await expect(details(page)).toContainText(file);
   await expect(details(page)).toContainText('Writes allowed');
   await expect(details(page)).toContainText('Every write asks for confirmation.');
+  await expect(details(page)).toContainText('SSH via bastion.staging');
+  await expect(page.getByRole('listitem').filter({ hasText: 'billing_staging' }).getByTitle('SSH tunnel')).toBeVisible();
   // A click anywhere on a card selects it.
   await page.getByRole('listitem').filter({ hasText: 'Notes' }).getByText('SQLite').click();
   await expect(details(page)).toContainText('sqlite:/data/notes.sqlite');

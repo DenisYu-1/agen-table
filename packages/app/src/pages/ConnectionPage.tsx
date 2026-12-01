@@ -1,6 +1,7 @@
 import {
   API_PATHS,
   ENGINES,
+  SSH_AUTHS,
   safetyOf,
   TIER_DEFAULTS,
   TLS_MODES,
@@ -9,6 +10,8 @@ import {
   type Engine,
   type ProjectConnections,
   type SavedConnection,
+  type SshAuth,
+  type SshSettings,
   type Tier,
   type TlsMode,
 } from '@agentable/shared';
@@ -192,8 +195,21 @@ function Details({
       tlsCa: server?.tlsCa ?? '',
       tlsCert: server?.tlsCert ?? '',
       tlsKey: server?.tlsKey ?? '',
+      sshHost: server?.sshHost ?? '',
+      sshPort: String(server?.sshPort ?? 22),
+      sshUser: server?.sshUser ?? '',
+      sshAuth: server?.sshAuth ?? 'key',
+      sshKey: server?.sshKey ?? '',
     };
   });
+  const [tunnel, setTunnel] = useState(
+    connection !== undefined && connection.engine !== 'sqlite' && connection.sshHost !== undefined,
+  );
+  // The key's passphrase or the SSH password; like `password`, never handed back.
+  const [sshSecret, setSshSecret] = useState('');
+  const [sshAskSecret, setSshAskSecret] = useState(
+    connection !== undefined && connection.engine !== 'sqlite' && connection.sshAskSecret === true,
+  );
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   // Where it is to be saved: a Project's path, or '' for this machine.
@@ -248,15 +264,28 @@ function Details({
     if (engine === 'sqlite') return { name, engine, file, ...marked };
     const tls = { tlsMode, tlsCa, tlsCert, tlsKey };
     const server = { host, port: Number(port), user, database, ...(askPassword && { askPassword }) };
-    return { name, engine, ...server, ...tls, ...marked };
+    return { name, engine, ...server, ...tls, ...marked, ...sshInput() };
   };
+  const sshInput = (): SshSettings => {
+    if (!tunnel) return {};
+    const { sshHost, sshPort, sshUser, sshAuth, sshKey } = values;
+    return {
+      sshHost,
+      sshPort: Number(sshPort),
+      sshUser,
+      sshAuth: sshAuth as SshAuth,
+      ...(sshAuth === 'key' && { sshKey }),
+      ...(sshAskSecret && { sshAskSecret }),
+    };
+  };
+  const typedSshSecret = () => (tunnel && values.sshAuth !== 'agent' && sshSecret) || undefined;
 
   const save = (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
     fetchJson(connection ? connectionPath(connection.id, project) : API_PATHS.connections, {
       method: connection ? 'PUT' : 'POST',
-      body: { ...input(), password: password || undefined, project: storedIn || undefined },
+      body: { ...input(), password: password || undefined, sshSecret: typedSshSecret(), project: storedIn || undefined },
     }).then(
       async (saved) => {
         const { id, passwordProblem } = saved as SavedConnection;
@@ -340,6 +369,35 @@ function Details({
             </section>
             <AccessSection safety={safety} tls={engine !== 'sqlite'} onChange={changeSafety} />
             {engine !== 'sqlite' && (
+              <SshSection
+                bind={bind}
+                bindFile={bindFile}
+                on={tunnel}
+                onToggle={(on) => {
+                  setTunnel(on);
+                  test.reset();
+                }}
+                auth={values.sshAuth as SshAuth}
+                onAuth={(auth) => {
+                  // What was typed was for the other way of signing in.
+                  setSshSecret('');
+                  change('sshAuth', auth);
+                }}
+                secret={sshSecret}
+                onSecret={(secret) => {
+                  setSshSecret(secret);
+                  test.reset();
+                }}
+                askSecret={sshAskSecret}
+                onAskSecret={(ask) => {
+                  setSshAskSecret(ask);
+                  setSshSecret('');
+                  test.reset();
+                }}
+                saved={connection !== undefined}
+              />
+            )}
+            {engine !== 'sqlite' && (
               <TlsSection
                 mode={safety.tlsMode}
                 onMode={(mode) => changeSafety('tlsMode', mode)}
@@ -356,9 +414,8 @@ function Details({
         {/* Without a typed password the server uses the saved one, or says to ask for it. */}
         <TestPane
           test={test}
-          // What was asked for is to be asked for once: the server keeps it, if none is kept yet.
-          onTest={(asked) =>
-            test.run(input(), asked ?? (password || undefined), connection?.id, asked !== undefined)
+          onTest={(answers = { password: password || undefined, sshSecret: typedSshSecret() }) =>
+            test.run(input(), answers, connection?.id)
           }
         />
       </div>
@@ -411,6 +468,91 @@ type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
   help?: string;
   onBrowse?: () => void;
 };
+
+const SSH_AUTH_NAMES: Record<SshAuth, string> = { key: 'Key file', agent: 'Agent', password: 'Password' };
+
+/** The design's SSH tunnel section. */
+function SshSection({
+  bind,
+  bindFile,
+  on,
+  onToggle,
+  auth,
+  onAuth,
+  secret,
+  onSecret,
+  askSecret,
+  onAskSecret,
+  saved,
+}: {
+  bind: (field: 'sshHost' | 'sshPort' | 'sshUser') => Omit<FieldProps, 'label'>;
+  bindFile: (field: 'sshKey') => Omit<FieldProps, 'label'>;
+  on: boolean;
+  onToggle: (on: boolean) => void;
+  auth: SshAuth;
+  onAuth: (auth: SshAuth) => void;
+  secret: string;
+  onSecret: (secret: string) => void;
+  askSecret: boolean;
+  onAskSecret: (ask: boolean) => void;
+  /** The Connection exists, and may have a secret saved. */
+  saved: boolean;
+}) {
+  const id = useId();
+  return (
+    <section className="flex flex-col gap-3">
+      <h2 className="h m-0 text-[22px]">SSH tunnel</h2>
+      <label className="check self-start">
+        <input type="checkbox" checked={on} onChange={(event) => onToggle(event.target.checked)} />
+        Use SSH tunnel
+      </label>
+      <span className="help">
+        Connect through a bastion host. The host and port of the server are then as the SSH server sees them.
+      </span>
+      {on && (
+        <div className="frow">
+          <Field label="SSH host" mono required {...bind('sshHost')} />
+          <Field label="SSH port" mono required type="number" min={1} max={65535} {...bind('sshPort')} />
+          <Field label="SSH user" mono required {...bind('sshUser')} />
+          <span id={id} className="lbl">
+            Authentication
+          </span>
+          <div className="seg justify-self-start" role="group" aria-labelledby={id}>
+            {SSH_AUTHS.map((option) => (
+              <button key={option} type="button" aria-pressed={option === auth} onClick={() => onAuth(option)}>
+                {SSH_AUTH_NAMES[option]}
+              </button>
+            ))}
+          </div>
+          {auth === 'key' && <Field label="Private key" mono required {...bindFile('sshKey')} />}
+          {auth !== 'agent' && (
+            <>
+              <Field
+                label={auth === 'key' ? 'Passphrase' : 'SSH password'}
+                type="password"
+                autoComplete="new-password"
+                disabled={askSecret}
+                help={
+                  askSecret
+                    ? 'Never stored: you are asked on each connect.'
+                    : saved
+                      ? 'Leave empty to keep the saved one. It is used only with the SSH server it was saved for.'
+                      : 'Saved to the system keychain, never to a file.'
+                }
+                value={secret}
+                onChange={(event) => onSecret(event.target.value)}
+              />
+              <label className="check col-start-2">
+                <input type="checkbox" checked={askSecret} onChange={(event) => onAskSecret(event.target.checked)} />
+                Ask for it every time
+              </label>
+            </>
+          )}
+        </div>
+      )}
+    </section>
+  );
+}
 
 /** The design's SSL / TLS section. */
 function TlsSection({

@@ -35,7 +35,7 @@ export function urlOf(connection: Connection) {
 }
 
 /** The SSH server of its tunnel, if it has one. */
-export const sshHostOf = (connection: Connection) => (connection as { sshHost?: string }).sshHost;
+export const sshHostOf = (connection: Connection) => (connection.engine === 'sqlite' ? undefined : connection.sshHost);
 
 const UNITS = [
   ['year', 31_536_000],
