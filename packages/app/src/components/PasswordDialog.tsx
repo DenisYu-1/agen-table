@@ -4,12 +4,14 @@ interface Props {
   title: string;
   /** Why it has to be typed. */
   why: string;
+  /** What is typed, when it is not simply a password. */
+  label?: string;
   onSubmit: (password: string) => void;
   onCancel: () => void;
 }
 
 /** Asks for a password and keeps none of it. No form of its own, so it may be rendered inside one. */
-export function PasswordDialog({ title, why, onSubmit, onCancel }: Props) {
+export function PasswordDialog({ title, why, label = 'Password', onSubmit, onCancel }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [password, setPassword] = useState('');
   const id = useId();
@@ -30,7 +32,7 @@ export function PasswordDialog({ title, why, onSubmit, onCancel }: Props) {
           {why}
         </p>
         <label className="lbl" htmlFor={id}>
-          Password
+          {label}
         </label>
         {/* The first thing in the dialog that takes the focus, so it has it on opening. */}
         <input

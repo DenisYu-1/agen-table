@@ -51,6 +51,33 @@ export function testCertificates(dir: string) {
   };
 }
 
+/**
+ * The SSH test server, also from compose.yaml. From there the engines are reached by their service names, on
+ * their own ports (`postgresql:5432`), here and in CI alike.
+ */
+export const SSH = { host: '127.0.0.1', port: 42222, user: 'agentable', password: 'agentable-ssh-password' };
+export const SSH_PASSPHRASE = 'agentable passphrase';
+
+/**
+ * The SSH test server's throwaway client keys (test/engines-ssh.sh), copied into `dir`: `plain` has no
+ * passphrase, `protected` has `SSH_PASSPHRASE`. `fingerprint` is the server's own, as `ssh-keygen` says it.
+ */
+export function sshKeys(dir: string) {
+  const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', stdio: 'pipe' });
+  try {
+    const container = docker('ps', '-q', '--filter', `publish=${SSH.port}`).trim();
+    const copy = (name: string) => {
+      const file = join(dir, name);
+      writeFileSync(file, docker('exec', container, 'cat', `/etc/agentable-ssh/${name}`), { mode: 0o600 });
+      return file;
+    };
+    const host = docker('exec', container, 'ssh-keygen', '-lf', '/config/ssh_host_keys/ssh_host_ed25519_key.pub');
+    return { plain: copy('plain'), protected: copy('protected'), fingerprint: host.split(' ')[1]! };
+  } catch (cause) {
+    throw new Error('The SSH test server is not ready. Run `pnpm engines:up` (needs Docker).', { cause });
+  }
+}
+
 export interface WorkerDatabases {
   /** `e2e_w<index>_<run>`, the database on each server. */
   name: string;

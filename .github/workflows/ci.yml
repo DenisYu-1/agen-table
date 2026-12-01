@@ -63,6 +63,17 @@ jobs:
           --tmpfs /var/lib/postgresql/data
           --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
           --health-interval 2s --health-retries 60
+      # Where the SSH tunnel tests connect through.
+      ssh:
+        image: linuxserver/openssh-server:10.3_p1-r2-ls244
+        env:
+          PASSWORD_ACCESS: 'true'
+          USER_NAME: agentable
+          USER_PASSWORD: agentable-ssh-password
+        ports: ['42222:2222']
+        options: >-
+          --health-cmd "nc -z 127.0.0.1 2222"
+          --health-interval 2s --health-retries 60
     steps:
       - uses: actions/checkout@v7
       - uses: pnpm/action-setup@v6
@@ -72,6 +83,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: bash test/engines-tls.sh
+      - run: bash test/engines-ssh.sh
       - run: pnpm test
 
   e2e:
@@ -86,6 +98,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: bash test/engines-tls.sh
+      - run: bash test/engines-ssh.sh
       # Uses the runner's own Chrome. The config keeps a trace of every failed test.
       - run: pnpm test:e2e --reporter=list,html
       - uses: actions/upload-artifact@v7

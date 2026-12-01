@@ -13,20 +13,24 @@ const socketNamed = (host: string, port: number) => () => Object.assign(openSock
 export const mysql: Driver<ServerTarget> = {
   // A MySQL schema is a database, not a level inside one.
   capabilities: { schemas: false, triggers: true, events: true, routines: true, grants: true, tls: true, ssh: true },
-  async connect(target, { password, timeoutMs }) {
+  async connect(target, { password, timeoutMs, stream }) {
     const { host, port, user, database } = target;
     const options = { host, port, user, database, password, connectTimeout: timeoutMs };
     const connection = await withTls(
       target,
       (error) => (error as { code?: string }).code === 'HANDSHAKE_NO_SSL_SUPPORT',
-      (tls) => {
+      async (tls) => {
         // mysql2 has its own switch for the host name check, and ignores `checkServerIdentity`.
         const verifyIdentity = target.tlsMode === 'verify-full';
+        const named = verifyIdentity && isIP(host) !== 0;
+        const through = await stream?.();
+        // See `socketNamed`.
+        if (through && named) Object.assign(through, { _host: host });
         return createConnection({
           ...options,
           // Its types name fewer of Node's options than it passes on.
           ssl: tls ? ({ ...tls, verifyIdentity } as SslOptions) : undefined,
-          ...(verifyIdentity && isIP(host) && { stream: socketNamed(host, port) }),
+          ...(through ? { stream: () => through } : named && { stream: socketNamed(host, port) }),
         });
       },
     );

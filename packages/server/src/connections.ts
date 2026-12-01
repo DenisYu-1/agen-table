@@ -1,12 +1,25 @@
 import { randomUUID } from 'node:crypto';
-import { ENGINES, SERVER_ENGINES, TLS_MODES, type Connection, type ConnectionInput } from '@agentable/shared';
+import {
+  ENGINES,
+  SERVER_ENGINES,
+  SSH_AUTHS,
+  TLS_MODES,
+  type Connection,
+  type ConnectionInput,
+  type SshSettings,
+} from '@agentable/shared';
 import { httpError, newerVersionError, readText, writeJson } from './jsonFile.ts';
 
 const VERSION = 1;
 
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
 const TLS_PATHS = ['tlsCa', 'tlsCert', 'tlsKey'] as const;
-const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'askPassword', 'file', 'tlsMode', ...TLS_PATHS];
+const SSH_FIELDS = ['sshHost', 'sshPort', 'sshUser', 'sshAuth', 'sshKey', 'sshAskSecret'];
+const INPUT_FIELDS = [
+  ...['name', 'engine', 'host', 'port', 'user', 'database', 'askPassword', 'file', 'tlsMode'],
+  ...TLS_PATHS,
+  ...SSH_FIELDS,
+];
 
 type Fields = Record<string, unknown>;
 type Data = { version?: number; connections: Connection[] };
@@ -36,11 +49,33 @@ export function inputOf(value: unknown): ConnectionInput {
   const name = required('name');
   if (!SERVER_ENGINES.some((server) => server === engine)) return { name, engine: 'sqlite', file: required('file') };
 
+  const portNumber = (field: string, port: unknown) => {
+    if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
+      throw new Error(`${field} must be a whole number from 1 to 65535`);
+    }
+    return port;
+  };
+  /** The tunnel's fields; without `sshHost` there is none, and the others are left out. */
+  const ssh = (): SshSettings => {
+    if (value.sshHost === undefined) return {};
+    // An empty one is a tunnel that was asked for and is not filled in, not none.
+    const sshHost = required('sshHost');
+    const sshAuth = SSH_AUTHS.find((auth) => auth === value.sshAuth);
+    if (!sshAuth) throw new Error(`sshAuth must be one of ${SSH_AUTHS.join(', ')}`);
+    const { sshAskSecret = false } = value;
+    if (typeof sshAskSecret !== 'boolean') throw new Error('sshAskSecret must be true or false');
+    return {
+      sshHost,
+      sshPort: portNumber('sshPort', value.sshPort ?? 22),
+      sshUser: required('sshUser'),
+      sshAuth,
+      ...(sshAuth === 'key' && { sshKey: required('sshKey') }),
+      // The agent holds its own keys: there is nothing to ask for.
+      ...(sshAuth !== 'agent' && sshAskSecret && { sshAskSecret }),
+    };
+  };
   const host = required('host');
-  const { port } = value;
-  if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535) {
-    throw new Error('port must be a whole number from 1 to 65535');
-  }
+  const port = portNumber('port', value.port);
   const user = optional('user');
   const database = optional('database');
   const { askPassword = false } = value;
@@ -58,6 +93,7 @@ export function inputOf(value: unknown): ConnectionInput {
     ...(askPassword && { askPassword }),
     ...(tlsMode && { tlsMode }),
     ...Object.fromEntries(paths),
+    ...ssh(),
   };
 }
 
