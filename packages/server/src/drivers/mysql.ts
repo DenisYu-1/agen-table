@@ -14,7 +14,7 @@ const socketNamed = (host: string, port: number) => () => Object.assign(openSock
 export const mysql: Driver<ServerTarget> = {
   // A MySQL schema is a database, not a level inside one.
   capabilities: { schemas: false, triggers: true, events: true, routines: true, grants: true, tls: true, ssh: true },
-  async connect(target, { password, timeoutMs, stream }) {
+  async connect(target, { password, timeoutMs, queryTimeoutMs, stream }) {
     const { host, port, user, database } = target;
     // One statement at a time, said out loud: with more, a read could be followed by a write.
     const options = { host, port, user, database, password, connectTimeout: timeoutMs, multipleStatements: false };
@@ -40,16 +40,27 @@ export const mysql: Driver<ServerTarget> = {
     connection.on('error', () => {});
     let broken = false;
     const { readOnly } = safetyOf(target);
-    const run = async (sql: string) => (await connection.query({ sql, timeout: timeoutMs }))[0];
+    /** What waits for an answer. mysql2 says nothing to it when the connection is destroyed. */
+    const waiting = new Set<(error: Error) => void>();
+    const answered = async <T>(asked: Promise<T>): Promise<T> => {
+      let fail!: (error: Error) => void;
+      const closed = new Promise<never>((_, reject) => (fail = reject));
+      waiting.add(fail);
+      try {
+        return await Promise.race([asked, closed]);
+      } finally {
+        waiting.delete(fail);
+      }
+    };
+    const run = async (sql: string) => (await answered(connection.query({ sql, timeout: queryTimeoutMs })))[0];
     const inTurn = oneAtATime();
     return {
       tls: tlsVersion(connection),
       async serverVersion() {
         try {
-          const [rows] = await connection.query<RowDataPacket[]>({
-            sql: 'SELECT VERSION() AS version',
-            timeout: timeoutMs,
-          });
+          const [rows] = await answered(
+            connection.query<RowDataPacket[]>({ sql: 'SELECT VERSION() AS version', timeout: queryTimeoutMs }),
+          );
           return String(rows[0]!.version);
         } catch (error) {
           broken = true;
@@ -74,8 +85,12 @@ export const mysql: Driver<ServerTarget> = {
             if (readOnly && !broken) await run('ROLLBACK').catch(() => {});
           }
         }),
-      // A goodbye would wait behind a question the server never answered.
-      close: async () => (broken ? connection.destroy() : connection.end()),
+      // A goodbye would wait behind a question still running, or one the server never answered.
+      async close() {
+        if (!broken && !waiting.size) return connection.end();
+        connection.destroy();
+        waiting.forEach((fail) => fail(new Error('the session was closed')));
+      },
     };
   },
 };

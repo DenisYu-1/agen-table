@@ -3,31 +3,11 @@ import { once } from 'node:events';
 import { connect } from 'node:net';
 import type { ConnectionInput, SshAuth, TestConnectionResult, TestStep, TestStepId } from '@agentable/shared';
 import type { Session } from './drivers/driver.ts';
-import { DRIVERS } from './drivers/index.ts';
-import { HostKeyError, openTunnel, type Tunnel, type TunnelOptions } from './ssh.ts';
-
-/** How long each step may take. */
-const TIMEOUT_MS = 10_000;
+import { inTime, reason, SIGN_IN_TIMEOUT_MS as TIMEOUT_MS, type Link } from './openSession.ts';
+import { HostKeyError } from './ssh.ts';
 
 /** A step and what runs it; the text it returns is what it found. */
 type Run = [TestStepId, () => Promise<string | undefined>];
-
-async function inTime<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const late = new Promise<never>((_, reject) => (timer = setTimeout(reject, ms)));
-  try {
-    return await Promise.race([promise, late]);
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
-/** Why a step failed. A host with several addresses fails with one error for all of them, and no message. */
-function reason(error: unknown): string {
-  if (error instanceof AggregateError) return error.errors.map(reason).join('; ');
-  const { message, code } = (error ?? {}) as NodeJS.ErrnoException;
-  return message || code || String(error);
-}
 
 /** Opens a TCP connection and drops it: whether anything listens there, before the Engine's protocol. */
 async function reach(host: string, port: number) {
@@ -41,28 +21,16 @@ async function reach(host: string, port: number) {
 
 const SIGNED_IN_WITH: Record<SshAuth, string> = { key: 'key file', agent: 'SSH agent', password: 'password' };
 
-/** What Test connection needs besides the Connection. */
-export interface TestOptions {
-  password?: string;
-  /** For a tunnel. */
-  ssh: Omit<TunnelOptions, 'timeoutMs'>;
-}
-
 /**
- * Tries the Connection step by step, up to the first that fails. Nothing is kept, the password least of all;
- * a tunnel is closed again.
+ * Tries the Connection step by step, up to the first that fails. Nothing is kept here; the session and a
+ * tunnel are closed again.
  */
-export async function testConnection(
-  target: ConnectionInput,
-  { password, ssh }: TestOptions,
-): Promise<TestConnectionResult> {
-  const driver = DRIVERS[target.engine];
+export async function testConnection(target: ConnectionInput, link: Link): Promise<TestConnectionResult> {
   let session: Session | undefined;
-  let tunnel: Tunnel | undefined;
   const server = target.engine === 'sqlite' ? undefined : target;
-  const through = server?.sshHost ? () => tunnel!.open(server.host, server.port) : undefined;
-  const open = async () =>
-    void (session = await driver.connect(target, { password, timeoutMs: TIMEOUT_MS, stream: through }));
+  const { openTunnel, through } = link;
+  // The test's own question is limited like its signing in.
+  const open = async () => void (session = await link.signIn(TIMEOUT_MS));
 
   const resolve = async (host: string) =>
     (await lookup(host, { all: true })).map(({ address }) => address).join(', ');
@@ -70,14 +38,8 @@ export async function testConnection(
   if (!server) runs.push(['open', async () => void (await open())]);
   else {
     runs.push(['resolve', () => resolve(server.sshHost ?? server.host)]);
-    if (server.sshHost) {
-      runs.push([
-        'tunnel',
-        async () => {
-          tunnel = await openTunnel(server, { ...ssh, timeoutMs: TIMEOUT_MS });
-          return `signed in with ${SIGNED_IN_WITH[server.sshAuth!]}`;
-        },
-      ]);
+    if (openTunnel) {
+      runs.push(['tunnel', async () => (await openTunnel(), `signed in with ${SIGNED_IN_WITH[server.sshAuth!]}`)]);
     }
     runs.push([
       'reach',
@@ -109,10 +71,7 @@ export async function testConnection(
       if (error instanceof HostKeyError) hostKey = error.hostKey;
     }
   }
-  // Not waited for: the result does not depend on how the goodbye goes. The goodbye goes through the tunnel,
-  // so that closes after it, or after a moment if the server never answers.
-  void inTime(Promise.resolve(session?.close()), 2000)
-    .catch(() => {})
-    .finally(() => tunnel?.close());
+  // Not waited for: the result does not depend on how the goodbye goes.
+  void link.close();
   return { steps, ...(hostKey && { hostKey }) };
 }

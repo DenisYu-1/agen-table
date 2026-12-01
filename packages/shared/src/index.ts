@@ -256,25 +256,21 @@ export interface ImportRequest {
   accept: { key: string; inProject: boolean }[];
 }
 
-/** What Test connection is asked to try. The name does not matter to it. */
-export interface TestConnectionRequest {
-  connection: ConnectionInput;
-  /** Typed for this test only: it is not stored. Left out, the saved one is used, if it may be. */
+/** What the user gives, beyond the saved Connection, for it to be connected to. */
+export interface ConnectAnswers {
+  /** Typed this time: it is stored only as `keep` says. Left out, the saved one is used, if it may be. */
   password?: string;
-  /** The saved Connection being tried, whose password may be used. */
-  id?: string;
-  /** The opened Project that Connection is in; left out, it is a Personal one. */
-  project?: string;
   /**
    * The password sent answers a `passwordNeeded`: if it signs in, it is kept in the keychain, where none is
-   * kept for `id`, or where the kept one is for another address and the Connection is saved with this one.
+   * kept for the Connection, or where the kept one is for another address and the Connection is saved with this
+   * one.
    */
   keep?: boolean;
   /** The `passwordApproval` the user has just agreed to: the saved password is sent to where it says. */
   sendSaved?: string;
   /** The same for `sshSecret`, with an `sshSecretApproval`. */
   sendSavedSshSecret?: string;
-  /** The SSH key's passphrase or the SSH password, typed for this test, like `password`. */
+  /** The SSH key's passphrase or the SSH password, typed this time, like `password`. */
   sshSecret?: string;
   /**
    * The fingerprint of an SSH host key the user has just accepted. If the SSH server presents exactly that
@@ -285,6 +281,15 @@ export interface TestConnectionRequest {
   keepSshSecret?: boolean;
   /** The `approval` of a `filesToAllow` the user has just agreed to. */
   allowFiles?: string;
+}
+
+/** What Test connection is asked to try. The name does not matter to it. */
+export interface TestConnectionRequest extends ConnectAnswers {
+  connection: ConnectionInput;
+  /** The saved Connection being tried, whose password may be used. */
+  id?: string;
+  /** The opened Project that Connection is in; left out, it is a Personal one. */
+  project?: string;
 }
 
 /** A key or certificate file a Connection names. */
@@ -332,9 +337,8 @@ export interface TestStep {
   detail?: string;
 }
 
-/** The steps that apply to the Engine, in the order they run. */
-export interface TestConnectionResult {
-  steps: TestStep[];
+/** What the user has to be asked for before a Connection can be connected to. */
+export interface ConnectQuestions {
   /** Nothing was tried: the user has to type the password, and this says why. */
   passwordNeeded?: string;
   /** The same for the SSH key's passphrase or the SSH password. */
@@ -350,6 +354,11 @@ export interface TestConnectionResult {
   filesToAllow?: FilesToAllow;
   /** The tunnel stopped at this host key, for the user to decide. */
   hostKey?: SshHostKey;
+}
+
+/** The steps that apply to the Engine, in the order they run. */
+export interface TestConnectionResult extends ConnectQuestions {
+  steps: TestStep[];
   /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
 }
