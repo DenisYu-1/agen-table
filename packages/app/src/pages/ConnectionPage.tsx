@@ -8,9 +8,11 @@ import {
   type SavedConnection,
   type TlsMode,
 } from '@agentable/shared';
+import type { ParsedConnectionUrl } from '@agentable/shared/connectionUrl';
 import { X } from 'lucide-react';
 import { useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
+import { PasteUrl } from '../components/PasteUrl.tsx';
 import { TestPane, useConnectionTest } from '../components/TestPane.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
@@ -39,9 +41,11 @@ interface Props {
   onSaved: (notice?: string) => void;
 }
 
-/** The design's New connection flow: pick the Engine, then its details. Editing starts at the details. */
+/** The design's New connection flow: paste a URL or pick the Engine, then its details. Editing starts at the details. */
 export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme, onClose, onSaved }: Props) {
   const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
+  /** What a pasted URL said, to start the details with. */
+  const [pasted, setPasted] = useState<ParsedConnectionUrl>();
   const title = connection?.name ?? (engine ? `New ${ENGINE_INFO[engine].name} connection` : 'New connection');
 
   return (
@@ -75,6 +79,7 @@ export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme,
           pickFile={pickFile}
           engine={engine}
           connection={connection}
+          pasted={pasted}
           onBack={connection ? undefined : () => setEngine(undefined)}
           onClose={onClose}
           onSaved={onSaved}
@@ -84,12 +89,25 @@ export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme,
           <div className="mx-auto flex max-w-[960px] flex-col gap-6">
             <div className="flex flex-col gap-1">
               <h1 className="h m-0 text-[30px]">New connection</h1>
-              <p className="help m-0">Pick a driver.</p>
+              <p className="help m-0">Paste a URL, or pick a driver.</p>
             </div>
+            <PasteUrl
+              onContinue={(parsed) => {
+                setPasted(parsed);
+                setEngine(parsed.connection.engine);
+              }}
+            />
             <ul aria-label="Engines" className="cards">
               {ENGINES.map((option) => (
                 <li key={option} className="flex">
-                  <button type="button" className="card card-hover w-full items-center gap-3 p-3.5" onClick={() => setEngine(option)}>
+                  <button
+                    type="button"
+                    className="card card-hover w-full items-center gap-3 p-3.5"
+                    onClick={() => {
+                      setPasted(undefined);
+                      setEngine(option);
+                    }}
+                  >
                     <span className="abbr font-mono" aria-hidden>
                       {ENGINE_INFO[option].abbr}
                     </span>
@@ -113,23 +131,26 @@ function Details({
   pickFile,
   engine,
   connection,
+  pasted,
   onBack,
   onClose,
   onSaved,
 }: Pick<Props, 'fetchJson' | 'pickFile' | 'connection' | 'onClose' | 'onSaved'> & {
   engine: Engine;
+  pasted?: ParsedConnectionUrl;
   onBack?: () => void;
 }) {
   // Every field as the text in its input.
   const [values, setValues] = useState(() => {
-    const server = connection && connection.engine !== 'sqlite' ? connection : undefined;
+    const start = connection ?? pasted?.connection;
+    const server = start && start.engine !== 'sqlite' ? start : undefined;
     return {
-      name: connection?.name ?? '',
+      name: start?.name ?? '',
       host: server?.host ?? 'localhost',
       port: String(server?.port ?? ENGINE_INFO[engine].port ?? ''),
       user: server?.user ?? '',
       database: server?.database ?? '',
-      file: connection?.engine === 'sqlite' ? connection.file : '',
+      file: start?.engine === 'sqlite' ? start.file : '',
       tlsMode: server?.tlsMode ?? 'prefer',
       tlsCa: server?.tlsCa ?? '',
       tlsCert: server?.tlsCert ?? '',
@@ -139,7 +160,7 @@ function Details({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   // Apart from the values: it goes to the keychain, and the server never hands one back.
-  const [password, setPassword] = useState('');
+  const [password, setPassword] = useState(pasted?.password ?? '');
   const [askPassword, setAskPassword] = useState(
     connection !== undefined && connection.engine !== 'sqlite' && connection.askPassword === true,
   );
@@ -197,6 +218,9 @@ function Details({
               <button type="button" className="btn btn-ghost self-start" onClick={onBack}>
                 ← Change driver
               </button>
+            )}
+            {!!pasted?.unused.length && (
+              <p className="banner-warn m-0">Not used from the URL: {pasted.unused.join(', ')}.</p>
             )}
             <section className="flex flex-col gap-3">
               <h2 className="h m-0 text-[22px]">General</h2>
