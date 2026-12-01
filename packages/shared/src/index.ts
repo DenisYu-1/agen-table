@@ -3,8 +3,13 @@
 export const API_PATHS = {
   info: '/api/info',
   settings: '/api/settings',
-  /** `GET` and `POST`; one Connection is at `<this>/<id>`, copied by `POST <this>/<id>/duplicate`. */
+  /**
+   * `GET` and `POST`; one Connection is at `<this>/<id>`, copied by `POST <this>/<id>/duplicate`. The id is
+   * looked for in the Personal connections, or with `?project=<path>` in that Project's.
+   */
   connections: '/api/connections',
+  /** `POST` an `OpenProjectRequest`; `DELETE <this>?path=<path>` forgets one, leaving its folder as it is. */
+  projects: '/api/projects',
   /** `POST` a `TestConnectionRequest`. */
   testConnection: '/api/test-connection',
 } as const;
@@ -78,7 +83,14 @@ export type Connection = ConnectionInput & {
  * What `POST` and `PUT` carry. The password goes to the keychain, bound to the host and port beside it, and
  * is never answered back. Left out or empty, what is saved stays.
  */
-export type SaveConnectionRequest = ConnectionInput & { password?: string };
+export type SaveConnectionRequest = ConnectionInput & {
+  password?: string;
+  /**
+   * The opened Project to store it in; left out, it is a Personal connection. A `PUT` naming another place
+   * than the one it is in moves it there.
+   */
+  project?: string;
+};
 
 /** What a change to the Connections says about their passwords. */
 export interface PasswordOutcome {
@@ -89,9 +101,35 @@ export interface PasswordOutcome {
 /** What `POST`, `PUT` and duplicate answer; `DELETE` answers a `PasswordOutcome`. */
 export type SavedConnection = Connection & PasswordOutcome;
 
+/**
+ * An opened Project and its Project connections. Paths inside it, which its file holds relative to the
+ * Project (or to the home folder as `~/…`), are given here as paths on this machine.
+ */
+export interface ProjectConnections {
+  /** The Project's folder. */
+  path: string;
+  /** Where its connections are saved, whether or not the file is there yet. */
+  file: string;
+  connections: Connection[];
+  /** Why they cannot be shown: the folder is not there, or the file is broken. */
+  problem?: string;
+}
+
 /** What `GET` on the connections path answers. */
 export interface ConnectionList {
+  /** The Personal connections. */
   connections: Connection[];
+  /** Why the Personal connections cannot be shown. */
+  problem?: string;
+  /** In the order they were opened. */
+  projects: ProjectConnections[];
+  /** Why the opened Projects cannot be told. */
+  projectsProblem?: string;
+}
+
+export interface OpenProjectRequest {
+  /** A full path on the server's machine; `~/` stands for the home folder. */
+  path: string;
 }
 
 /** What Test connection is asked to try. The name does not matter to it. */
@@ -101,6 +139,11 @@ export interface TestConnectionRequest {
   password?: string;
   /** The saved Connection being tried, whose password may be used. */
   id?: string;
+  /**
+   * The typed password answers a `passwordNeeded`: if it signs in and none is kept for `id`, it is kept in
+   * the keychain.
+   */
+  keep?: boolean;
 }
 
 /** `open` is SQLite's, whose file has nothing to resolve, reach or sign in to. */
@@ -119,6 +162,8 @@ export interface TestConnectionResult {
   steps: TestStep[];
   /** Nothing was tried: the user has to type the password, and this says why. */
   passwordNeeded?: string;
+  /** Why a password that was to be kept was not. */
+  passwordProblem?: string;
 }
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */

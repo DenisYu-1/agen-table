@@ -4,6 +4,9 @@ import { httpError, newerVersionError, readText, writeJson } from './jsonFile.ts
 
 const VERSION = 1;
 
+/** The fields that hold a path on a machine. */
+export const PATH_FIELDS = ['file', 'tlsCa', 'tlsCert', 'tlsKey'] as const;
+
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
 const TLS_PATHS = ['tlsCa', 'tlsCert', 'tlsKey'] as const;
 const INPUT_FIELDS = ['name', 'engine', 'host', 'port', 'user', 'database', 'askPassword', 'file', 'tlsMode', ...TLS_PATHS];
@@ -82,8 +85,29 @@ function connectionsOf(list: unknown): Connection[] {
   return list as Connection[];
 }
 
-/** A file of Connections: the Personal `connections.json`, and any other of the same schema. */
-export function connectionsFile(path: string) {
+/** How the paths in a file's Connections relate to paths on this machine. */
+export interface FilePaths {
+  stored: (path: string) => string;
+  local: (path: string) => string;
+}
+
+const AS_THEY_ARE: FilePaths = { stored: (path) => path, local: (path) => path };
+
+function mapPaths<T extends object>(connection: T, map: (path: string) => string): T {
+  const mapped = { ...connection } as Fields;
+  for (const field of PATH_FIELDS) {
+    const path = mapped[field];
+    if (typeof path === 'string' && path.trim()) mapped[field] = map(path.trim());
+  }
+  return mapped as T;
+}
+
+/**
+ * A file of Connections: the Personal `connections.json`, and any other of the same schema. What goes in and
+ * comes out carries paths on this machine; `paths` says how the file writes them. `folderMode` is for a
+ * folder made to hold the file.
+ */
+export function connectionsFile(path: string, paths = AS_THEY_ARE, folderMode?: number) {
   /** The file's content, what this version does not know about included. A file that is wrong throws. */
   const stored = (): Data => {
     const text = readText(path);
@@ -105,10 +129,10 @@ export function connectionsFile(path: string) {
     }
   };
 
-  /** What a client sent, checked. */
+  /** What a client sent, checked, as the file writes it. */
   const accept = (value: unknown) => {
     try {
-      return inputOf(value);
+      return mapPaths(inputOf(value), paths.stored);
     } catch (error) {
       throw httpError(400, (error as Error).message);
     }
@@ -116,7 +140,7 @@ export function connectionsFile(path: string) {
 
   const save = (data: Data, connections: Connection[]) => {
     if ((data.version ?? VERSION) > VERSION) throw newerVersionError(path);
-    writeJson(path, { ...data, version: VERSION, connections });
+    writeJson(path, { ...data, version: VERSION, connections }, folderMode);
   };
   const find = ({ connections }: Data, id: string) => {
     const found = connections.find((connection) => connection.id === id);
@@ -124,13 +148,33 @@ export function connectionsFile(path: string) {
     return found;
   };
   const stamp = () => ({ updatedAt: new Date().toISOString() });
+  const local = (connection: Connection) => mapPaths(connection, paths.local);
   const add = (data: Data, connection: Connection) => {
     save(data, [...data.connections, connection]);
-    return connection;
+    return local(connection);
+  };
+  /** The Connection as the user now has it, keeping what the file held beyond what they decide. */
+  const edited = (current: object, accepted: ConnectionInput) => {
+    const kept = Object.fromEntries(Object.entries(current).filter(([key]) => !INPUT_FIELDS.includes(key)));
+    return { ...kept, ...stamp(), ...accepted } as Connection;
   };
 
   return {
-    list: () => stored().connections,
+    list: () => stored().connections.map(local),
+    /** One as it is in the file, to be handed to another's `adopt`. */
+    entry: (id: string) => find(stored(), id),
+    /** Takes in an entry of another file, with the user's new input. Its id stays. */
+    adopt(entry: Connection, input: unknown) {
+      const accepted = accept(input);
+      const data = stored();
+      if (data.connections.some(({ id }) => id === entry.id)) {
+        throw httpError(409, `${path} already has this connection, so it was not moved`);
+      }
+      // No file of Connections is to gain a password, even one that somebody wrote into another by hand.
+      const rest: Connection & { password?: unknown } = { ...entry };
+      delete rest.password;
+      return add(data, edited(rest, accepted));
+    },
     create(input: unknown) {
       return add(stored(), { id: randomUUID(), ...stamp(), ...accept(input) });
     },
@@ -138,16 +182,15 @@ export function connectionsFile(path: string) {
       const accepted = accept(input);
       const data = stored();
       const current = find(data, id);
-      const kept = Object.fromEntries(Object.entries(current).filter(([key]) => !INPUT_FIELDS.includes(key)));
-      const next = { ...kept, ...stamp(), ...accepted } as Connection;
+      const next = edited(current, accepted);
       save(data, data.connections.map((connection) => (connection === current ? next : connection)));
-      return next;
+      return local(next);
     },
     remove(id: string) {
       const data = stored();
       const gone = find(data, id);
       save(data, data.connections.filter((connection) => connection !== gone));
-      return gone;
+      return local(gone);
     },
     duplicate(id: string) {
       const data = stored();

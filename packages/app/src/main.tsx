@@ -6,7 +6,7 @@ import { takeToken } from './token.ts';
 declare global {
   interface Window {
     /** The native pickers the Desktop app's preload offers; a browser has none. */
-    agentableDesktop?: Pick<AgentableProps, 'pickFile'>;
+    agentableDesktop?: Pick<AgentableProps, 'pickFile' | 'pickFolder'>;
   }
 }
 

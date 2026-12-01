@@ -10,6 +10,8 @@ interface Tried {
   steps?: TestStep[];
   /** Why the password has to be typed before anything is tried. */
   passwordNeeded?: string;
+  /** Why the password that was asked for was not kept. */
+  passwordProblem?: string;
   /** Why the test could not run at all. */
   error?: string;
 }
@@ -24,16 +26,17 @@ export function useConnectionTest(fetchJson: FetchJson) {
       latest.current++;
       setTried(undefined);
     },
-    run(target: ConnectionInput, password?: string, id?: string) {
+    /** `keep`: the password was asked for, so the server is to keep it if none is kept. */
+    run(target: ConnectionInput, password?: string, id?: string, keep?: boolean) {
       const mine = ++latest.current;
       const settle = (outcome: Omit<Tried, 'target'>) => {
         if (mine === latest.current) setTried({ target, ...outcome });
       };
       setTried({ target });
-      fetchJson(API_PATHS.testConnection, { method: 'POST', body: { connection: target, password, id } }).then(
+      fetchJson(API_PATHS.testConnection, { method: 'POST', body: { connection: target, password, id, keep } }).then(
         (result) => {
-          const { steps, passwordNeeded } = result as TestConnectionResult;
-          settle(passwordNeeded ? { passwordNeeded } : { steps });
+          const { steps, passwordNeeded, passwordProblem } = result as TestConnectionResult;
+          settle(passwordNeeded ? { passwordNeeded } : { steps, passwordProblem });
         },
         (reason) => settle({ error: `Not tested: ${errorText(reason)}` }),
       );
@@ -102,6 +105,11 @@ export function TestPane({
       <p role="status" className="help m-0">
         {outcome}
       </p>
+      {tried?.passwordProblem && (
+        <p role="alert" className="banner-warn m-0">
+          {tried.passwordProblem}
+        </p>
+      )}
       {tried?.error && (
         <p role="alert" className="banner-danger m-0">
           {tried.error}

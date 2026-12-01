@@ -5,6 +5,7 @@ import {
   type Connection,
   type ConnectionInput,
   type Engine,
+  type ProjectConnections,
   type SavedConnection,
   type TlsMode,
 } from '@agentable/shared';
@@ -14,6 +15,7 @@ import { connectionPath, errorText, type FetchJson } from '../api.ts';
 import { TestPane, useConnectionTest } from '../components/TestPane.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
+import { projectName, type PickPath } from '../paths.ts';
 
 const TLS_MODE_NAMES: Record<TlsMode, string> = {
   disable: 'Disable',
@@ -23,15 +25,16 @@ const TLS_MODE_NAMES: Record<TlsMode, string> = {
   'verify-full': 'Verify full',
 };
 
-/** Asks for one of this machine's files and answers its absolute path, or nothing if the user gave up. */
-export type PickFile = () => Promise<string | undefined>;
-
 interface Props {
   /** The host's native file picker. Left out, paths are typed. */
-  pickFile?: PickFile;
+  pickFile?: PickPath;
   fetchJson: FetchJson;
   /** The one being edited. Left out, a new one is made. */
   connection?: Connection;
+  /** The Project it is in; left out, it is a Personal connection. */
+  project?: string;
+  /** The opened Projects, any of which it can be stored in. */
+  projects: ProjectConnections[];
   onToggleTheme: () => void;
   /** Back to the home page without saving. */
   onClose: () => void;
@@ -40,7 +43,8 @@ interface Props {
 }
 
 /** The design's New connection flow: pick the Engine, then its details. Editing starts at the details. */
-export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme, onClose, onSaved }: Props) {
+export function ConnectionPage(props: Props) {
+  const { fetchJson, pickFile, connection, project, projects, onToggleTheme, onClose, onSaved } = props;
   const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
   const title = connection?.name ?? (engine ? `New ${ENGINE_INFO[engine].name} connection` : 'New connection');
 
@@ -75,6 +79,8 @@ export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme,
           pickFile={pickFile}
           engine={engine}
           connection={connection}
+          project={project}
+          projects={projects}
           onBack={connection ? undefined : () => setEngine(undefined)}
           onClose={onClose}
           onSaved={onSaved}
@@ -113,10 +119,12 @@ function Details({
   pickFile,
   engine,
   connection,
+  project,
+  projects,
   onBack,
   onClose,
   onSaved,
-}: Pick<Props, 'fetchJson' | 'pickFile' | 'connection' | 'onClose' | 'onSaved'> & {
+}: Pick<Props, 'fetchJson' | 'pickFile' | 'connection' | 'project' | 'projects' | 'onClose' | 'onSaved'> & {
   engine: Engine;
   onBack?: () => void;
 }) {
@@ -138,6 +146,11 @@ function Details({
   });
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  // Where it is to be saved: a Project's path, or '' for this machine.
+  const [storedIn, setStoredIn] = useState(project ?? '');
+  // A broken or missing one takes nothing.
+  const targets = projects.filter(({ path, problem }) => !problem || path === project);
+  const target = targets.find(({ path }) => path === storedIn);
   // Apart from the values: it goes to the keychain, and the server never hands one back.
   const [password, setPassword] = useState('');
   const [askPassword, setAskPassword] = useState(
@@ -175,9 +188,9 @@ function Details({
   const save = (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
-    fetchJson(connection ? connectionPath(connection.id) : API_PATHS.connections, {
+    fetchJson(connection ? connectionPath(connection.id, project) : API_PATHS.connections, {
       method: connection ? 'PUT' : 'POST',
-      body: { ...input(), password: password || undefined },
+      body: { ...input(), password: password || undefined, project: storedIn || undefined },
     }).then(
       (saved) => onSaved((saved as SavedConnection).passwordProblem),
       (reason) => {
@@ -202,6 +215,7 @@ function Details({
               <h2 className="h m-0 text-[22px]">General</h2>
               <div className="frow">
                 <Field label="Name" required autoFocus {...bind('name')} />
+                <StoredIn projects={targets} value={storedIn} onChange={setStoredIn} />
               </div>
             </section>
             <section className="flex flex-col gap-3">
@@ -259,10 +273,18 @@ function Details({
           </div>
         </main>
         {/* Without a typed password the server uses the saved one, or says to ask for it. */}
-        <TestPane test={test} onTest={(typed = password || undefined) => test.run(input(), typed, connection?.id)} />
+        <TestPane
+          test={test}
+          // What was asked for is to be asked for once: the server keeps it, if none is kept yet.
+          onTest={(asked) =>
+            test.run(input(), asked ?? (password || undefined), connection?.id, asked !== undefined)
+          }
+        />
       </div>
       <footer className="flex h-14 flex-none items-center gap-2 border-t border-divider px-5">
-        <span className="help flex-1">Saved on this machine only.</span>
+        <span className="help flex-1 wrap-anywhere">
+          {target ? `Saved in ${target.file}. The password stays on this machine.` : 'Saved on this machine only.'}
+        </span>
         <button type="button" className="btn" onClick={onClose}>
           Cancel
         </button>
@@ -271,6 +293,34 @@ function Details({
         </button>
       </footer>
     </form>
+  );
+}
+
+/** Whether it is shared through a Project's files or stays on this machine. */
+function StoredIn({
+  projects,
+  value,
+  onChange,
+}: {
+  projects: ProjectConnections[];
+  value: string;
+  onChange: (project: string) => void;
+}) {
+  const id = useId();
+  return (
+    <>
+      <label className="lbl" htmlFor={id}>
+        Stored in
+      </label>
+      <select id={id} className="input max-w-[420px]" value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">This machine</option>
+        {projects.map(({ path }) => (
+          <option key={path} value={path}>
+            {projectName(path)} · {path}
+          </option>
+        ))}
+      </select>
+    </>
   );
 }
 
