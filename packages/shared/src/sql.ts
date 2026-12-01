@@ -255,9 +255,16 @@ export function classify(engine: Engine, sql: string): 'read' | 'write' {
  * refuses, or ignores, inside one.
  */
 const OUTSIDE = /^(begin|start|commit|end|rollback|abort|savepoint|release|prepare|set|use|pragma|vacuum)\b/i;
+const REFUSED_IN_TRANSACTION = new RegExp(
+  '^(?:alter\\s+system|(?:create|drop)\\s+(?:database|tablespace|subscription)|discard\\s+all|' +
+    '(?:create\\s+(?:unique\\s+)?index|drop\\s+index|reindex|alter\\s+table)\\b[\\s\\S]*\\bconcurrently\\b|' +
+    'reindex\\s+(?:database|system)\\b|alter\\s+database\\b[\\s\\S]*\\bset\\s+tablespace\\b)',
+  'i',
+);
 
 /** Whether manual transaction mode begins a transaction before this statement, when none is open. */
-export const beginsInManual = (statement: string) => !OUTSIDE.test(statement);
+export const beginsInManual = (statement: string) =>
+  !(OUTSIDE.test(statement) || REFUSED_IN_TRANSACTION.test(statement));
 
 /** A keyword, or one character of what is neither space nor comment; `?` for a name or quoted text. */
 interface Code {
@@ -284,18 +291,45 @@ const EXPLAINS = ['explain', 'describe', 'desc'];
 /** What a statement of MySQL's and MariaDB's own that holds others begins with. */
 const COMPOUND = ['begin', 'if', 'while', 'case', 'for', 'loop', 'repeat'];
 
+/** What `UPDATE` or `DELETE` follows in `FOR UPDATE`, `ON DELETE CASCADE`, `BEFORE UPDATE` and the like. */
+const NOT_VERBS = ['for', 'on', 'before', 'after', 'of', 'or', 'instead', 'no', 'key'];
+
+/** The text a quoted string holds, as far as it is told without running the Engine's escapes. */
+function unquoted(text: string): string {
+  const dollar = /^\$[^$]*\$/.exec(text)?.[0];
+  if (dollar) return text.slice(dollar.length, text.endsWith(dollar) ? -dollar.length : undefined);
+  const body = text.replace(/^[eE](?=')/, '');
+  const quote = body[0]!;
+  return body.slice(1, body.length > 1 && body.endsWith(quote) ? -1 : undefined).replaceAll(quote + quote, quote);
+}
+
+/**
+ * Whether text that the Engine runs from a string is an update or delete without `WHERE`: PostgreSQL's `DO`
+ * body, MySQL's and MariaDB's `PREPARE ... FROM`. Such a body is not read through, so a verb in it with no
+ * `WHERE` plainly after it counts; and a string inside it is looked into too. Err toward asking.
+ */
+function embedsWithoutWhere(engine: Engine, sql: string, first: string, loose: boolean): boolean {
+  const runs = loose || (engine === 'postgresql' && first === 'do') || (mysqlLike(engine) && first === 'prepare');
+  if (!runs) return false;
+  return tokensOf(engine, sql).some(
+    ({ kind, from, to }) => kind === 'string' && lacksWhere(engine, unquoted(sql.slice(from, to)), true),
+  );
+}
+
 /**
  * Whether running the statement would update or delete with no `WHERE` of its own: one inside parentheses,
  * such as a subquery's, narrows nothing down.
  */
-export function lacksWhere(engine: Engine, sql: string): boolean {
+export function lacksWhere(engine: Engine, sql: string, loose = false): boolean {
   const code = codeOf(engine, sql);
   const first = code.find(({ word }) => word !== '(')?.word ?? '';
+  if (embedsWithoutWhere(engine, sql, first, loose)) return true;
   const explains = EXPLAINS.includes(first);
   // Only `ANALYZE` runs what is explained; MariaDB also says it without `EXPLAIN`.
   if (explains && !code.some(({ word }) => word === 'analyze' || word === 'analyse')) return false;
   const analyzes = explains || first === 'analyze';
-  const compound = mysqlLike(engine) && COMPOUND.includes(first);
+  // A label: `lbl: BEGIN NOT ATOMIC ...`.
+  const compound = mysqlLike(engine) && (COMPOUND.includes(first) || code[1]?.word === ':');
   let depth = 0;
   return code.some(({ word, comment }, at) => {
     if (word === '(') depth++;
@@ -309,6 +343,10 @@ export function lacksWhere(engine: Engine, sql: string): boolean {
       (analyzes && depth === 0) ||
       // MariaDB's `SET STATEMENT ... FOR` runs what follows.
       (first === 'set' && before === 'for') ||
+      // PostgreSQL's `PREPARE p AS DELETE ...`, run by a later `EXECUTE`.
+      (engine === 'postgresql' && first === 'prepare' && before === 'as') ||
+      // A body is not read through: any such word that is not part of another clause is taken for a verb.
+      (loose && !NOT_VERBS.includes(before) && !(engine === 'postgresql' && before === 'do')) ||
       (compound && ['atomic', 'then', 'else', 'do', 'loop', 'repeat'].includes(before));
     if (!begins) return false;
     let within = 0;
