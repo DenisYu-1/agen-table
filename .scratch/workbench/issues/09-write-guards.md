@@ -1,6 +1,6 @@
 # 09: Write guards
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/workbench/spec.md` (stories 15, 16). Design board: "Workbench · console, grid, assistant".
 
@@ -8,9 +8,9 @@ Spec: `.scratch/workbench/spec.md` (stories 15, 16). Design board: "Workbench ·
 
 **Blocked by:** 06, 08.
 
-- [ ] Confirm writes never, outside transactions and always are each honoured
-- [ ] UPDATE or DELETE without WHERE asks even when Confirm writes is never
-- [ ] An unclassifiable statement is confirmed as a write
-- [ ] A row estimate is shown where one can be had, without running the write
-- [ ] The confirmation shows the Connection, its Tier and the statements
-- [ ] Table-driven tests for which statements ask; e2e for both warnings
+- [x] Confirm writes never, outside transactions and always are each honoured
+- [x] UPDATE or DELETE without WHERE asks even when Confirm writes is never
+- [x] An unclassifiable statement is confirmed as a write
+- [x] A row estimate is shown where one can be had, without running the write
+- [x] The confirmation shows the Connection, its Tier and the statements
+- [x] Table-driven tests for which statements ask; e2e for both warnings
