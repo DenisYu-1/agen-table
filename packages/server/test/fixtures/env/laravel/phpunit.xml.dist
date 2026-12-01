@@ -1,0 +1,1 @@
+<phpunit><php><env name="DB_DATABASE" value="from_dist"/></php></phpunit>
