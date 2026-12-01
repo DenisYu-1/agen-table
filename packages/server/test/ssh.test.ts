@@ -192,7 +192,7 @@ describe('Test connection through an SSH tunnel', () => {
     const copy = (await send('POST', `${API_PATHS.connections}/${id}/duplicate`)) as SavedConnection;
     await send('DELETE', `${API_PATHS.connections}/${id}`);
     expect(outcome((await test(connection(), { id: copy.id })).steps)).toEqual(PASSED);
-    expect((await test(connection(), { id })).sshSecretNeeded).toBeDefined();
+    expect(await test(connection(), { id })).toMatchObject({ statusCode: 404 });
   });
 
   it('sends neither secret to another SSH server than the one it was saved for', async () => {

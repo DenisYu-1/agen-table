@@ -88,10 +88,13 @@ describe('importing a Project’s .env and test configuration', () => {
     expect(saved.connections).toEqual([]);
     expect(saved.projects[0].connections).toMatchObject([{ name: 'shop · testing', database: 'shop_test' }]);
     const { id } = saved.projects[0].connections[0];
-    expect(JSON.parse((await secrets.get(`${id}:password`))!)).toEqual({
+    // Under the Project's own key: another file claiming the id gets nothing.
+    expect(JSON.parse((await secrets.get(JSON.stringify([project, id, 'password'])))!)).toEqual({
       password: 'hunter2',
       host: 'db.example',
       port: 3306,
+      user: expect.any(String),
+      tlsMode: expect.any(String),
     });
     expect(readFileSync(projectFile(), 'utf8')).not.toMatch(/hunter2|password/);
 

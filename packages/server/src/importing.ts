@@ -82,9 +82,10 @@ interface Places {
   personal: File;
   /** Throws for a Project that is not open. */
   projectFile: (project: unknown) => File;
-  /** Puts the secrets of a new Connection where secrets go. */
+  /** Puts the secrets of a new Connection where secrets go. `project`: where it was saved, if in one. */
   keep: (
     saved: Connection,
+    project: unknown,
     secrets: { password: string | undefined; sshSecret: string | undefined },
   ) => Promise<SavedConnection>;
 }
@@ -154,11 +155,12 @@ export function importRoutes(app: FastifyInstance, path: string, scan: (project:
         }
         const file = inProject ? shared : personal;
         file.list();
-        return { file, entry };
+        return { file, entry, savedIn: inProject ? project : undefined };
       });
       let passwordProblem: string | undefined;
-      for (const { file, entry } of writes) {
-        const kept = await keep(file.create(entry.connection), { password: entry.password, sshSecret: undefined });
+      for (const { file, entry, savedIn } of writes) {
+        const secrets = { password: entry.password, sshSecret: undefined };
+        const kept = await keep(file.create(entry.connection), savedIn, secrets);
         passwordProblem ??= kept.passwordProblem;
       }
       return passwordProblem ? { passwordProblem } : {};
