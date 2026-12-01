@@ -15,6 +15,7 @@ import type { ConsoleTab } from '../consoles.ts';
 import type { Item } from '../home.ts';
 import { ConnectQuestionDialogs } from './ConnectQuestionDialogs.tsx';
 import { ResultPane } from './ResultPane.tsx';
+import { SaveQuery } from './SaveQuery.tsx';
 import { TierTag } from './Safety.tsx';
 import { SqlEditor, type SqlEditorHandle } from './SqlEditor.tsx';
 
@@ -27,6 +28,9 @@ interface Props {
   shown: boolean;
   /** The server said which version the Console is connected to. */
   onConnected: (serverVersion: string) => void;
+  /** The opened Projects' paths, where a query may be saved. */
+  projects: string[];
+  onSaved: () => void;
 }
 
 interface Run {
@@ -44,7 +48,7 @@ const databaseOf = ({ connection }: Item) =>
   connection.engine === 'sqlite' ? connection.file.split(/[/\\]/).at(-1) : connection.database;
 
 /** One Console: its toolbar, its editor and what the last run answered. */
-export function ConsoleView({ fetchJson, tab, item, shown, onConnected }: Props) {
+export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects, onSaved }: Props) {
   const [run, setRun] = useState<Run>({});
   const editor = useRef<SqlEditorHandle>(null);
   /** What the user gave for connecting so far, sent again with the next answer. */
@@ -119,6 +123,14 @@ export function ConsoleView({ fetchJson, tab, item, shown, onConnected }: Props)
           <Play size={11} fill="currentColor" aria-hidden />
           Run
         </button>
+        <SaveQuery
+          fetchJson={fetchJson}
+          text={() => editor.current!.text()}
+          projects={projects}
+          from={tab.saved}
+          project={tab.connection.project}
+          onSaved={onSaved}
+        />
         <span className="kbd">⌘↵</span>
         <span className="flex-1" />
         {item ? (

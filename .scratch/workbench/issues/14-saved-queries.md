@@ -1,6 +1,6 @@
 # 14: Saved queries
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/workbench/spec.md` (stories 20, 21). Design board: "Workbench · console, grid, assistant".
 
@@ -8,7 +8,7 @@ Spec: `.scratch/workbench/spec.md` (stories 20, 21). Design board: "Workbench ·
 
 **Blocked by:** 05.
 
-- [ ] Saved queries are `.sql` files: `<project>/.agentable/queries/` (the Store's project folder name) or `queries/` in the data folder
-- [ ] A name cannot write outside that folder, and an existing file is not overwritten without asking
-- [ ] Saved queries are listed and open into a Console
-- [ ] E2e per Engine: save and reopen a query
+- [x] Saved queries are `.sql` files: `<project>/.agentable/queries/` (the Store's project folder name) or `queries/` in the data folder
+- [x] A name cannot write outside that folder, and an existing file is not overwritten without asking
+- [x] Saved queries are listed and open into a Console
+- [x] E2e per Engine: save and reopen a query

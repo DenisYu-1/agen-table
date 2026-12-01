@@ -54,6 +54,11 @@ export const API_PATHS = {
   consoles: '/api/consoles',
   /** `POST` a `ConsoleRunRequest`, which answers a `ConsoleRunResult`. */
   consoleRun: '/api/consoles/run',
+  /**
+   * `GET` answers a `SavedQueryList`; `GET <this>?name=<name>&project=<path>` one `SavedQuery`; `POST` a
+   * `SaveQueryRequest`, which answers a `SaveQueryResult`.
+   */
+  savedQueries: '/api/saved-queries',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -664,4 +669,33 @@ export interface ConsoleRunResult extends ConnectQuestions {
   outcome?: RunOutcome;
   /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
+}
+
+/** One Saved query: its name, and the Project it is in unless it is only the user's own. */
+export interface SavedQueryRef {
+  name: string;
+  project?: string;
+}
+
+/** A Saved query as it is listed: `sql` is how it begins, on one line. */
+export type SavedQuerySummary = SavedQueryRef & { sql: string };
+
+export interface SavedQueryList {
+  /** The user's own first, then each opened Project's, each by name. */
+  queries: SavedQuerySummary[];
+  /** Why some are not listed. */
+  problems: string[];
+}
+
+/** A Saved query and all its text. */
+export type SavedQuery = SavedQueryRef & { text: string };
+
+/** A query to save. Without `overwrite`, one that is already there is left as it is. */
+export type SaveQueryRequest = SavedQuery & { overwrite?: boolean };
+
+export interface SaveQueryResult {
+  /** The `.sql` file. */
+  file: string;
+  /** Nothing was written: there is a query of that name already. */
+  exists?: boolean;
 }

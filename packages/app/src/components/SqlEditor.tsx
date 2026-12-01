@@ -28,6 +28,8 @@ const look = EditorView.theme({
 export interface SqlEditorHandle {
   /** What running means to run: the selection, or without one the whole text. */
   sql(): string;
+  /** The whole text, selected or not. */
+  text(): string;
 }
 
 interface Props {
@@ -101,6 +103,7 @@ export function SqlEditor({ engine, initialText, onRun, onChange, ref }: Props) 
         const { from, to, empty } = state.selection.main;
         return empty ? state.doc.toString() : state.sliceDoc(from, to);
       },
+      text: () => view.current!.state.doc.toString(),
     }),
     [],
   );
