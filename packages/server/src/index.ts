@@ -11,6 +11,7 @@ import {
   type ConnectAnswers,
   type Connection,
   type ConnectionList,
+  type ConnectionRef,
   type HomeChange,
   type PasswordOutcome,
   type ProjectConnections,
@@ -24,6 +25,7 @@ import product from '../../../package.json' with { type: 'json' };
 import { allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
+import { explorerRoutes } from './explorer.ts';
 import { scanEnv } from './envImport.ts';
 import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
@@ -317,6 +319,13 @@ export function createHandler(options: HandlerOptions): Handler {
     keep: body.keep === true,
     keepSshSecret: body.keepSshSecret === true,
   });
+  const connectionOf = ({ id, project }: ConnectionRef) => {
+    const found = fileOf(project)
+      .list()
+      .find((connection) => connection.id === id);
+    return found && inputOf(found);
+  };
+  explorerRoutes(app, { sessions, connectionOf, answersIn });
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
     const { connection, id, project } = req.body;

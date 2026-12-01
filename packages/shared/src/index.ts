@@ -32,6 +32,15 @@ export const API_PATHS = {
    * remembered.
    */
   crossCheck: '/api/cross-check',
+  /**
+   * The explorer's sessions, one for each connected Connection. `GET` answers an `ExplorerState`; `POST` a
+   * `ConnectRequest`, which answers a `ConnectResult`; `DELETE <this>?id=<id>&project=<path>` disconnects.
+   */
+  explorer: '/api/explorer',
+  /** `GET <this>?id=<id>&project=<path>` of a connected Connection answers its `SchemaInfo[]`. */
+  explorerSchemas: '/api/explorer/schemas',
+  /** The same with `&schema=<name>` answers that schema's `TableInfo[]`. */
+  explorerTables: '/api/explorer/tables',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -354,6 +363,54 @@ export interface ConnectQuestions {
   filesToAllow?: FilesToAllow;
   /** The tunnel stopped at this host key, for the user to decide. */
   hostKey?: SshHostKey;
+}
+
+/** What an Engine, and so its Driver, can do. */
+export interface Capabilities {
+  /** A level of named schemas inside a database. */
+  schemas: boolean;
+  triggers: boolean;
+  events: boolean;
+  routines: boolean;
+  grants: boolean;
+  tls: boolean;
+  /** Reached over the network, so possibly through an SSH tunnel. */
+  ssh: boolean;
+}
+
+/**
+ * A named set of tables: a database on MySQL and MariaDB, a schema of the connected database on PostgreSQL,
+ * and `main` on SQLite.
+ */
+export interface SchemaInfo {
+  name: string;
+  /** The one a statement means when it names none. */
+  isDefault?: true;
+}
+
+export interface TableInfo {
+  name: string;
+}
+
+/** A Connection the explorer has a session of. */
+export type ExplorerConnection = ConnectionRef & {
+  /** As the server says it. */
+  serverVersion: string;
+  capabilities: Capabilities;
+};
+
+export interface ExplorerState {
+  connected: ExplorerConnection[];
+}
+
+/** The saved Connection to connect to, and what the user gave for it. */
+export type ConnectRequest = ConnectionRef & ConnectAnswers;
+
+/** Either it is connected, or the user has to be asked for what the questions say. */
+export interface ConnectResult extends ConnectQuestions {
+  connected?: ExplorerConnection;
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
 }
 
 /** The steps that apply to the Engine, in the order they run. */

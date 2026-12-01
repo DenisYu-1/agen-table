@@ -9,11 +9,13 @@ interface Props {
   error: string;
   onTheme: (theme: Theme) => void;
   onToggleTheme: () => void;
+  /** Where `onBack` leads. */
+  back: 'home' | 'workbench';
   onBack: () => void;
 }
 
 /** The design's settings shell, with the one setting there is: the theme, under Appearance. */
-export function SettingsPage({ theme, error, onTheme, onToggleTheme, onBack }: Props) {
+export function SettingsPage({ theme, error, onTheme, onToggleTheme, back, onBack }: Props) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <header className="topbar">
@@ -26,7 +28,7 @@ export function SettingsPage({ theme, error, onTheme, onToggleTheme, onBack }: P
         </div>
         <ThemeButton onClick={onToggleTheme} />
         <button type="button" className="btn" onClick={onBack}>
-          Back to connections
+          {back === 'home' ? 'Back to connections' : 'Back to workbench'}
         </button>
       </header>
 

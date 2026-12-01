@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
 import { safetyOf } from '@agentable/shared';
-import { oneAtATime, type Driver, type FileTarget } from './driver.ts';
+import { byName, oneAtATime, type Driver, type FileTarget } from './driver.ts';
 import { checkFile } from './file.ts';
 
 /**
@@ -15,9 +15,9 @@ const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
 const database = new DatabaseSync(workerData.file, { readOnly: workerData.readOnly });
 // Opening reads nothing: this fails on a file that is not a database.
 database.prepare('PRAGMA schema_version').get();
-parentPort.on('message', (sql) => {
+parentPort.on('message', ({ sql, params }) => {
   try {
-    parentPort.postMessage({ rows: database.prepare(sql).all() });
+    parentPort.postMessage({ rows: database.prepare(sql).all(...params) });
   } catch (error) {
     parentPort.postMessage({ error: error.message });
   }
@@ -58,16 +58,27 @@ export const sqlite: Driver<FileTarget> = {
     };
     await answer(timeoutMs);
     const inTurn = oneAtATime();
-    const query = (sql: string) =>
+    const query = (sql: string, params: string[] = []) =>
       inTurn(async () => {
         const answered = answer(queryTimeoutMs);
-        worker.postMessage(sql);
+        worker.postMessage({ sql, params });
         const { rows, error } = (await answered) as { rows?: unknown[]; error?: string };
         if (!rows) throw new Error(error);
         return rows;
       });
     return {
-      query,
+      query: (sql) => query(sql),
+      // The one database opened; another cannot be attached from here.
+      schemas: async () => [{ name: 'main', isDefault: true }],
+      tables: async (schema) =>
+        byName(
+          (await query(
+            // `shadow` tables hold a virtual table's data, and `sqlite_` ones are SQLite's own.
+            `SELECT name FROM pragma_table_list
+              WHERE schema = ? AND type IN ('table', 'virtual') AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\'`,
+            [schema],
+          )) as { name: string }[],
+        ),
       async serverVersion() {
         return String(((await query('SELECT sqlite_version() AS version')) as { version: string }[])[0]!.version);
       },

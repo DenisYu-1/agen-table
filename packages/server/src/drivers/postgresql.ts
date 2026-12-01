@@ -2,7 +2,7 @@ import type { Duplex } from 'node:stream';
 import type { ConnectionOptions } from 'node:tls';
 import { safetyOf } from '@agentable/shared';
 import pg from 'pg';
-import { oneAtATime, type Driver, type ServerTarget } from './driver.ts';
+import { byName, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /** pg connects whatever stream it is given, as it would a socket; this one is connected already. */
@@ -60,6 +60,7 @@ export const postgresql: Driver<ServerTarget> = {
       }
     }
     const inTurn = oneAtATime();
+    const listed = (sql: string, values: string[] = []) => inTurn(async () => (await client.query(sql, values)).rows);
     return {
       tls: tlsVersion(client),
       serverVersion: async () => String((await client.query('SHOW server_version')).rows[0].server_version),
@@ -74,6 +75,22 @@ export const postgresql: Driver<ServerTarget> = {
             if (readOnly) await client.query('ROLLBACK').catch(() => {});
           }
         }),
+      schemas: async () =>
+        schemasFrom(
+          await listed(
+            `SELECT nspname AS name, (nspname = current_schema())::int AS is_default FROM pg_namespace
+              WHERE nspname = current_schema() OR (nspname <> 'information_schema' AND nspname NOT LIKE 'pg\\_%')`,
+          ),
+        ),
+      // A partitioned table is one table: its partitions are not listed beside it.
+      tables: async (schema) =>
+        byName(
+          await listed(
+            `SELECT c.relname AS name FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+              WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'f') AND NOT c.relispartition`,
+            [schema],
+          ),
+        ),
       close: () => client.end(),
     };
   },

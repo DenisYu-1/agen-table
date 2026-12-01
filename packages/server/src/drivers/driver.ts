@@ -1,18 +1,7 @@
 import type { Duplex } from 'node:stream';
-import type { ConnectionInput } from '@agentable/shared';
+import type { Capabilities, ConnectionInput, SchemaInfo, TableInfo } from '@agentable/shared';
 
-/** What an Engine, and so its Driver, can do. */
-export interface Capabilities {
-  /** A level of named schemas inside a database. */
-  schemas: boolean;
-  triggers: boolean;
-  events: boolean;
-  routines: boolean;
-  grants: boolean;
-  tls: boolean;
-  /** Reached over the network, so possibly through an SSH tunnel. */
-  ssh: boolean;
-}
+export type { Capabilities };
 
 /** An open connection to one database. */
 export interface Session {
@@ -24,6 +13,10 @@ export interface Session {
    * the Engine itself cannot write.
    */
   query(sql: string): Promise<unknown[]>;
+  /** The schemas that can be browsed, by name. The Engine's own are left out, unless one is the default. */
+  schemas(): Promise<SchemaInfo[]>;
+  /** The tables of a schema, by name; none for a schema that is not there. Views are not tables. */
+  tables(schema: string): Promise<TableInfo[]>;
   /** What still waits for an answer then fails. */
   close(): Promise<void>;
 }
@@ -57,6 +50,18 @@ export interface Driver<Target extends ConnectionInput = ConnectionInput> {
   /** Signs in, or for a file opens it. A Read-only connection is opened so that the Engine refuses writes. */
   connect(target: Target, options: ConnectOptions): Promise<Session>;
 }
+
+/** What a Driver's listing queries answer, as the Session answers it: in the same order on every Engine. */
+export const byName = <T extends { name: string }>(found: T[]) => found.sort((a, b) => a.name.localeCompare(b.name));
+
+/** `rows` of `{ name, is_default }`, whatever the Engine says true with. */
+export const schemasFrom = (rows: unknown[]): SchemaInfo[] =>
+  byName(
+    (rows as { name: string; is_default: unknown }[]).map(({ name, is_default }) => ({
+      name,
+      ...(Number(is_default) === 1 && { isDefault: true as const }),
+    })),
+  );
 
 export type ServerTarget = Exclude<ConnectionInput, { engine: 'sqlite' }>;
 export type FileTarget = Extract<ConnectionInput, { engine: 'sqlite' }>;

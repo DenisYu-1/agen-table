@@ -30,10 +30,13 @@ export function ConnectionDetails({
   item: { connection, project, entry },
   personalFile,
   onEdit,
+  onOpen,
 }: {
   item: Item;
   personalFile: string;
   onEdit: () => void;
+  /** Opens the workbench on it. */
+  onOpen: () => void;
 }) {
   const version = entry?.serverVersion;
   const sshHost = sshHostOf(connection);
@@ -56,10 +59,15 @@ export function ConnectionDetails({
           <TierTag tier={safetyOf(connection).tier} />
         </div>
         <span className="help font-mono wrap-anywhere">{urlOf(connection)}</span>
-        <button type="button" className="btn" onClick={onEdit}>
-          <Pencil size={13} strokeWidth={1.5} aria-hidden />
-          Edit
-        </button>
+        <div className="flex gap-2">
+          <button type="button" className="btn btn-primary" onClick={onOpen}>
+            Open in workbench
+          </button>
+          <button type="button" className="btn" onClick={onEdit}>
+            <Pencil size={13} strokeWidth={1.5} aria-hidden />
+            Edit
+          </button>
+        </div>
       </div>
       <dl className="m-0 grid grid-cols-[max-content_1fr] gap-x-3.5 gap-y-1 border-b border-divider px-4 py-3">
         {rows.map(([term, value]) => (

@@ -1,7 +1,7 @@
 import { connect as openSocket, isIP } from 'node:net';
 import { safetyOf } from '@agentable/shared';
 import { createConnection, type RowDataPacket, type SslOptions } from 'mysql2/promise';
-import { oneAtATime, type Driver, type ServerTarget } from './driver.ts';
+import { byName, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /**
@@ -54,6 +54,12 @@ export const mysql: Driver<ServerTarget> = {
     };
     const run = async (sql: string) => (await answered(connection.query({ sql, timeout: queryTimeoutMs })))[0];
     const inTurn = oneAtATime();
+    /** A listing's rows. Prepared by the server, so that a name stays a value whatever its `sql_mode` is. */
+    const listed = (sql: string, values: string[] = []) =>
+      inTurn(async () => {
+        const [rows] = await answered(connection.execute({ sql, values, timeout: queryTimeoutMs }));
+        return rows as RowDataPacket[];
+      });
     return {
       tls: tlsVersion(connection),
       async serverVersion() {
@@ -85,6 +91,26 @@ export const mysql: Driver<ServerTarget> = {
             if (readOnly && !broken) await run('ROLLBACK').catch(() => {});
           }
         }),
+      // A schema of MySQL's is a database. Its own are left out, unless the Connection names one.
+      schemas: async () =>
+        schemasFrom(
+          await listed(
+            `SELECT schema_name AS name, schema_name = DATABASE() AS is_default FROM information_schema.schemata
+              WHERE schema_name = DATABASE()
+                 OR LOWER(schema_name) NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')`,
+          ),
+        ),
+      tables: async (schema) =>
+        byName(
+          (
+            await listed(
+              // `SYSTEM VERSIONED` is MariaDB's table that keeps its history.
+              `SELECT table_name AS name FROM information_schema.tables
+                WHERE table_schema = ? AND table_type IN ('BASE TABLE', 'SYSTEM VERSIONED')`,
+              [schema],
+            )
+          ).map(({ name }) => ({ name: String(name) })),
+        ),
       // A goodbye would wait behind a question still running, or one the server never answered.
       async close() {
         if (!broken && !waiting.size) return connection.end();
