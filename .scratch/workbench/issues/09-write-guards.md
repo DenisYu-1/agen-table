@@ -14,3 +14,10 @@ Spec: `.scratch/workbench/spec.md` (stories 15, 16). Design board: "Workbench ·
 - [x] A row estimate is shown where one can be had, without running the write
 - [x] The confirmation shows the Connection, its Tier and the statements
 - [x] Table-driven tests for which statements ask; e2e for both warnings
+
+## Notes (review)
+
+- `DO $$...$$` and `PREPARE p AS ...` (PostgreSQL), `PREPARE s FROM '...'` (MySQL, MariaDB) and labelled `lbl: BEGIN NOT ATOMIC ...` are read for UPDATE or DELETE without WHERE. A body that is not read through counts as without WHERE unless a WHERE plainly follows the verb: it errs toward asking.
+- Limits: `PREPARE s FROM @var` and `EXECUTE` of a statement prepared earlier are not followed (the text is not in the statement); `CREATE RULE ... DO DELETE` and function bodies are definitions and do not ask.
+- The confirmation lists every statement, scrollable, with the number of statements without WHERE on top.
+- Manual mode begins no transaction before statements the Engine refuses inside one (`CREATE DATABASE`, `CREATE INDEX CONCURRENTLY`, `REINDEX ... CONCURRENTLY`, tablespaces and the like).

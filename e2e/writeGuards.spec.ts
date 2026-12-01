@@ -2,7 +2,7 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { expect, test, type TestServer } from './fixtures.ts';
+import { button, editor, expect, status, test, type TestServer } from './fixtures.ts';
 
 // The worker's server, and so its files, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
@@ -21,10 +21,6 @@ test.beforeAll(async ({ databases }) => {
 test.afterAll(async ({ databases }) => {
   for (const engine of ENGINES) await databases.query(engine, `DROP TABLE IF EXISTS ${TABLE}`);
 });
-
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const editor = (page: Page) => page.getByRole('textbox', { name: 'SQL' });
-const status = (page: Page) => page.getByRole('status', { name: 'Run status' });
 
 /** A Console on a new Connection. */
 async function openConsole(page: Page, request: APIRequestContext, server: TestServer, connection: object) {

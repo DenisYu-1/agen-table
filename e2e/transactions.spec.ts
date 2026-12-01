@@ -3,14 +3,13 @@ import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { expect, test, type TestServer } from './fixtures.ts';
+import { button, editor, expect, NAMES, status, tabs, test, type TestServer } from './fixtures.ts';
 
 // The worker's server, and so its files, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
   for (const file of ['connections.json', 'projects.json']) rmSync(join(server.dataDir, file), { force: true });
 });
 
-const NAMES: Record<Engine, string> = { mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL', sqlite: 'SQLite' };
 const TABLE = 'transaction_rows';
 
 test.beforeAll(async ({ databases }) => {
@@ -23,11 +22,7 @@ test.afterAll(async ({ databases }) => {
   for (const engine of ENGINES) await databases.query(engine, `DROP TABLE IF EXISTS ${TABLE}`);
 });
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const editor = (page: Page) => page.getByRole('textbox', { name: 'SQL' });
-const status = (page: Page) => page.getByRole('status', { name: 'Run status' });
 const transaction = (page: Page) => page.getByRole('status', { name: 'Transaction' });
-const tabs = (page: Page) => page.getByRole('tablist', { name: 'Open editors' }).getByRole('tab');
 
 /** A Console on a new Connection to the worker's database on an Engine. */
 async function openConsole(

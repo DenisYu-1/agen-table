@@ -4,26 +4,18 @@ import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import type { APIRequestContext, Page } from '@playwright/test';
 import { ENGINES, SSH, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { expect, test, type TestServer } from './fixtures.ts';
+import { button, connectionTo, expect, item, NAMES, test, tree, type TestServer } from './fixtures.ts';
 
 // The worker's server, and so its files, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
   for (const file of ['connections.json', 'projects.json', 'known-hosts.json']) rmSync(join(server.dataDir, file), { force: true });
 });
 
-const NAMES: Record<Engine, string> = { mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL', sqlite: 'SQLite' };
 const TABLE = 'wb_orders';
 
 test.beforeAll(async ({ databases }) => {
   for (const engine of ENGINES) await databases.query(engine, `CREATE TABLE IF NOT EXISTS ${TABLE} (id INTEGER)`);
 });
-
-/** A saved Connection to the worker's database on an Engine. */
-function connectionTo(engine: Engine, databases: WorkerDatabases) {
-  if (engine === 'sqlite') return { engine, file: databases.sqlite.file };
-  const { host, port, user, database } = databases[engine];
-  return { engine, host, port, user, database };
-}
 
 async function save(request: APIRequestContext, server: TestServer, connection: object) {
   const res = await request.post(server.origin + API_PATHS.connections, {
@@ -38,9 +30,6 @@ async function openWorkbench(page: Page, server: TestServer) {
   await page.getByRole('button', { name: 'Workbench', exact: true }).click();
 }
 
-const tree = (page: Page) => page.getByRole('tree', { name: 'Database objects' });
-const item = (page: Page, name: string) => tree(page).getByRole('treeitem', { name, exact: true });
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const switcher = (page: Page) => button(page, 'Switch connection');
 const statusbar = (page: Page) => page.getByRole('contentinfo');
 
@@ -385,7 +374,7 @@ for (const engine of ENGINES) {
 test('the filter narrows the tree to the tables that match', async ({ page, request, server, databases }) => {
   await furnish('sqlite', databases);
   await connectShop(page, request, server, 'sqlite', databases);
-  const filter = page.getByRole('searchbox', { name: 'Filter tables' });
+  const filter = page.getByRole('searchbox', { name: 'Filter' });
   // What is closed opens for the filter.
   await item(page, 'main').click();
   await page.keyboard.press('ArrowLeft');
@@ -398,9 +387,14 @@ test('the filter narrows the tree to the tables that match', async ({ page, requ
   await expect(item(page, 'views')).toBeHidden();
   await expect(item(page, 'tables')).toHaveAccessibleDescription('1');
 
+  // Views and the other objects match too.
+  await filter.fill('WBO_VIEW');
+  await expect(item(page, 'wbo_view')).toBeVisible();
+  await expect(item(page, 'wbo_parents')).toBeHidden();
+
   await filter.fill('no such table');
   await expect(item(page, 'main')).toBeHidden();
-  await expect(tree(page)).toContainText('No tables match');
+  await expect(tree(page)).toContainText('Nothing matches');
 
   await filter.fill('');
   await expect(item(page, 'main')).toHaveAttribute('aria-expanded', 'false');

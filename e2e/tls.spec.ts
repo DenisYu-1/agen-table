@@ -2,14 +2,11 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { testCertificates } from '../test/engines.ts';
-import { expect, test } from './fixtures.ts';
+import { button, expect, field, mode, test } from './fixtures.ts';
 
 // The worker's server, and so its connections file, is shared by the tests it runs.
 test.beforeEach(({ server }) => rmSync(join(server.dataDir, 'connections.json'), { force: true }));
 
-const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const mode = (page: Page) => page.getByRole('combobox', { name: 'Mode' });
 const steps = (page: Page) => page.getByRole('complementary', { name: 'Connection test' }).getByRole('listitem');
 
 test('tests and saves a connection with the chosen TLS mode', async ({ page, server, databases }, testInfo) => {

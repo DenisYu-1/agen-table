@@ -1,10 +1,10 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { AGENTABLE_STORE, API_PATHS, TOKEN_HEADER } from '@agentable/shared';
-import type { APIRequestContext, Page } from '@playwright/test';
-import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { expect, test, type TestServer } from './fixtures.ts';
+import { AGENTABLE_STORE, API_PATHS } from '@agentable/shared';
+import type { Page } from '@playwright/test';
+import { ENGINES } from '../test/engines.ts';
+import { button, connectionTo, editor, expect, NAMES, post, tabs, test, type TestServer } from './fixtures.ts';
 
 // The worker's server, and so its files, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
@@ -13,28 +13,11 @@ test.beforeEach(({ server }) => {
   }
 });
 
-const NAMES: Record<Engine, string> = { mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL', sqlite: 'SQLite' };
-
-/** A saved Connection to the worker's database on an Engine. */
-function connectionTo(engine: Engine, databases: WorkerDatabases) {
-  if (engine === 'sqlite') return { engine, file: databases.sqlite.file };
-  const { host, port, user, database } = databases[engine];
-  return { engine, host, port, user, database };
-}
-
-async function post(request: APIRequestContext, server: TestServer, path: string, data: object) {
-  const res = await request.post(server.origin + path, { headers: { [TOKEN_HEADER]: server.token }, data });
-  expect(res.ok()).toBe(true);
-}
-
 async function openWorkbench(page: Page, server: TestServer) {
   await page.goto(server.url);
   await page.getByRole('button', { name: 'Workbench', exact: true }).click();
 }
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const editor = (page: Page) => page.getByRole('textbox', { name: 'SQL' });
-const tabs = (page: Page) => page.getByRole('tablist', { name: 'Open editors' }).getByRole('tab');
 const cells = (page: Page) => page.getByRole('table', { name: 'Result' }).locator('tbody td:not(.rn)');
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Save query' });
 const panel = (page: Page) => page.getByRole('complementary', { name: 'Saved queries' });

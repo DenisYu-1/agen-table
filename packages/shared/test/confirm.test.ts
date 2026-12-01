@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { ENGINES, type ConfirmWrites, type Engine } from '../src/index.ts';
-import { lacksWhere, toConfirm } from '../src/sql.ts';
+import { beginsInManual, lacksWhere, toConfirm } from '../src/sql.ts';
 
 const MYSQL = ['mysql', 'mariadb'] as const;
 const on = (list: { on: readonly Engine[]; sql: string }[]) =>
@@ -28,6 +28,18 @@ const WITHOUT_WHERE: { on: readonly Engine[]; sql: string }[] = [
   { on: MYSQL, sql: 'DELETE FROM t /*! WHERE id = 1 */' },
   { on: MYSQL, sql: 'DELETE t FROM t JOIN u ON u.id = t.id' },
   { on: MYSQL, sql: 'UPDATE t SET a = @where' },
+  // What is run from text, or from a body that is not read through.
+  { on: ['postgresql'], sql: 'DO $$ BEGIN DELETE FROM t; END $$' },
+  { on: ['postgresql'], sql: 'DO $$ BEGIN UPDATE t SET a = 1; END $$' },
+  { on: ['postgresql'], sql: 'DO $x$ BEGIN IF true THEN DELETE FROM t; END IF; END $x$' },
+  { on: ['postgresql'], sql: "DO $$ BEGIN EXECUTE 'delete from t'; END $$" },
+  { on: ['postgresql'], sql: "DO 'begin delete from t; end'" },
+  { on: ['postgresql'], sql: 'DO LANGUAGE plpgsql $$ BEGIN DELETE FROM t WHERE true; DELETE FROM u; END $$' },
+  { on: ['postgresql'], sql: 'PREPARE p AS DELETE FROM t' },
+  { on: MYSQL, sql: 'PREPARE s FROM "delete from t"' },
+  { on: MYSQL, sql: "PREPARE s FROM 'update t set a = 1'" },
+  { on: ['mariadb'], sql: 'lbl: BEGIN NOT ATOMIC DELETE FROM t; END' },
+  { on: ['mariadb'], sql: 'lbl:BEGIN NOT ATOMIC UPDATE t SET a = 1; END' },
 ];
 
 const NOT_WITHOUT_WHERE: { on: readonly Engine[]; sql: string }[] = [
@@ -46,6 +58,14 @@ const NOT_WITHOUT_WHERE: { on: readonly Engine[]; sql: string }[] = [
   { on: ['postgresql'], sql: 'MERGE INTO t USING u ON t.id = u.id WHEN MATCHED THEN DELETE' },
   { on: ['postgresql'], sql: 'EXPLAIN DELETE FROM t' },
   { on: ENGINES, sql: 'TRUNCATE TABLE t' },
+  { on: ['postgresql'], sql: 'DO $$ BEGIN DELETE FROM t WHERE id = 1; END $$' },
+  { on: ['postgresql'], sql: 'DO $$ BEGIN PERFORM 1 FROM t FOR UPDATE; END $$' },
+  { on: ['postgresql'], sql: 'DO $$ BEGIN INSERT INTO t VALUES (1) ON CONFLICT (id) DO UPDATE SET a = 1; END $$' },
+  { on: ['postgresql'], sql: 'PREPARE p AS DELETE FROM t WHERE id = $1' },
+  { on: ['postgresql'], sql: 'CREATE RULE r AS ON DELETE TO t DO INSTEAD NOTHING' },
+  { on: MYSQL, sql: 'PREPARE s FROM "delete from t where id = 1"' },
+  { on: MYSQL, sql: "PREPARE s FROM 'select 1'" },
+  { on: ['mariadb'], sql: 'lbl: BEGIN NOT ATOMIC DELETE FROM t WHERE id = 1; END' },
 ];
 
 describe('UPDATE or DELETE without WHERE', () => {
@@ -55,6 +75,32 @@ describe('UPDATE or DELETE without WHERE', () => {
   it.each(on(NOT_WITHOUT_WHERE))('$engine finds none: $sql', ({ engine, sql }) => {
     expect(lacksWhere(engine, sql)).toBe(false);
   });
+});
+
+describe('manual mode begins no transaction before', () => {
+  it.each([
+    'VACUUM',
+    'CREATE DATABASE d',
+    'drop database d',
+    'CREATE TABLESPACE s LOCATION \'/x\'',
+    'DROP TABLESPACE s',
+    'CREATE INDEX CONCURRENTLY i ON t (a)',
+    'CREATE UNIQUE INDEX CONCURRENTLY i ON t (a)',
+    'DROP INDEX CONCURRENTLY i',
+    'REINDEX TABLE CONCURRENTLY t',
+    'REINDEX DATABASE d',
+    'ALTER SYSTEM SET work_mem = 1',
+    'ALTER TABLE t DETACH PARTITION p CONCURRENTLY',
+    'CREATE SUBSCRIPTION s CONNECTION \'x\' PUBLICATION p',
+  ])('%s', (sql) => {
+    expect(beginsInManual(sql)).toBe(false);
+  });
+  it.each(['INSERT INTO t VALUES (1)', 'CREATE INDEX i ON t (a)', 'CREATE TABLE t (a int)', 'DROP INDEX i'])(
+    '%s begins one',
+    (sql) => {
+      expect(beginsInManual(sql)).toBe(true);
+    },
+  );
 });
 
 describe('which statements ask', () => {

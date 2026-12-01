@@ -1,4 +1,4 @@
-import type { Engine, WritesToConfirm, WriteToConfirm } from '@agentable/shared';
+import type { Engine, WritesToConfirm } from '@agentable/shared';
 import { useId } from 'react';
 import { Dialog } from './Dialog.tsx';
 import { TierTag } from './Safety.tsx';
@@ -12,8 +12,7 @@ interface Props {
   onCancel: () => void;
 }
 
-/** No more statements than these are listed, and of each no more than this. */
-const LISTED = 20;
+/** Of each statement no more than this is shown; all of the statements are. */
 const LENGTH = 2000;
 
 const estimate = (engine: Engine, rows: string) => {
@@ -22,19 +21,12 @@ const estimate = (engine: Engine, rows: string) => {
   return engine === 'postgresql' ? `Estimated: ${counted} written` : `Estimated: ${counted} looked at`;
 };
 
-/** The first few, those without `WHERE` before the others, in their order. */
-function listed(statements: WriteToConfirm[]): WriteToConfirm[] {
-  const first = [...statements].sort((a, b) => Number(b.noWhere ?? false) - Number(a.noWhere ?? false));
-  return first.slice(0, LISTED).sort((a, b) => a.from - b.from);
-}
-
 /** What is about to be written, and where, for the user to agree to. */
 export function ConfirmWritesDialog({ confirm, engine, sql, onRun, onCancel }: Props) {
   const id = useId();
   const { connection, tier, statements } = confirm;
   const noWhere = statements.some((statement) => statement.noWhere);
-  const shown = listed(statements);
-  const left = statements.length - shown.length;
+  const count = statements.filter((statement) => statement.noWhere).length;
   return (
     <Dialog wide aria-labelledby={`${id}-title`} onClose={onCancel}>
       <div className="flex flex-col gap-3 wrap-anywhere">
@@ -46,10 +38,14 @@ export function ConfirmWritesDialog({ confirm, engine, sql, onRun, onCancel }: P
           <TierTag tier={tier} />
         </p>
         {noWhere && (
-          <p className="banner-danger m-0">An UPDATE or DELETE without WHERE changes every row it reaches.</p>
+          <p className="banner-danger m-0">
+            {count === 1 ? '1 statement is' : `${count} statements are`} an UPDATE or DELETE without WHERE, which
+            changes every row it reaches.
+          </p>
         )}
+        {statements.length > 1 && <p className="help m-0">{statements.length} statements, all listed below.</p>}
         <ul aria-label="Statements" className="m-0 flex max-h-[40vh] list-none flex-col gap-2 overflow-auto p-0">
-          {shown.map(({ from, to, noWhere, rows }) => (
+          {statements.map(({ from, to, noWhere, rows }) => (
             <li key={from} className="flex flex-col gap-1 rounded-md border border-divider p-2">
               <pre className="m-0 font-mono text-[12px] whitespace-pre-wrap">
                 {to - from > LENGTH ? `${sql.slice(from, from + LENGTH)}…` : sql.slice(from, to)}
@@ -63,7 +59,6 @@ export function ConfirmWritesDialog({ confirm, engine, sql, onRun, onCancel }: P
             </li>
           ))}
         </ul>
-        {left > 0 && <p className="help m-0">And {left} more, not shown.</p>}
         <div className="flex justify-end gap-2">
           {/* First, so it has the focus on opening: Enter alone runs nothing. */}
           <button type="button" className="btn" onClick={onCancel}>

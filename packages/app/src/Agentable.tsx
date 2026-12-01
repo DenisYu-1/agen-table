@@ -18,6 +18,11 @@ export type AgentableProps = {
   pickFile?: PickPath;
   /** The same for a folder, to open a Project with. */
   pickFolder?: PickPath;
+  /**
+   * Told how many Consoles have a transaction open, whenever that changes. Unmounting the app rolls those
+   * back, which it cannot stop: a host that can lose its page to something else asks first while this is above 0.
+   */
+  onTransactions?: (count: number) => void;
 } & (
   | {
       /** Left out, the theme is the one saved in the data folder. */
@@ -34,7 +39,7 @@ export type AgentableProps = {
 );
 
 /** The whole app. It fills its parent, which therefore needs a height. */
-export function Agentable({ fetchJson, pickFile, pickFolder, theme: hostTheme, onThemeChange }: AgentableProps) {
+export function Agentable({ fetchJson, pickFile, pickFolder, onTransactions, theme: hostTheme, onThemeChange }: AgentableProps) {
   const { theme, dark, choose, error } = useTheme(fetchJson, hostTheme, onThemeChange);
   // Not in the page URL: a host owns that.
   const [page, setPage] = useState<
@@ -119,6 +124,7 @@ export function Agentable({ fetchJson, pickFile, pickFolder, theme: hostTheme, o
           onSettings={() => setPage('settings')}
           onToggleTheme={toggle}
           onNew={(projects) => setPage({ projects })}
+          onTransactions={onTransactions}
         />
       )}
     </div>

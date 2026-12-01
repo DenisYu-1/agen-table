@@ -4,7 +4,7 @@ All-in-one database app: an Electron Desktop app and an embeddable library (used
 
 ## Commands
 
-pnpm workspaces: `packages/{shared,server,app,desktop}`. Node 22.13+.
+pnpm workspaces: `packages/{shared,server,app,desktop}`. Node 22.16+.
 
 - `pnpm install`
 - `pnpm dev`: the app in the browser, with the server in the same process (random port and token, printed and opened). Its path buttons open the OS file dialog (Linux needs `zenity`). Restart after server changes; `BROWSER=none` skips opening.

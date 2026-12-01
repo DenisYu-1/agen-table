@@ -71,7 +71,7 @@ function aboutConnection({ connection }: Item, serverVersion?: string): About {
     kind: ENGINE_INFO[connection.engine].name,
     facts: [
       connection.engine === 'sqlite' ? ['File', connection.file] : ['Host', `${connection.host}:${connection.port}`],
-      ['Environment', TIER_NAMES[tier]],
+      ['Tier', TIER_NAMES[tier]],
       ['Writes', readOnly ? 'blocked' : 'allowed'],
       ...(serverVersion === undefined ? [] : [['Server', serverVersion] as const]),
     ],
@@ -348,8 +348,14 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
       const schemaId = nodeId(key, name);
       const tables = listingOf(live, 'tables', name);
       const found = tables?.value?.filter((table) => table.name.toLowerCase().includes(needle));
+      /** What the filter keeps of a kind of object that is not a table. */
+      const kept = (kind: ReturnType<typeof objectKinds>[number]) => {
+        const objects = listingOf(live, kind, name)?.value;
+        const all = objects?.length ? leavesOf(kind, objects, name) : [];
+        return filtering ? all.filter(({ label }) => label.toLowerCase().includes(needle)) : all;
+      };
       // A filter leaves out the schemas without a match.
-      if (filtering && found && !found.length) continue;
+      if (filtering && found && !found.length && !objectKinds(live).some((kind) => kept(kind).length)) continue;
       matched = true;
       const expanded = filtering || schemaOpen(key, schema, schemas);
       const under: Wanted[] = [['tables', name], ...objectKinds(live).map((kind): Wanted => [kind, name])];
@@ -409,7 +415,7 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
       if (tables?.error) note(3, schemaId, tables.error, 'error');
       else if (!found) note(3, schemaId, 'Reading…', 'loading');
       if (!found) continue;
-      if (branch(3, ['tables'], folder('tables', found.length), true, undefined, filtering)) {
+      if ((!filtering || found.length) && branch(3, ['tables'], folder('tables', found.length), true, undefined, filtering)) {
         for (const table of found) {
           const path = ['tables', table.name];
           const wanted: Wanted = ['table', name, table.name];
@@ -433,7 +439,7 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
           }
         }
       }
-      for (const kind of filtering ? [] : objectKinds(live)) {
+      for (const kind of objectKinds(live)) {
         const found = listingOf(live, kind, name);
         const { label } = SCHEMA_FOLDERS[kind];
         if (found?.error !== undefined) {
@@ -444,12 +450,12 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
           continue;
         }
         // A folder with nothing in it is not shown.
-        const objects = found?.value?.length ? leavesOf(kind, found.value, name) : [];
-        if (!objects.length || !branch(3, [kind], folder(label, objects.length), false)) continue;
+        const objects = kept(kind);
+        if (!objects.length || !branch(3, [kind], folder(label, objects.length), false, undefined, filtering)) continue;
         for (const one of objects) leaf(4, [kind, ...one.id], one);
       }
     }
-    if (filtering && schemas.length && !matched) note(2, id, 'No tables match', 'empty');
+    if (filtering && schemas.length && !matched) note(2, id, 'Nothing matches', 'empty');
   }
   return rows;
 }
@@ -575,8 +581,8 @@ export function ExplorerTree({ explorer, fetchJson }: { explorer: Explorer; fetc
             type="search"
             value={filter}
             onChange={(event) => setFilter(event.target.value)}
-            placeholder="Filter tables"
-            aria-label="Filter tables"
+            placeholder="Filter"
+            aria-label="Filter"
           />
         </label>
       </div>

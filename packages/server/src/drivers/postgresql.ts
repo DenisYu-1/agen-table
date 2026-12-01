@@ -143,8 +143,21 @@ export const postgresql: Driver<ServerTarget> = {
         return ask();
       });
     // Rolled back afterwards, so that nothing a statement set or wrote outlives it.
-    const begin = async () => void (readOnly && (await client.query('BEGIN TRANSACTION READ ONLY')));
-    const rollBack = async () => void (readOnly && (await client.query('ROLLBACK').catch(() => {})));
+    /**
+     * A page of a result is read in a transaction in which nothing can be written, when none is open: closing a
+     * cursor early commits what a function it calls has written so far. The transaction is ours, not the user's.
+     */
+    let reading = false;
+    const begin = async (paging = false) => {
+      if (readOnly || (paging && !transaction)) {
+        await client.query('BEGIN TRANSACTION READ ONLY');
+        reading = !readOnly;
+      }
+    };
+    const rollBack = async () => {
+      if (readOnly || reading) await client.query('ROLLBACK').catch(() => {});
+      reading = false;
+    };
     /** One statement of the user's, kept from writing on a Read-only connection. */
     const statement = async <T>(ask: () => Promise<T>, check = () => {}): Promise<T> => {
       await begin();
@@ -157,7 +170,7 @@ export const postgresql: Driver<ServerTarget> = {
     };
     /** The first page of a statement, read through a cursor which the result then keeps open. */
     const paged = async (sql: string, size: number, check: () => void): Promise<StatementResult> => {
-      await begin();
+      await begin(true);
       try {
         check();
       } catch (error) {
@@ -197,24 +210,24 @@ export const postgresql: Driver<ServerTarget> = {
      * transaction of its own, or inside the session's open one.
      */
     const planned = async <T>(ask: () => Promise<T>): Promise<T> => {
-        let inside = true;
-        try {
-          await client.query('SAVEPOINT agentable_explain');
-        } catch (error) {
-          // `no_active_sql_transaction`: there is none to be inside of.
-          if ((error as { code?: string }).code !== '25P01') throw error;
-          inside = false;
-          await client.query('BEGIN TRANSACTION READ ONLY');
-        }
-        try {
-          if (inside) await client.query('SET LOCAL transaction_read_only = on');
-          return await ask();
-        } finally {
-          const undo = inside
-            ? ['ROLLBACK TO SAVEPOINT agentable_explain', 'RELEASE SAVEPOINT agentable_explain']
-            : ['ROLLBACK'];
-          for (const sql of undo) await client.query(sql).catch(() => {});
-        }
+      let inside = true;
+      try {
+        await client.query('SAVEPOINT agentable_explain');
+      } catch (error) {
+        // `no_active_sql_transaction`: there is none to be inside of.
+        if ((error as { code?: string }).code !== '25P01') throw error;
+        inside = false;
+        await client.query('BEGIN TRANSACTION READ ONLY');
+      }
+      try {
+        if (inside) await client.query('SET LOCAL transaction_read_only = on');
+        return await ask();
+      } finally {
+        const undo = inside
+          ? ['ROLLBACK TO SAVEPOINT agentable_explain', 'RELEASE SAVEPOINT agentable_explain']
+          : ['ROLLBACK'];
+        for (const sql of undo) await client.query(sql).catch(() => {});
+      }
     };
     const listed = (sql: string, values: string[] = []) => turn(async () => (await client.query(sql, values)).rows);
     return {
@@ -256,7 +269,7 @@ export const postgresql: Driver<ServerTarget> = {
           ),
         ),
       // What a Read-only connection has open is the Driver's own, and rolled back.
-      transaction: () => (readOnly ? undefined : transaction),
+      transaction: () => (readOnly || reading ? undefined : transaction),
       lost: () => lost,
       schemas: async () =>
         schemasFrom(
