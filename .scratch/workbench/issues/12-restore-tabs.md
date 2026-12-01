@@ -1,6 +1,6 @@
 # 12: Restore open tabs
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/workbench/spec.md` (stories 18). Design board: "Workbench · console, grid, assistant".
 
@@ -8,7 +8,7 @@ Spec: `.scratch/workbench/spec.md` (stories 18). Design board: "Workbench · con
 
 **Blocked by:** 05.
 
-- [ ] Tabs, their order, text and Connection are restored
-- [ ] Restoring does not connect or run anything by itself
-- [ ] A tab whose Connection is gone keeps its text
-- [ ] E2e: restart and find the tabs
+- [x] Tabs, their order, text and Connection are restored
+- [x] Restoring does not connect or run anything by itself
+- [x] A tab whose Connection is gone keeps its text
+- [x] E2e: restart and find the tabs

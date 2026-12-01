@@ -27,6 +27,8 @@ interface Props {
   item?: Item;
   /** It is the Console on screen. The others stay mounted, so that nothing in them is lost. */
   shown: boolean;
+  /** The editor's text is now this. */
+  onChange: (text: string) => void;
   /** The server said which version the Console is connected to. */
   onConnected: (serverVersion: string) => void;
   /** The opened Projects' paths, where a query may be saved. */
@@ -67,7 +69,7 @@ const databaseOf = ({ connection }: Item) =>
   connection.engine === 'sqlite' ? connection.file.split(/[/\\]/).at(-1) : connection.database;
 
 /** One Console: its toolbar, its editor and what the last run answered. */
-export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects, onSaved }: Props) {
+export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected, projects, onSaved }: Props) {
   const [run, setRun] = useState<Run>({});
   /** How often something was sent: the output starts afresh each time. */
   const [runs, setRuns] = useState(0);
@@ -226,7 +228,7 @@ export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects
           <span className="help">Its connection is gone.</span>
         )}
       </div>
-      <SqlEditor ref={editor} engine={engine} initialText={tab.text} onRun={() => runNow()} />
+      <SqlEditor ref={editor} engine={engine} initialText={tab.text} onRun={() => runNow()} onChange={onChange} />
       <ResultPane
         key={runs}
         running={!!run.running}

@@ -57,8 +57,11 @@ async function main() {
   const server = await startAppServer({ dataDir, homeDir, store: AGENTABLE_STORE, pageDir: join(__dirname, 'page') });
   app.once('will-quit', (event) => {
     event.preventDefault();
+    // What the page sent as its window closed (the open consoles' text) may still be on its way.
     // exit() does not emit will-quit again.
-    void server.close().finally(() => app.exit());
+    void new Promise((resolve) => setTimeout(resolve, 250))
+      .then(() => server.close())
+      .finally(() => app.exit());
   });
 
   const window = new BrowserWindow({

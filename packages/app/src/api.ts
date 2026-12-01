@@ -18,10 +18,13 @@ export type FetchJson = (path: string, init?: { method?: string; body?: unknown 
 /** For a handler mounted under a path prefix, `base` is that prefix, such as `/agentable`. */
 export function createFetchJson(token: string, base = ''): FetchJson {
   return async (path, { method = 'GET', body } = {}) => {
+    const sent = body === undefined ? undefined : JSON.stringify(body);
     const res = await fetch(base + path, {
       method,
-      headers: { [TOKEN_HEADER]: token, ...(body !== undefined && { 'content-type': 'application/json' }) },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { [TOKEN_HEADER]: token, ...(sent !== undefined && { 'content-type': 'application/json' }) },
+      body: sent,
+      // What is saved as the page is left must still arrive. A browser allows that for 64 KiB at most.
+      keepalive: method === 'PUT' && (sent?.length ?? 0) < 16_000,
     });
     if (!res.ok) {
       const { message } = (await res.json().catch(() => ({}))) as { message?: string };
