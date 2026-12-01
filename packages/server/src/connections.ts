@@ -149,7 +149,7 @@ export interface FilePaths {
 
 const AS_THEY_ARE: FilePaths = { stored: (path) => path, local: (path) => path };
 
-function mapPaths<T extends object>(connection: T, map: (path: string) => string): T {
+export function mapPaths<T extends object>(connection: T, map: (path: string) => string): T {
   const mapped = { ...connection } as Fields;
   for (const field of PATH_FIELDS) {
     const path = mapped[field];

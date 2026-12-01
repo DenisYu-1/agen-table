@@ -10,6 +10,11 @@ export const API_PATHS = {
   connections: '/api/connections',
   /** `POST` an `OpenProjectRequest`; `DELETE <this>?path=<path>` forgets one, leaving its folder as it is. */
   projects: '/api/projects',
+  /**
+   * `GET <this>?project=<path>` answers an `ImportScan` of that Project's `.env` and test configuration, and
+   * saves nothing; `POST` an `ImportRequest` saves what was accepted and answers a `PasswordOutcome`.
+   */
+  importEnv: '/api/import/env',
   /** `POST` a `TestConnectionRequest`. */
   testConnection: '/api/test-connection',
   /** `GET` the `HomeState`; `PUT` a `HomeChange`, which answers the new one. */
@@ -189,6 +194,42 @@ export interface ConnectionList {
 export interface OpenProjectRequest {
   /** A full path on the server's machine; `~/` stands for the home folder. */
   path: string;
+}
+
+/** A Connection found in a Project's files, offered for review. It never carries a password. */
+export interface ImportCandidate {
+  /** Names it in an `ImportRequest`. Another one once the files describe it differently. */
+  key: string;
+  /** The files that say so. */
+  source: string;
+  /** Paths in it are paths on the server's machine. */
+  connection: ConnectionInput;
+  /** The files hold its password, which goes to the keychain if it is accepted. */
+  hasPassword?: true;
+  /** A Personal connection, or one of the Project's, already goes there. */
+  added?: true;
+  /** What was found but is not taken over. */
+  note?: string;
+}
+
+/** What the files describe but cannot be a Connection, and why. */
+export interface ImportSkipped {
+  source: string;
+  reason: string;
+}
+
+export interface ImportScan {
+  candidates: ImportCandidate[];
+  skipped: ImportSkipped[];
+  /** Files that could not be read. */
+  problems: string[];
+}
+
+export interface ImportRequest {
+  /** The opened Project whose files were reviewed. */
+  project: string;
+  /** What is to be saved: in the Project, or else only on this machine. The rest is skipped. */
+  accept: { key: string; inProject: boolean }[];
 }
 
 /** What Test connection is asked to try. The name does not matter to it. */
