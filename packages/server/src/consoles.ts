@@ -1,5 +1,6 @@
 import {
   API_PATHS,
+  type ConsoleExplainResult,
   type ConsoleRunResult,
   type ConnectionRef,
   type Engine,
@@ -71,6 +72,38 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     return { own, opens: true };
   }
 
+  /** The Console, Connection and SQL a body names. */
+  function sentIn(body: Record<string, unknown>) {
+    const { console: id, id: connection, project, sql, delimiter = ';' } = body;
+    for (const value of [id, connection, sql, project ?? '']) {
+      if (typeof value !== 'string') throw httpError(400, 'console, id, project and sql must be text');
+    }
+    if (typeof delimiter !== 'string' || !delimiter) throw httpError(400, 'delimiter must be text');
+    const ref = { id: connection as string, ...(project !== undefined && { project: project as string }) };
+    return { console: id as string, ref: ref as ConnectionRef, sql: sql as string, delimiter };
+  }
+
+  /** The Console's open session; without one, what is to be answered instead. */
+  async function openedFor(id: string, ref: ConnectionRef, body: Record<string, unknown>) {
+    const { own, opens } = sessionOf(id, ref, body);
+    let opened;
+    try {
+      opened = await own.opening;
+    } catch (error) {
+      if (open.get(id) === own) open.delete(id);
+      throw error;
+    }
+    // Closed meanwhile: there is nobody to answer.
+    if (open.get(id) !== own) return { answer: {} };
+    if (!opened.session) {
+      open.delete(id);
+      return { answer: opened.asked };
+    }
+    const { session, serverVersion } = opened;
+    // Said once, by whatever opened the session.
+    return { own, session, serverVersion, passwordProblem: opens ? opened.passwordProblem : undefined };
+  }
+
   const text = { type: 'string' };
   const run = {
     type: 'object',
@@ -82,34 +115,15 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     API_PATHS.consoleRun,
     { schema: { body: run }, bodyLimit: SQL_LIMIT },
     async (req): Promise<ConsoleRunResult> => {
-      const { console: id, id: connection, project, sql, delimiter = ';' } = req.body;
-      for (const value of [id, connection, sql, project ?? '']) {
-        if (typeof value !== 'string') throw httpError(400, 'console, id, project and sql must be text');
-      }
-      if (typeof delimiter !== 'string' || !delimiter) throw httpError(400, 'delimiter must be text');
-      const ref = { id: connection as string, ...(project !== undefined && { project: project as string }) };
-      const { own, opens } = sessionOf(id as string, ref, req.body);
-      let opened;
-      try {
-        opened = await own.opening;
-      } catch (error) {
-        if (open.get(id as string) === own) open.delete(id as string);
-        throw error;
-      }
-      // Closed meanwhile: there is nobody to answer.
-      if (open.get(id as string) !== own) return {};
-      if (!opened.session) {
-        open.delete(id as string);
-        return opened.asked;
-      }
-      const { session, serverVersion } = opened;
-      // Said once, by the run that opened the session.
-      const passwordProblem = opens ? opened.passwordProblem : undefined;
-      const statements = splitStatements(own.engine, sql as string, delimiter);
+      const { console: id, ref, sql, delimiter } = sentIn(req.body);
+      const opened = await openedFor(id, ref, req.body);
+      if (opened.answer) return opened.answer;
+      const { own, session, serverVersion, passwordProblem } = opened;
+      const statements = splitStatements(own.engine, sql, delimiter);
       const outcomes: RunOutcome[] = [];
       for (const { from, to, text } of statements) {
         // Closed meanwhile: the rest is not wanted.
-        if (open.get(id as string) !== own) break;
+        if (open.get(id) !== own) break;
         const started = performance.now();
         const done = <T>(result: T) => ({ from, to, ms: Math.round(performance.now() - started), ...result });
         try {
@@ -122,6 +136,28 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
       }
       const notRun = statements.length - outcomes.length;
       return { serverVersion, outcomes, ...(notRun && { notRun }), ...(passwordProblem && { passwordProblem }) };
+    },
+  );
+  app.post<{ Body: Record<string, unknown> }>(
+    API_PATHS.consoleExplain,
+    { schema: { body: run }, bodyLimit: SQL_LIMIT },
+    async (req): Promise<ConsoleExplainResult> => {
+      const { console: id, ref, sql, delimiter } = sentIn(req.body);
+      const opened = await openedFor(id, ref, req.body);
+      if (opened.answer) return opened.answer;
+      const { own, session, serverVersion, passwordProblem } = opened;
+      const answer = { serverVersion, ...(passwordProblem && { passwordProblem }) };
+      const statements = splitStatements(own.engine, sql, delimiter);
+      if (statements.length !== 1) return { ...answer, failure: { error: 'Explain takes one statement' } };
+      const { from, text } = statements[0]!;
+      const started = performance.now();
+      try {
+        const plan = await session.explain(text);
+        return { ...answer, plan, ms: Math.round(performance.now() - started) };
+      } catch (error) {
+        const { at } = error as { at?: number };
+        return { ...answer, failure: { error: reason(error), ...(at !== undefined && { at: from + at }) } };
+      }
     },
   );
   app.delete<{ Querystring: { console: string } }>(

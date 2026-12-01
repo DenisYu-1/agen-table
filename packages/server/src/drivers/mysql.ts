@@ -1,5 +1,6 @@
 import { connect as openSocket, isIP } from 'node:net';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
+import { classify } from '@agentable/shared/sql';
 import {
   createConnection,
   type FieldPacket,
@@ -9,6 +10,7 @@ import {
 } from 'mysql2/promise';
 import { byName, faultAt, hex, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { mysqlObjects } from './mysqlObjects.ts';
+import { explaining, mysqlPlan } from './plan.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /**
@@ -52,6 +54,11 @@ function placed(error: unknown, sql: string): unknown {
   const found = near ? sql.indexOf(near, start) : sql.length;
   return faultAt(error, found < 0 ? start : found);
 }
+
+/** A read that locks what it reads, which a read only transaction of MariaDB's refuses to plan. */
+const LOCKS = /\b(for\s+update|for\s+share|lock\s+in\s+share\s+mode)\b/i;
+/** The server status flag that says a transaction is open. */
+const IN_TRANSACTION = 1;
 
 /** MySQL and MariaDB, which speak the same protocol. */
 export const mysql: Driver<ServerTarget> = {
@@ -98,6 +105,12 @@ export const mysql: Driver<ServerTarget> = {
     };
     const run = async (sql: string) => (await answered(connection.query({ sql, timeout: queryTimeoutMs })))[0];
     const inTurn = oneAtATime();
+    /** What a failure says of the connection. */
+    const noteFailure = (error: unknown) => {
+      const { code, fatal } = error as { code?: string; fatal?: boolean };
+      broken ||= code === 'PROTOCOL_SEQUENCE_TIMEOUT';
+      lost ||= fatal === true;
+    };
     /** One statement of the user's, kept from writing on a Read-only connection. */
     const statement = <T>(ask: () => Promise<T>): Promise<T> =>
       inTurn(async () => {
@@ -110,12 +123,36 @@ export const mysql: Driver<ServerTarget> = {
         try {
           return await ask();
         } catch (error) {
-          const { code, fatal } = error as { code?: string; fatal?: boolean };
-          broken ||= code === 'PROTOCOL_SEQUENCE_TIMEOUT';
-          lost ||= fatal === true;
+          noteFailure(error);
           throw error;
         } finally {
           if (readOnly && !broken && !lost) await run('ROLLBACK').catch(() => {});
+        }
+      });
+    /**
+     * MariaDB runs functions while it plans. So what planning writes is undone: in a transaction of its own,
+     * read only where the Engine then still plans the statement, or back to a savepoint in the session's open
+     * one. What a table without transactions took stays taken where the transaction could not be read only.
+     */
+    const planned = <T>(statement: string, ask: () => Promise<T>): Promise<T> =>
+      inTurn(async () => {
+        try {
+          const inside = (((await run('DO 0')) as ResultSetHeader).serverStatus & IN_TRANSACTION) !== 0;
+          // A Read-only connection keeps to it whatever the statement says.
+          const reads = readOnly || (classify(target.engine, statement) === 'read' && !LOCKS.test(statement));
+          if (inside) await run('SAVEPOINT agentable_explain');
+          else await run(reads ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION');
+          try {
+            return await ask();
+          } finally {
+            const undo = inside
+              ? ['ROLLBACK TO SAVEPOINT agentable_explain', 'RELEASE SAVEPOINT agentable_explain']
+              : ['ROLLBACK'];
+            for (const sql of undo) await run(sql).catch(() => {});
+          }
+        } catch (error) {
+          noteFailure(error);
+          throw error;
         }
       });
     /** A listing's rows. Prepared by the server, so that a name stays a value whatever its `sql_mode` is. */
@@ -152,6 +189,17 @@ export const mysql: Driver<ServerTarget> = {
             throw placed(error, sql);
           }
         }),
+      explain: (sql) =>
+        explaining(target.engine, sql, 'EXPLAIN FORMAT=JSON ', (explain, statement) =>
+          planned(statement, async () => {
+            try {
+              const rows = (await run(explain)) as { EXPLAIN: string }[];
+              return mysqlPlan(JSON.parse(rows[0]!.EXPLAIN));
+            } catch (error) {
+              throw placed(error, explain);
+            }
+          }),
+        ),
       lost: () => lost || broken,
       // A schema of MySQL's is a database. Its own are left out, unless the Connection names one.
       schemas: async () =>

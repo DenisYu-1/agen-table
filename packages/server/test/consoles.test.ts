@@ -3,7 +3,7 @@ import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { API_PATHS, TOKEN_HEADER, type ConsoleRunResult, type SavedConnection } from '@agentable/shared';
+import { API_PATHS, TOKEN_HEADER, type ConsoleExplainResult, type ConsoleRunResult, type SavedConnection } from '@agentable/shared';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createWorkerDatabases, type WorkerDatabases } from '../../../test/engines.ts';
 import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
@@ -215,5 +215,35 @@ describe('Consoles', () => {
     const { status, body } = await run(id, 'one', `SELECT 1 AS one -- ${'x'.repeat(2_000_000)}`);
     expect(status).toBe(200);
     expect(body.outcomes?.[0]).toHaveProperty('rows');
+  });
+
+  const explain = (id: string, console: string, sql: string, more: object = {}) =>
+    call<ConsoleExplainResult>(API_PATHS.consoleExplain, 'POST', { id, console, sql, ...more });
+
+  it("explains a statement in the Console's session, without running it", async () => {
+    const id = await lite();
+    await run(id, 'one', 'CREATE TEMP TABLE mine (id INTEGER)');
+    const { status, body } = await explain(id, 'one', 'DELETE FROM mine WHERE id = 1');
+    expect(status).toBe(200);
+    expect(body).toMatchObject({ plan: [{ type: 'SCAN', object: 'mine' }], ms: expect.any(Number) });
+    expect(body.serverVersion).toMatch(/^3\.\d+/);
+    expect((await explain(id, 'one', 'DELETE FROM orders')).status).toBe(200);
+    expect((await run(id, 'one', 'SELECT id FROM orders')).body.outcomes![0]).toMatchObject({ rows: [['1'], ['2']] });
+  });
+
+  it('says why there is no plan', async () => {
+    const id = await lite();
+    expect((await explain(id, 'one', 'SELECT * FROM nowhere')).body.failure?.error).toMatch(/nowhere/);
+    expect((await explain(id, 'one', 'SELECT 1; SELECT 2')).body.failure?.error).toBe('Explain takes one statement');
+    expect((await explain(id, 'one', '-- nothing')).body.failure?.error).toBe('Explain takes one statement');
+    expect((await explain(id, 'one', 'SELECT 1$$', { delimiter: '$$' })).body.plan).toBeDefined();
+  });
+
+  it('asks for what explaining needs to connect', async () => {
+    const { host, port, user, database, password } = databases.postgresql;
+    const id = await create({ engine: 'postgresql', host, port, user, database, tlsMode: 'prefer' });
+    expect((await explain(id, 'one', 'SELECT 1')).body).toHaveProperty('passwordNeeded');
+    expect((await explain(id, 'one', 'SELECT 1', { password })).body.plan).toMatchObject([{ type: 'Result' }]);
+    expect((await explain(id, 'one', 'SELECT 1\n  FROM FROM x')).body.failure?.at).toBe(16);
   });
 });

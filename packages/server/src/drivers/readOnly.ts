@@ -17,7 +17,7 @@ export function guarded<Target extends ConnectionInput>(driver: Driver<Target>):
           }
           return ask(sql);
         };
-      return { ...session, query: only(session.query), run: only(session.run) };
+      return { ...session, query: only(session.query), run: only(session.run), explain: only(session.explain) };
     },
   };
 }

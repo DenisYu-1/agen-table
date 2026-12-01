@@ -57,6 +57,11 @@ export const API_PATHS = {
   /** The open Console tabs, to be there again after a restart. `GET` and `PUT` carry `OpenConsoles`. */
   consoleTabs: '/api/consoles/tabs',
   /**
+   * `POST` a `ConsoleRunRequest` of one statement, which answers a `ConsoleExplainResult`: its plan, in the
+   * Console's session. The statement is not run.
+   */
+  consoleExplain: '/api/consoles/explain',
+  /**
    * `GET` answers a `SavedQueryList`; `GET <this>?name=<name>&project=<path>` one `SavedQuery`; `POST` a
    * `SaveQueryRequest`, which answers a `SaveQueryResult`.
    */
@@ -688,6 +693,31 @@ export interface ConsoleRunResult extends ConnectQuestions {
   outcomes?: RunOutcome[];
   /** How many statements after a failed one were left. */
   notRun?: number;
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
+}
+
+/** One step of a plan, with the steps it takes its rows from. */
+export interface PlanNode {
+  /** What the step does, as the Engine calls it. */
+  type: string;
+  /** The table or index it works on. */
+  object?: string;
+  /** Conditions and the like. */
+  note?: string;
+  /** How many rows the Engine expects, where it says. */
+  rows?: string;
+  children: PlanNode[];
+}
+
+/** Either the plan or why there is none, or the user has to be asked for what the questions say. */
+export interface ConsoleExplainResult extends ConnectQuestions {
+  /** Of the Console's session, as the server says it. */
+  serverVersion?: string;
+  plan?: PlanNode[];
+  /** `at` is the place in the SQL that was sent the database found fault with. */
+  failure?: { error: string; at?: number };
+  ms?: number;
   /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
 }
