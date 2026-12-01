@@ -71,6 +71,14 @@ describe('the Driver contract: running a statement', () => {
       expect(rows(await session.run('SELECT 1 AS one')).rows).toEqual([['1']]);
     });
 
+    // SQLite does not say where.
+    it.skipIf(engine === 'sqlite')('says where in the statement the database found fault', async () => {
+      const session = await contract.connect();
+      const statement = "SELECT '🙂é',\n  1 FROM FROM written";
+      await expect(session.run(statement)).rejects.toMatchObject({ at: statement.lastIndexOf('FROM') });
+      await expect(session.run('SELECT (')).rejects.toMatchObject({ at: 8 });
+    });
+
     it('runs nothing of several statements', async () => {
       const session = await contract.connect();
       await expect(session.run('INSERT INTO written VALUES (7); INSERT INTO written VALUES (8)')).rejects.toThrow();

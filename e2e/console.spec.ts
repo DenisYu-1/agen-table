@@ -86,18 +86,60 @@ for (const engine of ENGINES) {
   });
 }
 
-test('runs the selection, and the whole text when nothing is selected', async ({ page, request, server, databases }) => {
+test('runs the statement under the cursor, or the selection', async ({ page, request, server, databases }) => {
   await save(request, server, { name: 'Shop', ...connectionTo('sqlite', databases) });
   await openWorkbench(page, server);
   await button(page, 'New console').click();
 
-  await editor(page).fill("SELECT 'first';\nSELECT 'second';");
-  await editor(page).press('ControlOrMeta+Enter');
-  await expect(page.getByRole('alert')).toContainText('only one statement');
-  // The cursor is at the end: select the last line.
-  await editor(page).press('Shift+Home');
-  await editor(page).press('ControlOrMeta+Enter');
+  // The cursor is at the end, on the last statement's line.
+  await run(page, "SELECT 'first';\nSELECT 'second';");
   await expect(cells(page)).toHaveText(['second']);
+  await editor(page).press('ArrowUp');
+  await editor(page).press('ControlOrMeta+Enter');
+  await expect(cells(page)).toHaveText(['first']);
+
+  await editor(page).press('ControlOrMeta+a');
+  await editor(page).press('ControlOrMeta+Enter');
+  const statements = page.getByRole('group', { name: 'Statements' });
+  await expect(statements.getByRole('button')).toHaveText(['1', '2']);
+  await expect(cells(page)).toHaveText(['second']);
+  await statements.getByRole('button', { name: 'Statement 1' }).click();
+  await expect(cells(page)).toHaveText(['first']);
+});
+
+test('stops at the first error, points at it and lists what ran', async ({ page, request, server, databases }) => {
+  await save(request, server, { name: 'Shop', ...connectionTo('postgresql', databases) });
+  await openWorkbench(page, server);
+  await button(page, 'New console').click();
+
+  await editor(page).fill("SELECT 'one';\nSELECT\n  'two' FROM FROM;\nSELECT 'three';");
+  await editor(page).press('ControlOrMeta+a');
+  await editor(page).press('ControlOrMeta+Enter');
+  const dialog = page.getByRole('dialog', { name: /^Password for / });
+  await dialog.getByLabel('Password').fill(databases.postgresql.password);
+  await dialog.getByRole('button', { name: 'Connect' }).click();
+
+  await expect(page.getByRole('alert')).toContainText(/^Line 3, column 14: syntax error at or near "FROM"/);
+  await expect(status(page)).toHaveText(/^Failed · \d+ ms$/);
+  const statements = page.getByRole('group', { name: 'Statements' });
+  await expect(statements.getByRole('button')).toHaveText(['1', '2']);
+  await statements.getByRole('button', { name: 'Statement 1' }).click();
+  await expect(cells(page)).toHaveText(['one']);
+
+  await page.getByRole('tab', { name: 'Messages' }).click();
+  const messages = page.getByRole('log', { name: 'Messages' }).locator('p');
+  await expect(messages).toHaveText([
+    /^\[\d\d:\d\d:\d\d\] \S+> SELECT 'one'$/,
+    /\] 1 row · \d+ ms$/,
+    /> SELECT\n {2}'two' FROM FROM$/,
+    /\] Line 3, column 14: syntax error/,
+    /\] 1 statement not run$/,
+  ]);
+
+  // The cursor is where the fault is.
+  await editor(page).focus();
+  await page.keyboard.type('*');
+  await expect(editor(page)).toContainText("'two' FROM *FROM;");
 });
 
 test('keeps several Consoles, each with its Connection, text, result and session', async ({

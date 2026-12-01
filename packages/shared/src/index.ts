@@ -653,20 +653,27 @@ export interface ResultColumn {
 /** What a statement answered: rows, or how many rows it affected, where the Engine says. */
 export type StatementResult = { columns: ResultColumn[]; rows: Value[][] } | { affected?: number };
 
-/** One statement that was run: what it answered, or the database's message, and how long it took. */
-export type RunOutcome = { ms: number } & (StatementResult | { error: string });
+/**
+ * One statement that was run: where it is in the SQL that was sent, what it answered or the database's
+ * message, and how long it took. `at` is the place in the statement the database found fault with.
+ */
+export type RunOutcome = { from: number; to: number; ms: number } & (StatementResult | { error: string; at?: number });
 
 /**
  * SQL to run in a Console. `console` is the id its page gave it: the first run opens a session of its own for
- * the Connection, and later runs use it.
+ * the Connection, and later runs use it. Its statements are run in order until one fails. `delimiter` is what
+ * ends them where the SQL begins, if `DELIMITER` set it to other than `;` before.
  */
-export type ConsoleRunRequest = ConnectionRef & ConnectAnswers & { console: string; sql: string };
+export type ConsoleRunRequest = ConnectionRef & ConnectAnswers & { console: string; sql: string; delimiter?: string };
 
 /** Either it ran, or the user has to be asked for what the questions say. */
 export interface ConsoleRunResult extends ConnectQuestions {
   /** Of the Console's session, as the server says it. */
   serverVersion?: string;
-  outcome?: RunOutcome;
+  /** One for each statement that was run, in order; only the last can be an error. */
+  outcomes?: RunOutcome[];
+  /** How many statements after a failed one were left. */
+  notRun?: number;
   /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
 }
