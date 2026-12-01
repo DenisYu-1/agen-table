@@ -1,5 +1,6 @@
 import {
   API_PATHS,
+  type ConsoleExplainResult,
   type ConsoleMoreResult,
   type ConsoleRunResult,
   type ConnectionRef,
@@ -106,6 +107,48 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     return { own, opens: true };
   }
 
+  /** The Console, Connection and SQL a body names. */
+  function sentIn(body: Record<string, unknown>) {
+    const { console: id, id: connection, project, sql, delimiter = ';' } = body;
+    for (const value of [id, connection, sql, project ?? '']) {
+      if (typeof value !== 'string') throw httpError(400, 'console, id, project and sql must be text');
+    }
+    if (typeof delimiter !== 'string' || !delimiter) throw httpError(400, 'delimiter must be text');
+    const ref = { id: connection as string, ...(project !== undefined && { project: project as string }) };
+    return { console: id as string, ref: ref as ConnectionRef, sql: sql as string, delimiter };
+  }
+
+  /** The Console's open session; without one, what is to be answered instead. */
+  async function openedFor(id: string, { own, opens }: ReturnType<typeof sessionOf>) {
+    let opened;
+    try {
+      opened = await own.opening;
+    } catch (error) {
+      if (open.get(id) === own) open.delete(id);
+      throw error;
+    }
+    // Closed meanwhile: there is nobody to answer.
+    if (open.get(id) !== own) return { answer: {} };
+    if (!opened.session) {
+      open.delete(id);
+      return { answer: opened.asked };
+    }
+    const { session, serverVersion } = opened;
+    // Said once, by whatever opened the session.
+    return { session, serverVersion, passwordProblem: opens ? opened.passwordProblem : undefined };
+  }
+
+  /** Counts what is done for a Console as in progress, so that cancelling reaches it. */
+  async function working<T>(own: Own, work: (cancelled: () => boolean) => Promise<T>): Promise<T> {
+    const asked = own.cancels;
+    own.busy++;
+    try {
+      return await work(() => own.cancels !== asked);
+    } finally {
+      own.busy--;
+    }
+  }
+
   const text = { type: 'string' };
   const run = {
     type: 'object',
@@ -117,33 +160,14 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     API_PATHS.consoleRun,
     { schema: { body: run }, bodyLimit: SQL_LIMIT },
     async (req): Promise<ConsoleRunResult> => {
-      const { console: id, id: connection, project, sql, delimiter = ';' } = req.body;
-      for (const value of [id, connection, sql, project ?? '']) {
-        if (typeof value !== 'string') throw httpError(400, 'console, id, project and sql must be text');
-      }
-      if (typeof delimiter !== 'string' || !delimiter) throw httpError(400, 'delimiter must be text');
-      const ref = { id: connection as string, ...(project !== undefined && { project: project as string }) };
-      const { own, opens } = sessionOf(id as string, ref, req.body);
-      const asked = own.cancels;
-      own.busy++;
-      try {
-        let opened;
-        try {
-          opened = await own.opening;
-        } catch (error) {
-          if (open.get(id as string) === own) open.delete(id as string);
-          throw error;
-        }
-        // Closed meanwhile: there is nobody to answer.
-        if (open.get(id as string) !== own) return {};
-        if (!opened.session) {
-          open.delete(id as string);
-          return opened.asked;
-        }
-        const { session, serverVersion } = opened;
-        // Said once, by the run that opened the session.
-        const passwordProblem = opens ? opened.passwordProblem : undefined;
-        const statements = splitStatements(own.engine, sql as string, delimiter);
+      const { console: id, ref, sql, delimiter } = sentIn(req.body);
+      const found = sessionOf(id, ref, req.body);
+      const { own } = found;
+      return working(own, async (cancelled) => {
+        const opened = await openedFor(id, found);
+        if (opened.answer) return opened.answer;
+        const { session, serverVersion, passwordProblem } = opened;
+        const statements = splitStatements(own.engine, sql, delimiter);
         const outcomes: RunOutcome[] = [];
         // Ends the reading of an earlier result now: its time must not run out on what this run reads.
         await release(own);
@@ -151,7 +175,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
           const reads = classify(own.engine, text) === 'read';
           if (!reads) await releaseOthers(own);
           // Closed or cancelled meanwhile: the rest is not wanted.
-          if (open.get(id as string) !== own || own.cancels !== asked) break;
+          if (open.get(id) !== own || cancelled()) break;
           const started = performance.now();
           const done = <T>(result: T) => ({ from, to, ms: Math.round(performance.now() - started), ...result });
           try {
@@ -171,12 +195,10 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
           serverVersion,
           outcomes,
           ...(notRun && { notRun }),
-          ...(own.cancels !== asked && { cancelled: true as const }),
+          ...(cancelled() && { cancelled: true as const }),
           ...(passwordProblem && { passwordProblem }),
         };
-      } finally {
-        own.busy--;
-      }
+      });
     },
   );
 
@@ -191,21 +213,20 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     { schema: { body: named } },
     async (req): Promise<ConsoleMoreResult> => {
       const own = consoleOf(req.body);
-      if (!own?.session) throw new Error('the rest of the result is no longer being read; run the query again');
-      own.busy++;
-      const started = performance.now();
-      // Its time must not run out while it is being read.
-      holds(own, false);
-      try {
-        const { rows, more } = await own.session.more(PAGE);
-        holds(own, !!more);
-        return { rows, ...(more && { more }), ms: Math.round(performance.now() - started) };
-      } catch (error) {
+      const session = own?.session;
+      if (!session) throw new Error('the rest of the result is no longer being read; run the query again');
+      return working(own, async () => {
+        const started = performance.now();
+        // Its time must not run out while it is being read.
         holds(own, false);
-        throw new Error(reason(error), { cause: error });
-      } finally {
-        own.busy--;
-      }
+        try {
+          const { rows, more } = await session.more(PAGE);
+          holds(own, !!more);
+          return { rows, ...(more && { more }), ms: Math.round(performance.now() - started) };
+        } catch (error) {
+          throw new Error(reason(error), { cause: error });
+        }
+      });
     },
   );
   app.post<{ Body: Record<string, unknown> }>(API_PATHS.consoleCancel, { schema: { body: named } }, async (req) => {
@@ -217,6 +238,34 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     }
     return {};
   });
+  app.post<{ Body: Record<string, unknown> }>(
+    API_PATHS.consoleExplain,
+    { schema: { body: run }, bodyLimit: SQL_LIMIT },
+    async (req): Promise<ConsoleExplainResult> => {
+      const { console: id, ref, sql, delimiter } = sentIn(req.body);
+      const found = sessionOf(id, ref, req.body);
+      const { own } = found;
+      return working(own, async (cancelled) => {
+        const opened = await openedFor(id, found);
+        if (opened.answer) return opened.answer;
+        const { session, serverVersion, passwordProblem } = opened;
+        const answer = { serverVersion, ...(passwordProblem && { passwordProblem }) };
+        const statements = splitStatements(own.engine, sql, delimiter);
+        if (statements.length !== 1) return { ...answer, failure: { error: 'Explain takes one statement' } };
+        const { from, text } = statements[0]!;
+        await release(own);
+        if (cancelled()) return { ...answer, failure: { error: 'the query was cancelled' } };
+        const started = performance.now();
+        try {
+          const plan = await session.explain(text);
+          return { ...answer, plan, ms: Math.round(performance.now() - started) };
+        } catch (error) {
+          const { at } = error as { at?: number };
+          return { ...answer, failure: { error: reason(error), ...(at !== undefined && { at: from + at }) } };
+        }
+      });
+    },
+  );
   app.delete<{ Querystring: { console: string } }>(
     API_PATHS.consoles,
     { schema: { querystring: { type: 'object', required: ['console'], properties: { console: text } } } },

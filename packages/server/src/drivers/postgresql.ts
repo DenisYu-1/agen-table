@@ -4,6 +4,7 @@ import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
 import pg from 'pg';
 import Cursor from 'pg-cursor';
 import { byName, faultAt, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { explaining, postgresqlPlan } from './plan.ts';
 import { postgresqlObjects } from './postgresqlObjects.ts';
 import { cancellable, stopBeforeClosing, unreadResult, type Source } from './reading.ts';
 import { tlsVersion, withTls } from './tls.ts';
@@ -171,6 +172,30 @@ export const postgresql: Driver<ServerTarget> = {
       if (!fields.length) return rowCount === null ? {} : { affected: rowCount };
       return { columns: columnsOf(fields), rows, ...(more && { more }) };
     };
+    /**
+     * Planning runs some functions. So it is done where nothing can be written, and then undone: in a
+     * transaction of its own, or inside the session's open one.
+     */
+    const planned = async <T>(ask: () => Promise<T>): Promise<T> => {
+        let inside = true;
+        try {
+          await client.query('SAVEPOINT agentable_explain');
+        } catch (error) {
+          // `no_active_sql_transaction`: there is none to be inside of.
+          if ((error as { code?: string }).code !== '25P01') throw error;
+          inside = false;
+          await client.query('BEGIN TRANSACTION READ ONLY');
+        }
+        try {
+          if (inside) await client.query('SET LOCAL transaction_read_only = on');
+          return await ask();
+        } finally {
+          const undo = inside
+            ? ['ROLLBACK TO SAVEPOINT agentable_explain', 'RELEASE SAVEPOINT agentable_explain']
+            : ['ROLLBACK'];
+          for (const sql of undo) await client.query(sql).catch(() => {});
+        }
+    };
     const listed = (sql: string, values: string[] = []) => turn(async () => (await client.query(sql, values)).rows);
     return {
       tls: tlsVersion(client),
@@ -195,6 +220,20 @@ export const postgresql: Driver<ServerTarget> = {
       more: (rows) => work.work(inTurn, () => pages.more(rows)),
       release: () => inTurn(pages.release),
       cancel: work.cancel,
+      explain: (sql) =>
+        explaining('postgresql', sql, 'EXPLAIN (FORMAT JSON) ', (explain) =>
+          work.work(turn, (check) =>
+            planned(async () => {
+              check();
+              try {
+                const config = { text: explain, queryMode: 'extended' } as pg.QueryConfig;
+                return postgresqlPlan((await client.query(config)).rows[0]['QUERY PLAN']);
+              } catch (error) {
+                throw placed(error, explain);
+              }
+            }),
+          ),
+        ),
       lost: () => lost,
       schemas: async () =>
         schemasFrom(

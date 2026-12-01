@@ -4,6 +4,7 @@ import {
   type ConnectAnswers,
   type ConnectQuestions,
   type ConsoleMoreResult,
+  type ConsoleExplainResult,
   type ConsoleRunRequest,
   type ConsoleRunResult,
   type Engine,
@@ -27,6 +28,8 @@ interface Props {
   item?: Item;
   /** It is the Console on screen. The others stay mounted, so that nothing in them is lost. */
   shown: boolean;
+  /** The editor's text is now this. */
+  onChange: (text: string) => void;
   /** The server said which version the Console is connected to. */
   onConnected: (serverVersion: string) => void;
   /** The opened Projects' paths, where a query may be saved. */
@@ -34,8 +37,8 @@ interface Props {
   onSaved: () => void;
 }
 
-/** What was sent, and the editor's whole text then. */
-type Sent = ToRun & { text: string };
+/** What was sent, and the editor's whole text then. `explain`: for its plan, not to be run. */
+type Sent = ToRun & { text: string; explain?: true };
 
 interface Run {
   running?: boolean;
@@ -53,6 +56,7 @@ interface Run {
   failure?: string;
   warning?: string;
   questions?: ConnectQuestions;
+  explained?: { plan?: ConsoleExplainResult['plan']; ms?: number };
 }
 
 /** The messages list holds no more than this, the oldest going first. */
@@ -70,7 +74,7 @@ const databaseOf = ({ connection }: Item) =>
   connection.engine === 'sqlite' ? connection.file.split(/[/\\]/).at(-1) : connection.database;
 
 /** One Console: its toolbar, its editor and what the last run answered. */
-export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects, onSaved }: Props) {
+export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected, projects, onSaved }: Props) {
   const [run, setRun] = useState<Run>({});
   /** How often something was sent: the output starts afresh each time. */
   const [runs, setRuns] = useState(0);
@@ -123,18 +127,34 @@ export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects
     return { outcomes, statements, place, cancelled };
   };
 
+  /** What explaining answered, to be shown. */
+  const planned = (sent: Sent, result: ConsoleExplainResult): Run => {
+    const { serverVersion, plan, failure, ms, passwordProblem, ...questions } = result;
+    if (!plan && !failure) return Object.keys(questions).length ? { sent, questions, explained: {} } : {};
+    answers.current = {};
+    if (serverVersion) onConnected(serverVersion);
+    const shown = { explained: { plan, ms }, warning: passwordProblem };
+    if (!failure) return shown;
+    if (failure.at === undefined) return { ...shown, failure: failure.error };
+    const position = sent.from + failure.at;
+    if (editor.current!.text() === sent.text) editor.current!.goTo(position);
+    return { ...shown, failure: `${lineAndColumn(sent.text, position)}: ${failure.error}` };
+  };
+
   const send = (sent: Sent, more: ConnectAnswers = {}) => {
     if (busy.current || !item) return;
     busy.current = true;
     used.current = true;
     answers.current = { ...answers.current, ...more };
-    setRun({ running: true, sent });
+    const explained = sent.explain && {};
+    setRun({ running: true, sent, explained });
     setRuns((before) => before + 1);
     const { sql, delimiter } = sent;
     const body: ConsoleRunRequest = { ...tab.connection, ...answers.current, console: tab.id, sql, delimiter };
-    fetchJson(API_PATHS.consoleRun, { method: 'POST', body })
+    fetchJson(sent.explain ? API_PATHS.consoleExplain : API_PATHS.consoleRun, { method: 'POST', body })
       .then(
         (result) => {
+          if (sent.explain) return setRun(planned(sent, result as ConsoleExplainResult));
           const { serverVersion, outcomes, notRun, cancelled, passwordProblem, ...questions } =
             result as ConsoleRunResult;
           if (!outcomes) {
@@ -148,14 +168,14 @@ export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects
         },
         (reason) => {
           answers.current = {};
-          setRun({ failure: errorText(reason) });
+          setRun({ failure: errorText(reason), explained });
         },
       )
       .finally(() => (busy.current = false));
   };
-  const runNow = () => {
+  const runNow = (explain?: true) => {
     const toRun = editor.current!.toRun();
-    if (toRun) send({ ...toRun, text: editor.current!.text() });
+    if (toRun) send({ ...toRun, text: editor.current!.text(), explain });
   };
   /** The next rows of the last statement's result, added to those shown. */
   const loadMore = () => {
@@ -200,7 +220,7 @@ export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects
         <button
           type="button"
           className="btn btn-primary btn-sm"
-          onClick={runNow}
+          onClick={() => runNow()}
           disabled={!item || run.running || run.loading}
           title="Run statement (⌘↵)"
           aria-label="Run"
@@ -214,6 +234,15 @@ export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects
             Cancel
           </button>
         )}
+        <button
+          type="button"
+          className="btn btn-sm"
+          onClick={() => runNow(true)}
+          disabled={!item || run.running || run.loading}
+          title="Show the plan of the statement, without running it"
+        >
+          Explain
+        </button>
         <SaveQuery
           fetchJson={fetchJson}
           text={() => editor.current!.text()}
@@ -239,7 +268,7 @@ export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects
           <span className="help">Its connection is gone.</span>
         )}
       </div>
-      <SqlEditor ref={editor} engine={engine} initialText={tab.text} onRun={runNow} />
+      <SqlEditor ref={editor} engine={engine} initialText={tab.text} onRun={() => runNow()} onChange={onChange} />
       <ResultPane
         key={runs}
         running={!!run.running}
@@ -252,6 +281,7 @@ export function ConsoleView({ fetchJson, tab, item, shown, onConnected, projects
         place={run.place}
         failure={run.failure}
         warning={run.warning}
+        explained={run.explained}
         messages={messages}
       />
       {/* A modal dialog in a hidden page would show nothing and block everything. */}

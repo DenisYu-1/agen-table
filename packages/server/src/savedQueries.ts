@@ -78,8 +78,16 @@ export function queriesFolder(root: string, parts: string[], shared: boolean) {
     return join(folder, `${name}${EXTENSION}`);
   };
 
+  /** Written aside and moved into place, as the other files are. */
+  const replaceFile = (path: string, text: string) => {
+    rmSync(`${path}.tmp`, { force: true });
+    writeFileSync(`${path}.tmp`, text, { flag: 'wx' });
+    renameSync(`${path}.tmp`, path);
+  };
+
   return {
-    list(): { name: string; sql: string }[] {
+    /** The names of the queries there are, in order. */
+    names(): string[] {
       checkWay();
       let entries;
       try {
@@ -92,8 +100,10 @@ export function queriesFolder(root: string, parts: string[], shared: boolean) {
         .filter((entry) => entry.isFile() && entry.name.endsWith(EXTENSION))
         .map((entry) => entry.name.slice(0, -EXTENSION.length))
         .filter(isFileName)
-        .sort((one, other) => one.localeCompare(other))
-        .map((name) => ({ name, sql: preview(fileOf(name)) }));
+        .sort((one, other) => one.localeCompare(other));
+    },
+    list(): { name: string; sql: string }[] {
+      return this.names().map((name) => ({ name, sql: preview(fileOf(name)) }));
     },
     /** The query's text, or undefined when there is no such query. */
     read(name: string): string | undefined {
@@ -114,11 +124,15 @@ export function queriesFolder(root: string, parts: string[], shared: boolean) {
         }
         return { file: path };
       }
-      // Written aside and moved into place, as the other files are.
-      rmSync(`${path}.tmp`, { force: true });
-      writeFileSync(`${path}.tmp`, text, { flag: 'wx' });
-      renameSync(`${path}.tmp`, path);
+      replaceFile(path, text);
       return { file: path };
+    },
+    /** New text for a query that is there. Its name stays, also one that `write` would not give. */
+    replace(name: string, text: string) {
+      replaceFile(fileOf(name), text);
+    },
+    remove(name: string) {
+      rmSync(fileOf(name), { force: true });
     },
   };
 }

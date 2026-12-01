@@ -94,6 +94,14 @@ describe('the Driver contract: paging and cancel', () => {
       await usable(session);
     });
 
+    it('explains while a result is unread, ending the reading', async () => {
+      const session = await contract.connect();
+      await session.run(HUGE, 10);
+      expect(await session.explain(IN_ORDER)).not.toEqual([]);
+      await expect(session.more(10)).rejects.toThrow(/no longer being read/);
+      await usable(session);
+    });
+
     it('closes while a result is unread', async () => {
       const session = await contract.connect();
       await session.run(HUGE, 10);

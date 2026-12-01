@@ -66,26 +66,29 @@ export function WorkbenchPage(props: Props) {
     select(nodeId(item.key));
   };
 
-  const consoles = useConsoles();
+  const consoles = useConsoles(fetchJson);
   /** The version each Console's own session said, by its tab's id. */
   const [versions, setVersions] = useState<Record<string, string>>({});
   const itemOf = ({ connection }: ConsoleTab) =>
     items.find(({ key }) => key === keyOf(connection.id, connection.project));
   const newConsole =
-    current && (() => consoles.open({ id: current.connection.id, project: current.project?.path }));
+    consoles.loaded && current
+      ? () => consoles.open({ id: current.connection.id, project: current.project?.path })
+      : undefined;
   /** A Saved query says nothing of where to run it: it opens on the current Connection. */
   const openSaved =
-    current &&
-    ((query: SavedQueryRef) => {
-      setOpenFailure(undefined);
-      readSavedQuery(fetchJson, query).then(
-        ({ text }) => consoles.open({ id: current.connection.id, project: current.project?.path }, text, query),
-        (error) => {
-          setOpenFailure(errorText(error));
-          queries.reload();
-        },
-      );
-    });
+    consoles.loaded && current
+      ? (query: SavedQueryRef) => {
+          setOpenFailure(undefined);
+          readSavedQuery(fetchJson, query).then(
+            ({ text }) => consoles.open({ id: current.connection.id, project: current.project?.path }, text, query),
+            (error) => {
+              setOpenFailure(errorText(error));
+              queries.reload();
+            },
+          );
+        }
+      : undefined;
   // The Console on screen makes its Connection the current one.
   const showConsole = (tab: ConsoleTab) => {
     consoles.show(tab.id);
@@ -205,6 +208,11 @@ export function WorkbenchPage(props: Props) {
           </aside>
         )}
         <main className="flex min-h-0 min-w-[300px] flex-1 flex-col">
+          {consoles.problem && (
+            <p role="alert" className="banner-danger m-2">
+              {consoles.problem}
+            </p>
+          )}
           {consoles.tabs.length > 0 && (
             <ConsoleTabs
               tabs={consoles.tabs}
@@ -222,12 +230,13 @@ export function WorkbenchPage(props: Props) {
               tab={tab}
               item={itemOf(tab)}
               shown={shown && tab === consoles.active}
+              onChange={(text) => consoles.write(tab.id, text)}
               onConnected={(version) => setVersions((now) => ({ ...now, [tab.id]: version }))}
               projects={list?.projects.map((project) => project.path) ?? []}
               onSaved={queries.reload}
             />
           ))}
-          {!consoles.tabs.length && (
+          {consoles.loaded && !consoles.tabs.length && (
             <div className="flex flex-1 flex-col items-center justify-center gap-1 p-4 text-center">
               <h1 className="h m-0 text-[22px]">Nothing open</h1>
               <p className="help m-0">

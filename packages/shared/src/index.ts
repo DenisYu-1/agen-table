@@ -54,6 +54,13 @@ export const API_PATHS = {
   consoles: '/api/consoles',
   /** `POST` a `ConsoleRunRequest`, which answers a `ConsoleRunResult`. */
   consoleRun: '/api/consoles/run',
+  /** The open Console tabs, to be there again after a restart. `GET` and `PUT` carry `OpenConsoles`. */
+  consoleTabs: '/api/consoles/tabs',
+  /**
+   * `POST` a `ConsoleRunRequest` of one statement, which answers a `ConsoleExplainResult`: its plan, in the
+   * Console's session. The statement is not run.
+   */
+  consoleExplain: '/api/consoles/explain',
   /**
    * `POST` `{ console }` for the next rows of the result that its last statement left unread, which answers a
    * `ConsoleMoreResult`.
@@ -603,8 +610,20 @@ export interface Difference {
   deleted?: 'here' | 'there';
 }
 
+/** A Saved query that is not the same in this install's Store and another's. Queries are matched by name. */
+export interface QueryDifference extends Pick<Difference, 'key' | 'store' | 'deleted'> {
+  name: string;
+  /** The Project it is in; left out, it is only the user's own. */
+  project?: string;
+  here?: { text: string };
+  there?: { text: string };
+}
+
 export interface CrossCheck {
+  /** Of Connections. */
   differences: Difference[];
+  /** Of Saved queries. */
+  queries: QueryDifference[];
   /** What could not be compared, and why. */
   notices: string[];
   /** Whether the user chose to always take the newest. */
@@ -619,7 +638,7 @@ export interface CrossCheckSettings {
   /**
    * Of two Connections that differ, the one with the later `updatedAt` is copied over the other without asking.
    * Never an addition or a deletion, nor what would loosen safety, send a password somewhere else or change
-   * which key or certificate files are used.
+   * which key or certificate files are used. Never a Saved query: what would be written over cannot be had back.
    */
   takeNewest: boolean;
 }
@@ -700,6 +719,31 @@ export interface ConsoleMoreResult {
   ms: number;
 }
 
+/** One step of a plan, with the steps it takes its rows from. */
+export interface PlanNode {
+  /** What the step does, as the Engine calls it. */
+  type: string;
+  /** The table or index it works on. */
+  object?: string;
+  /** Conditions and the like. */
+  note?: string;
+  /** How many rows the Engine expects, where it says. */
+  rows?: string;
+  children: PlanNode[];
+}
+
+/** Either the plan or why there is none, or the user has to be asked for what the questions say. */
+export interface ConsoleExplainResult extends ConnectQuestions {
+  /** Of the Console's session, as the server says it. */
+  serverVersion?: string;
+  plan?: PlanNode[];
+  /** `at` is the place in the SQL that was sent the database found fault with. */
+  failure?: { error: string; at?: number };
+  ms?: number;
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
+}
+
 /** One Saved query: its name, and the Project it is in unless it is only the user's own. */
 export interface SavedQueryRef {
   name: string;
@@ -727,4 +771,20 @@ export interface SaveQueryResult {
   file: string;
   /** Nothing was written: there is a query of that name already. */
   exists?: boolean;
+}
+
+/** What is kept of one open Console tab. Its session is not. */
+export interface OpenConsole {
+  connection: ConnectionRef;
+  title: string;
+  text: string;
+  /** The Saved query it was opened from. */
+  saved?: SavedQueryRef;
+}
+
+export interface OpenConsoles {
+  /** In the order they are shown. */
+  tabs: OpenConsole[];
+  /** The index of the one that shows. */
+  active?: number;
 }

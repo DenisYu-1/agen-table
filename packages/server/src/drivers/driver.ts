@@ -3,6 +3,7 @@ import type {
   Capabilities,
   ConnectionInput,
   EventInfo,
+  PlanNode,
   RoutineInfo,
   SchemaInfo,
   StatementResult,
@@ -48,6 +49,12 @@ export interface Session {
    * Where that can only be done by ending the session, the session is `lost` afterwards.
    */
   cancel(): Promise<void>;
+  /**
+   * The plan of the one statement in `sql`, in this session, without running it. Whatever the database does
+   * while it plans is not kept, and a transaction the session has open stays as it was. Fails for what cannot
+   * be explained, and says where the database found fault as `run` does.
+   */
+  explain(sql: string): Promise<PlanNode[]>;
   /** The connection is gone: nothing more can be asked. */
   lost(): boolean;
   /** The schemas that can be browsed, by name. The Engine's own are left out, unless one is the default. */

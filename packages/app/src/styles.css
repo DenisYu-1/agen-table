@@ -284,6 +284,11 @@
 .agentable .dg td.rn { text-align: right; padding: 3px 8px; color: var(--color-neutral-600); background: var(--color-neutral-100); }
 .agentable .dg tbody tr:hover td:not(.rn) { background: color-mix(in srgb, var(--color-accent) 5%, transparent); }
 .agentable .dg .null { font-style: italic; color: var(--color-neutral-600); }
+.agentable .plan, .agentable .plan ul { list-style: none; margin: 0; padding: 0; }
+.agentable .plan ul { padding-left: 18px; }
+.agentable .planrow { display: flex; align-items: center; gap: 8px; padding: 3px 10px; font-size: 12px; white-space: nowrap; }
+.agentable .planrow .note { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--color-neutral-700); }
+.agentable .planrow .rows { margin-left: auto; flex: none; color: var(--color-neutral-600); }
 
 /* A Saved query in its panel: its name and place over how it begins. */
 .agentable .query { display: flex; width: 100%; flex-direction: column; gap: 2px; padding: 6px 12px; border: 0; background: transparent; font: inherit; font-size: 12.5px; text-align: left; color: var(--color-text); cursor: pointer; }

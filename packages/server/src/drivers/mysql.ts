@@ -1,6 +1,7 @@
 import { connect as openSocket, isIP } from 'node:net';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
 import type { Connection as CallbackConnection } from 'mysql2';
+import { classify } from '@agentable/shared/sql';
 import {
   createConnection,
   type Connection,
@@ -12,6 +13,7 @@ import {
 import { byName, faultAt, hex, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { mysqlObjects } from './mysqlObjects.ts';
 import { cancellable, stopBeforeClosing, unreadResult, type Source } from './reading.ts';
+import { explaining, mysqlPlan } from './plan.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /**
@@ -67,6 +69,11 @@ function placed(error: unknown, sql: string): unknown {
   const found = near ? sql.indexOf(near, start) : sql.length;
   return faultAt(error, found < 0 ? start : found);
 }
+
+/** A read that locks what it reads, which a read only transaction of MariaDB's refuses to plan. */
+const LOCKS = /\b(for\s+update|for\s+share|lock\s+in\s+share\s+mode)\b/i;
+/** The server status flag that says a transaction is open. */
+const IN_TRANSACTION = 1;
 
 /** MySQL and MariaDB, which speak the same protocol. */
 export const mysql: Driver<ServerTarget> = {
@@ -243,6 +250,31 @@ export const mysql: Driver<ServerTarget> = {
       if (!fields) return { affected: header?.affectedRows };
       return { columns: columnsOf(fields), rows, ...(more && { more }) };
     };
+    /**
+     * MariaDB runs functions while it plans. So what planning writes is undone: in a transaction of its own,
+     * read only where the Engine then still plans the statement, or back to a savepoint in the session's open
+     * one. What a table without transactions took stays taken where the transaction could not be read only.
+     */
+    const planned = async <T>(statement: string, ask: () => Promise<T>): Promise<T> => {
+        try {
+          const inside = (((await run('DO 0')) as ResultSetHeader).serverStatus & IN_TRANSACTION) !== 0;
+          // A Read-only connection keeps to it whatever the statement says.
+          const reads = readOnly || (classify(target.engine, statement) === 'read' && !LOCKS.test(statement));
+          if (inside) await run('SAVEPOINT agentable_explain');
+          else await run(reads ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION');
+          try {
+            return await ask();
+          } finally {
+            const undo = inside
+              ? ['ROLLBACK TO SAVEPOINT agentable_explain', 'RELEASE SAVEPOINT agentable_explain']
+              : ['ROLLBACK'];
+            for (const sql of undo) await run(sql).catch(() => {});
+          }
+        } catch (error) {
+          noteFailure(error);
+          throw error;
+        }
+    };
     /** A listing's rows. Prepared by the server, so that a name stays a value whatever its `sql_mode` is. */
     const listed = (sql: string, values: string[] = []) =>
       turn(async () => {
@@ -286,6 +318,20 @@ export const mysql: Driver<ServerTarget> = {
       more: (rows) => work.work(inTurn, () => pages.more(rows)),
       release: () => inTurn(pages.release),
       cancel: work.cancel,
+      explain: (sql) =>
+        explaining(target.engine, sql, 'EXPLAIN FORMAT=JSON ', (explain, statement) =>
+          work.work(turn, (check) =>
+            planned(statement, async () => {
+              check();
+              try {
+                const rows = (await run(explain)) as { EXPLAIN: string }[];
+                return mysqlPlan(JSON.parse(rows[0]!.EXPLAIN));
+              } catch (error) {
+                throw placed(error, explain);
+              }
+            }),
+          ),
+        ),
       lost: () => lost || broken,
       // A schema of MySQL's is a database. Its own are left out, unless the Connection names one.
       schemas: async () =>
