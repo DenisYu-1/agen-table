@@ -208,6 +208,16 @@ test('tests a SQLite connection in a worker', async ({ page, homeDir }) => {
   );
 });
 
+test('opens the sample database, made in the data folder, and tests it', async ({ page, homeDir }) => {
+  await page.getByRole('button', { name: /^Try the sample database/ }).click();
+  await page.getByRole('button', { name: 'Test connection' }).click();
+
+  await expect(page.getByRole('complementary', { name: 'Connection test' }).getByRole('status')).toHaveText(
+    'The connection works.',
+  );
+  expect(existsSync(join(homeDir, '.agentable', 'sample-shop.sqlite'))).toBe(true);
+});
+
 test("fills a certificate path from the system's file picker", async ({ desktop, page, homeDir }) => {
   const file = join(homeDir, 'ca.pem');
   // The dialog itself is the system's and cannot be driven: it answers what a user who chose the file would.

@@ -21,6 +21,14 @@ interface Props {
   onProblem: (problem: string) => void;
 }
 
+export const IMPORT_PHPSTORM = {
+  source: API_PATHS.importPhpStorm,
+  Icon: DatabaseZap,
+  label: (project: string) => `Import from PhpStorm in ${project}`,
+  title: 'Import PhpStorm data sources…',
+  about: 'Read from the PhpStorm data sources in .idea. Passwords are not read from the IDE.',
+};
+
 /** The kinds of file a Project's connections can be imported from. */
 const IMPORTS = [
   {
@@ -30,13 +38,7 @@ const IMPORTS = [
     title: 'Import from .env and test configuration…',
     about: 'Read from .env and the test configuration.',
   },
-  {
-    source: API_PATHS.importPhpStorm,
-    Icon: DatabaseZap,
-    label: (project: string) => `Import from PhpStorm in ${project}`,
-    title: 'Import PhpStorm data sources…',
-    about: 'Read from the PhpStorm data sources in .idea. Passwords are not read from the IDE.',
-  },
+  IMPORT_PHPSTORM,
 ];
 
 /** The opened Projects, in the design's Groups aside. */
@@ -141,7 +143,7 @@ export function ProjectsNav({ fetchJson, pickFolder, projects, selected, onSelec
 }
 
 /** Where there is no picker: the path of the folder, typed. */
-function OpenProject({ open, onClose }: { open: (path: string) => Promise<unknown>; onClose: () => void }) {
+export function OpenProject({ open, onClose }: { open: (path: string) => Promise<unknown>; onClose: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [path, setPath] = useState('');
   const [error, setError] = useState('');

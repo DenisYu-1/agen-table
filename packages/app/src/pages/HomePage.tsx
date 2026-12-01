@@ -17,6 +17,7 @@ import { connectionPath, errorText, type FetchJson } from '../api.ts';
 import { ConnectionDetails } from '../components/ConnectionDetails.tsx';
 import { ConnectionList, type ItemActions } from '../components/ConnectionList.tsx';
 import { FilterButton } from '../components/FilterButton.tsx';
+import { FirstRun } from '../components/FirstRun.tsx';
 import { ProjectsNav } from '../components/ProjectsNav.tsx';
 import { TIER_NAMES, TierTag } from '../components/Safety.tsx';
 import { Brand, SearchField, ThemeButton } from '../components/TopBar.tsx';
@@ -184,9 +185,9 @@ export function HomePage(props: Props) {
         ]
       : places;
 
+  const firstRun = !!list && !list.problem && !all.length && view === 'all';
   const nothing = () => {
-    if (!list || shown.length || list.problem) return;
-    if (!all.length && view === 'all') return projects.length ? undefined : 'No connections yet.';
+    if (!list || shown.length || list.problem || firstRun) return;
     if (wanted) return `No connections match “${query.trim()}”.`;
     if (view === 'pinned') return 'No pinned connections.';
     if (view === 'recent') return 'No connections tested yet.';
@@ -370,6 +371,17 @@ export function HomePage(props: Props) {
                         {section.empty && <p className="help m-0">{section.empty}</p>}
                       </Group>
                     ))}
+                  {firstRun && (
+                    <FirstRun
+                      fetchJson={fetchJson}
+                      pickFolder={pickFolder}
+                      projects={projects}
+                      onPaste={() => onNew(projects)}
+                      onSample={(connection) => onEdit(connection, undefined, projects)}
+                      onChange={() => void read()}
+                      onProblem={setProblem}
+                    />
+                  )}
                 </div>
               )}
               {empty && (

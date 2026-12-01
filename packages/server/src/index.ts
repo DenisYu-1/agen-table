@@ -29,6 +29,7 @@ import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, sshSecretOf, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
+import { openSample } from './sample.ts';
 import { needsPassphrase } from './ssh.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
 import { httpError } from './jsonFile.ts';
@@ -227,6 +228,7 @@ export function createHandler(options: HandlerOptions): Handler {
   const places = { personal, projectFile: projects.file, keep };
   importRoutes(app, API_PATHS.importEnv, scanEnv, places);
   importRoutes(app, API_PATHS.importPhpStorm, (project) => scanPhpStorm(project, homeDir), places);
+  app.post(API_PATHS.sample, async (): Promise<SavedConnection> => openSample(dataDir, personal));
   app.post<Body>(API_PATHS.connections, withBody, async (req) => {
     const given = secretsIn(req.body);
     return keep(fileOf(req.body.project).create(req.body), req.body.project, given);

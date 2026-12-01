@@ -19,6 +19,11 @@ export const API_PATHS = {
   importPhpStorm: '/api/import/phpstorm',
   /** `POST` a `TestConnectionRequest`. */
   testConnection: '/api/test-connection',
+  /**
+   * `POST` answers the Personal connection to the sample SQLite database in the data folder, a `SavedConnection`;
+   * the file and the Connection are made if they are not there.
+   */
+  sample: '/api/sample',
   /** `GET` the `HomeState`; `PUT` a `HomeChange`, which answers the new one. */
   home: '/api/home',
 } as const;
