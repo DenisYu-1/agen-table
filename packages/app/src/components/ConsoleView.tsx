@@ -7,8 +7,12 @@ import {
   type ConsoleExplainResult,
   type ConsoleRunRequest,
   type ConsoleRunResult,
+  type ConsoleTransaction,
+  type ConsoleTransactionRequest,
+  type ConsoleTransactionResult,
   type Engine,
   type RunOutcome,
+  type TransactionState,
 } from '@agentable/shared';
 import { Play, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -35,6 +39,13 @@ interface Props {
   /** The opened Projects' paths, where a query may be saved. */
   projects: string[];
   onSaved: () => void;
+  /** The user picked a transaction mode. */
+  onManual: (manual: boolean) => void;
+  /**
+   * What the Console has open changed: what the server last said, and while something runs in manual mode, a
+   * transaction for sure. Also told when the Console goes.
+   */
+  onTransaction: (transaction?: TransactionState) => void;
 }
 
 /** What was sent, and the editor's whole text then. `explain`: for its plan, not to be run. */
@@ -59,6 +70,8 @@ interface Run {
   explained?: { plan?: ConsoleExplainResult['plan']; ms?: number };
 }
 
+const LOST = 'The transaction was lost: its session ended, or the connection changed. What was not committed is gone.';
+
 /** The messages list holds no more than this, the oldest going first. */
 const MESSAGES = 500;
 /** Of a statement, no more than this is listed. */
@@ -74,8 +87,15 @@ const databaseOf = ({ connection }: Item) =>
   connection.engine === 'sqlite' ? connection.file.split(/[/\\]/).at(-1) : connection.database;
 
 /** One Console: its toolbar, its editor and what the last run answered. */
-export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected, projects, onSaved }: Props) {
+export function ConsoleView(props: Props) {
+  const { fetchJson, tab, item, shown, onChange, onConnected, projects, onSaved, onManual, onTransaction } = props;
   const [run, setRun] = useState<Run>({});
+  const [transaction, setTransaction] = useState<TransactionState>();
+  /** Commit or Rollback is on its way. */
+  const [ending, setEnding] = useState(false);
+  const safety = item && safetyOf(item.connection);
+  /** A Read-only connection has no transaction mode. */
+  const manual = !!tab.manual && !safety?.readOnly;
   /** How often something was sent: the output starts afresh each time. */
   const [runs, setRuns] = useState(0);
   const [messages, setMessages] = useState<Message[]>([]);
@@ -99,6 +119,26 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
     },
     [fetchJson, tab.id],
   );
+
+  const open = transaction ?? (manual && (run.running || ending) ? 'open' : undefined);
+  const report = useRef(onTransaction);
+  useEffect(() => {
+    report.current = onTransaction;
+  });
+  useEffect(() => report.current(open), [open]);
+  useEffect(() => () => report.current(undefined), []);
+
+  const say = (text: string, failed?: boolean) => {
+    const time = new Date().toLocaleTimeString('en-GB');
+    setMessages((before) => [...before, { text: `[${time}] ${text}`, failed }].slice(-MESSAGES));
+  };
+  /** Takes what an answer says of the transaction; answers what the user is to be warned of. */
+  const noted = ({ transaction, transactionLost }: ConsoleTransaction) => {
+    setTransaction(transaction);
+    if (!transactionLost) return undefined;
+    say(LOST, true);
+    return LOST;
+  };
 
   /** What a run did, to be shown; it is listed on the way. */
   const ran = (sent: Sent, outcomes: RunOutcome[], notRun = 0, cancelled = false): Run => {
@@ -129,7 +169,9 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
 
   /** What explaining answered, to be shown. */
   const planned = (sent: Sent, result: ConsoleExplainResult): Run => {
-    const { serverVersion, plan, failure, ms, passwordProblem, ...questions } = result;
+    const { serverVersion, plan, failure, ms, passwordProblem, transaction, transactionLost, ...questions } = result;
+    const lost = noted({ transaction, transactionLost });
+    if (lost) return { warning: `${lost} Nothing was explained.`, explained: {} };
     if (!plan && !failure) return Object.keys(questions).length ? { sent, questions, explained: {} } : {};
     answers.current = {};
     if (serverVersion) onConnected(serverVersion);
@@ -150,21 +192,31 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
     setRun({ running: true, sent, explained });
     setRuns((before) => before + 1);
     const { sql, delimiter } = sent;
-    const body: ConsoleRunRequest = { ...tab.connection, ...answers.current, console: tab.id, sql, delimiter };
+    const body: ConsoleRunRequest = {
+      ...tab.connection,
+      ...answers.current,
+      console: tab.id,
+      sql,
+      delimiter,
+      ...(manual && { manual }),
+    };
     fetchJson(sent.explain ? API_PATHS.consoleExplain : API_PATHS.consoleRun, { method: 'POST', body })
       .then(
         (result) => {
           if (sent.explain) return setRun(planned(sent, result as ConsoleExplainResult));
-          const { serverVersion, outcomes, notRun, cancelled, passwordProblem, ...questions } =
-            result as ConsoleRunResult;
+          const { transaction, transactionLost, ...answered } = result as ConsoleRunResult;
+          const { serverVersion, outcomes, notRun, cancelled, passwordProblem, ...questions } = answered;
+          const lost = noted({ transaction, transactionLost });
           if (!outcomes) {
-            setRun(Object.keys(questions).length ? { sent, questions } : {});
+            if (lost) setRun({ warning: `${lost} Nothing was run.` });
+            else setRun(Object.keys(questions).length ? { sent, questions } : {});
             return;
           }
           // Connected: what was given has served, and is not held on to.
           answers.current = {};
           if (serverVersion) onConnected(serverVersion);
-          setRun({ ...ran(sent, outcomes, notRun, cancelled), warning: passwordProblem });
+          const warning = [lost, passwordProblem].filter(Boolean).join(' ') || undefined;
+          setRun({ ...ran(sent, outcomes, notRun, cancelled), warning });
         },
         (reason) => {
           answers.current = {};
@@ -185,7 +237,8 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
     fetchJson(API_PATHS.consoleMore, { method: 'POST', body: { console: tab.id } })
       .then(
         (result) => {
-          const { rows, more } = result as ConsoleMoreResult;
+          const { rows, more, ...state } = result as ConsoleMoreResult;
+          noted(state);
           setRun((before) => {
             const outcomes = before.outcomes!.map((outcome, at) =>
               at === before.outcomes!.length - 1 && 'rows' in outcome
@@ -199,6 +252,28 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
       )
       .finally(() => (busy.current = false));
   };
+  const end = (action: ConsoleTransactionRequest['action']) => {
+    if (busy.current) return;
+    busy.current = true;
+    setEnding(true);
+    const body: ConsoleTransactionRequest = { console: tab.id, action };
+    fetchJson(API_PATHS.consoleTransaction, { method: 'POST', body })
+      .then(
+        (result) => {
+          const { failure, ...state } = result as ConsoleTransactionResult;
+          const lost = noted(state);
+          const problem = failure === undefined ? lost : `Could not ${action}: ${failure}`;
+          if (failure !== undefined) say(problem!, true);
+          else if (!lost) say(action === 'commit' ? 'Committed' : 'Rolled back');
+          setRun((before) => ({ ...before, warning: problem }));
+        },
+        (reason) => setRun((before) => ({ ...before, warning: `Could not ${action}: ${errorText(reason)}` })),
+      )
+      .finally(() => {
+        busy.current = false;
+        setEnding(false);
+      });
+  };
   const cancel = () => {
     fetchJson(API_PATHS.consoleCancel, { method: 'POST', body: { console: tab.id } }).catch((reason) =>
       setRun((before) => ({ ...before, warning: `Could not cancel: ${errorText(reason)}` })),
@@ -208,20 +283,20 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
     answers.current = {};
     setRun({});
   };
-  const safety = item && safetyOf(item.connection);
+  const working = run.running || run.loading || ending;
 
   return (
     <div className={shown ? 'flex min-h-0 flex-1 flex-col' : undefined} hidden={!shown}>
       <div
         role="toolbar"
         aria-label="Console"
-        className="flex h-9 flex-none items-center gap-2 border-b border-divider px-2"
+        className="flex min-h-9 flex-none flex-wrap items-center gap-2 border-b border-divider px-2 py-1"
       >
         <button
           type="button"
           className="btn btn-primary btn-sm"
           onClick={() => runNow()}
-          disabled={!item || run.running || run.loading}
+          disabled={!item || working}
           title="Run statement (⌘↵)"
           aria-label="Run"
         >
@@ -238,7 +313,7 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
           type="button"
           className="btn btn-sm"
           onClick={() => runNow(true)}
-          disabled={!item || run.running || run.loading}
+          disabled={!item || working}
           title="Show the plan of the statement, without running it"
         >
           Explain
@@ -253,6 +328,55 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
         />
         <span className="kbd">⌘↵</span>
         <span className="flex-1" />
+        {open && (
+          <span role="status" aria-label="Transaction" className="tag warn">
+            {open === 'failed' ? 'Transaction failed' : 'Transaction open'}
+          </span>
+        )}
+        {(manual || open) && (
+          <>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => end('commit')}
+              disabled={transaction !== 'open' || working}
+              title={transaction === 'failed' ? 'A failed transaction can only be rolled back' : undefined}
+            >
+              Commit
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => end('rollback')}
+              disabled={!transaction || working}
+            >
+              Rollback
+            </button>
+          </>
+        )}
+        {item && !safety?.readOnly && (
+          <div role="group" aria-label="Transaction mode" className="seg">
+            <button
+              type="button"
+              aria-pressed={!manual}
+              onClick={() => onManual(false)}
+              // What is open would otherwise stay open in a mode that has no end to it.
+              disabled={working || (manual && !!open)}
+              title={manual && open ? 'Commit or roll back first' : 'Each statement is committed by itself'}
+            >
+              Auto-commit
+            </button>
+            <button
+              type="button"
+              aria-pressed={manual}
+              onClick={() => onManual(true)}
+              disabled={working}
+              title="Nothing is committed until you say so"
+            >
+              Manual
+            </button>
+          </div>
+        )}
         {item ? (
           <>
             {safety?.tier === 'production' && <TierTag tier={safety.tier} />}

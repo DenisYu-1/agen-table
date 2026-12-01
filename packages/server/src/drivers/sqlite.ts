@@ -61,6 +61,8 @@ async function run(sql, wanted) {
   // 'changes' still counts an earlier write after a statement that writes no rows.
   return { affected: changed() === before ? 0 : Number(changes) };
 }
+// Every answer says whether a transaction is open.
+const reply = (answer) => process.send({ ...answer, transaction: database?.isTransaction });
 process.on('message', async (message) => {
   const { open, sql, params, whole, page, more } = message;
   if (message.cancel) {
@@ -73,17 +75,17 @@ process.on('message', async (message) => {
       database = new DatabaseSync(open.file, { readOnly: open.readOnly });
       // Opening reads nothing: this fails on a file that is not a database.
       database.prepare('PRAGMA schema_version').get();
-      process.send({});
-    } else if (more) process.send({ rows: await read(more) });
+      reply({});
+    } else if (more) reply({ rows: await read(more) });
     else {
       release();
-      if (message.release) process.send({});
-      else if (whole) process.send({ ran: await run(sql, page) });
-      else process.send({ rows: database.prepare(sql).all(...params) });
+      if (message.release) reply({});
+      else if (whole) reply({ ran: await run(sql, page) });
+      else reply({ rows: database.prepare(sql).all(...params) });
     }
   } catch (error) {
     release();
-    process.send({ error: error.message });
+    reply({ error: error.message });
   }
 });
 `;
@@ -173,12 +175,15 @@ export const sqlite: Driver<FileTarget> = {
       // A failure to send shows as the child ending.
       if (child.connected) child.send(message, () => {});
     };
+    /** As the child last said; kept once it is gone, to tell what went with it. */
+    let inTransaction = false;
     /** Sends the child one message, and answers what it says to it. */
     const ask = async <T>(message: object, limitMs = queryTimeoutMs) => {
       ended.signal.throwIfAborted();
       const answered = answer(limitMs);
       send(message);
-      const said = (await answered) as T & { error?: string };
+      const said = (await answered) as T & { error?: string; transaction?: boolean };
+      inTransaction = said.transaction === true;
       if (said.error !== undefined) throw new Error(said.error);
       return said;
     };
@@ -255,6 +260,8 @@ export const sqlite: Driver<FileTarget> = {
             return sqlitePlan(ran.rows.map(([id, parent, , detail]) => ({ id, parent, detail })));
           }),
         ),
+      // A Read-only connection has none: BEGIN does not pass there.
+      transaction: () => (!readOnly && inTransaction ? 'open' : undefined),
       lost: () => lost,
       // The one database opened; another cannot be attached from here.
       schemas: async () => [{ name: 'main', isDefault: true }],

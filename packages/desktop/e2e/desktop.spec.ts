@@ -305,6 +305,37 @@ test('has the open Console tabs and their text back after a restart', async ({ d
   }
 });
 
+test('asks before it quits with an open transaction', async ({ desktop, page }) => {
+  await page.evaluate(
+    (path) =>
+      fetch(path, { method: 'POST', headers: { 'x-agentable-token': sessionStorage.getItem('agentable-token')! } }),
+    API_PATHS.sample,
+  );
+  await page.getByRole('button', { name: 'Workbench', exact: true }).click();
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  await page.getByRole('textbox', { name: 'SQL' }).fill('BEGIN');
+  await page.getByRole('textbox', { name: 'SQL' }).press('ControlOrMeta+Enter');
+  await expect(page.getByRole('status', { name: 'Transaction' })).toHaveText('Transaction open');
+  // The question is the system's and cannot be driven: it answers what the user would, first to stay.
+  await desktop.evaluate(({ dialog }) => {
+    const asked: string[] = [];
+    Object.assign(globalThis, { asked });
+    dialog.showMessageBoxSync = (...args: unknown[]) => {
+      asked.push((args.at(-1) as { message: string }).message);
+      return asked.length === 1 ? 1 : 0;
+    };
+  });
+  const asked = () => desktop.evaluate(() => (globalThis as unknown as { asked: string[] }).asked);
+
+  await desktop.evaluate(({ app }) => app.quit());
+  await expect.poll(asked).toEqual(['A transaction is open']);
+  await expect(page.getByRole('status', { name: 'Transaction' })).toHaveText('Transaction open');
+
+  const exited = once(desktop.process(), 'exit');
+  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  expect((await exited)[0]).toBe(0);
+});
+
 test('closing the window quits the app and stops the server', async ({ desktop, page }) => {
   const { origin } = new URL(page.url());
   const child = desktop.process();

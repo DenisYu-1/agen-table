@@ -1,6 +1,7 @@
+import type { EventEmitter } from 'node:events';
 import type { Duplex } from 'node:stream';
 import type { ConnectionOptions } from 'node:tls';
-import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
+import { safetyOf, type StatementResult, type TransactionState, type Value } from '@agentable/shared';
 import pg from 'pg';
 import Cursor from 'pg-cursor';
 import { byName, faultAt, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
@@ -96,6 +97,24 @@ export const postgresql: Driver<ServerTarget> = {
     };
     client.on('error', losing);
     client.on('end', losing);
+    /** The server says after each query whether it is idle, in a transaction, or in a failed one. */
+    let transaction: TransactionState | undefined;
+    const wire = (client as unknown as { connection: EventEmitter }).connection;
+    wire.on('readyForQuery', ({ status }: { status: string }) => {
+      transaction = status === 'T' ? 'open' : status === 'E' ? 'failed' : undefined;
+    });
+    /**
+     * A failure is answered before the server has said where it leaves the transaction: an empty query, which
+     * even a failed one takes, waits for that.
+     */
+    const settled = async <T>(asked: Promise<T>): Promise<T> => {
+      try {
+        return await asked;
+      } catch (error) {
+        if (!lost) await client.query('').catch(() => {});
+        throw error;
+      }
+    };
     const { readOnly } = safetyOf(target);
     if (readOnly) {
       try {
@@ -206,9 +225,9 @@ export const postgresql: Driver<ServerTarget> = {
           statement(async () => (await client.query({ text: sql, queryMode: 'extended' } as pg.QueryConfig)).rows),
         ),
       run: (sql, page) =>
-        work.work(turn, async (check) => {
-          if (page !== undefined) return paged(sql, page, check);
-          return statement(async () => {
+        work.work(turn, (check) => {
+          if (page !== undefined) return settled(paged(sql, page, check));
+          const run = statement(async () => {
             const config = { text: sql, queryMode: 'extended', rowMode: 'array' as const, types: AS_WRITTEN };
             try {
               return resultOf(await client.query<Row>(config));
@@ -216,8 +235,9 @@ export const postgresql: Driver<ServerTarget> = {
               throw placed(error, sql);
             }
           }, check);
+          return settled(run);
         }),
-      more: (rows) => work.work(inTurn, () => pages.more(rows)),
+      more: (rows) => work.work(inTurn, () => settled(pages.more(rows))),
       release: () => inTurn(pages.release),
       cancel: work.cancel,
       explain: (sql) =>
@@ -234,6 +254,8 @@ export const postgresql: Driver<ServerTarget> = {
             }),
           ),
         ),
+      // What a Read-only connection has open is the Driver's own, and rolled back.
+      transaction: () => (readOnly ? undefined : transaction),
       lost: () => lost,
       schemas: async () =>
         schemasFrom(

@@ -78,6 +78,19 @@ async function main() {
   const { origin } = new URL(server.url);
   confine(window.webContents, origin);
   offerPickers(window, origin);
+  // The page asks to stay while a transaction is open. Electron would just stay, without a word.
+  window.webContents.on('will-prevent-unload', (event) => {
+    const chosen = dialog.showMessageBoxSync(window, {
+      type: 'warning',
+      message: 'A transaction is open',
+      detail: 'Leaving rolls it back: what was not committed is gone.',
+      buttons: ['Roll back and leave', 'Stay'],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    // Preventing the event is leaving after all.
+    if (chosen === 0) event.preventDefault();
+  });
   await window.loadURL(server.url);
 }
 

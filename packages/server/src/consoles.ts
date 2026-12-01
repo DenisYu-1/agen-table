@@ -1,12 +1,16 @@
 import {
   API_PATHS,
+  safetyOf,
   type ConsoleExplainResult,
   type ConsoleMoreResult,
   type ConsoleRunResult,
+  type ConsoleTransaction,
+  type ConsoleTransactionResult,
   type ConnectionInput,
   type ConnectionRef,
   type Engine,
   type RunOutcome,
+  type TransactionState,
 } from '@agentable/shared';
 import { classify, splitStatements } from '@agentable/shared/sql';
 import type { FastifyInstance } from 'fastify';
@@ -22,9 +26,17 @@ const SQL_LIMIT = 16 * 1024 * 1024;
 const PAGE = 500;
 /** A result that is not read on holds locks in the database: it is not kept longer than this. */
 const UNREAD_MS = 5 * 60_000;
+/** A session that nothing is asked of for this long is closed, unless it has a transaction open. */
+const IDLE_MS = 30 * 60_000;
+/**
+ * What manual mode begins no transaction before: statements about transactions themselves, and those an Engine
+ * refuses, or ignores, inside one.
+ */
+const OUTSIDE = /^(begin|start|commit|end|rollback|abort|savepoint|release|prepare|set|use|pragma|vacuum)\b/i;
 
 /** One Console's session, from the moment it is being opened. */
 interface Own {
+  ref: ConnectionRef;
   /** The Connection it is of, and how that led there when it was opened: see `leadingTo`. */
   of: string;
   opening: Promise<Opened & { serverVersion?: string }>;
@@ -39,6 +51,10 @@ interface Own {
   busy: number;
   /** While a result is unread: ends the reading in time. */
   unread?: NodeJS.Timeout;
+  /** While nothing is in progress: ends the session in time. */
+  idle?: NodeJS.Timeout;
+  /** What the last answer said was open: what is lost if the session is. */
+  transaction?: TransactionState;
 }
 
 /** The Consoles' sessions: one of its own for each, opened by its first run. */
@@ -50,6 +66,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     const own = open.get(id);
     open.delete(id);
     clearTimeout(own?.unread);
+    clearTimeout(own?.idle);
     // One still on its way is closed when it arrives; one that fails has nothing to close. Closing stops
     // what runs.
     own?.opening.then(
@@ -79,6 +96,45 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     await Promise.all(others.map(release));
   };
 
+  const closeIdle = async (id: string, own: Own) => {
+    await release(own);
+    if (open.get(id) === own && !own.busy && !own.session?.transaction()) drop(id);
+  };
+
+  /** What a session of a Connection is of: another once the Connection leads elsewhere. */
+  const ofWhat = (ref: ConnectionRef, target: ConnectionInput | undefined) =>
+    JSON.stringify([ref.id, ref.project ?? '', leadingTo(target)]);
+
+  /** What the Console has open, for an answer from its session. */
+  function stateOf(own: Own): ConsoleTransaction {
+    const { session } = own;
+    if (!session) return {};
+    // A session that is gone says what it had when it went.
+    const now = session.transaction();
+    const lost = session.lost();
+    own.transaction = lost ? undefined : now;
+    if (!now) return {};
+    return lost ? { transactionLost: true } : { transaction: now };
+  }
+
+  /**
+   * Whether the Console's session cannot be gone on with, and a transaction goes with it: then it is dropped, and
+   * that is all that is to be answered, so that nothing runs outside the transaction it was meant for.
+   */
+  function lostWith(id: string, ref: ConnectionRef): boolean {
+    const there = open.get(id);
+    if (!there?.transaction) return false;
+    let target;
+    try {
+      target = connectionOf(ref);
+    } catch {
+      // Its file cannot be read, or its Project was closed.
+    }
+    if (target && there.of === ofWhat(ref, target) && !there.session?.lost()) return false;
+    drop(id);
+    return true;
+  }
+
   /** The Console's session, opened if there is none that still serves. */
   function sessionOf(id: string, ref: ConnectionRef, body: Record<string, unknown>): { own: Own; opens: boolean } {
     let target;
@@ -89,7 +145,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
       drop(id);
       throw error;
     }
-    const of = JSON.stringify([ref.id, ref.project ?? '', leadingTo(target)]);
+    const of = ofWhat(ref, target);
     const there = open.get(id);
     if (there?.of === of && !there.session?.lost()) {
       there.target = target!;
@@ -97,7 +153,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     }
     drop(id);
     // Without a target, opening says what is wrong.
-    const own = { of, engine: target?.engine, target, cancels: 0, busy: 0 } as Own;
+    const own = { ref, of, engine: target?.engine, target, cancels: 0, busy: 0 } as Own;
     own.opening = (async () => {
       const opened = await sessions.open(ref, answersIn(body));
       if (!opened.session) return opened;
@@ -146,13 +202,15 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
   }
 
   /** Counts what is done for a Console as in progress, so that cancelling reaches it. */
-  async function working<T>(own: Own, work: (cancelled: () => boolean) => Promise<T>): Promise<T> {
+  async function working<T>(id: string, own: Own, work: (cancelled: () => boolean) => Promise<T>): Promise<T> {
     const asked = own.cancels;
     own.busy++;
+    clearTimeout(own.idle);
     try {
       return await work(() => own.cancels !== asked);
     } finally {
       own.busy--;
+      if (!own.busy && open.get(id) === own) own.idle = setTimeout(() => void closeIdle(id, own), IDLE_MS).unref();
     }
   }
 
@@ -161,19 +219,21 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     type: 'object',
     required: ['console', 'id', 'sql'],
     // Checked below as well: the body is not coerced, so a number is not the id that reads the same.
-    properties: { console: {}, id: {}, project: {}, sql: {}, delimiter: {} },
+    properties: { console: {}, id: {}, project: {}, sql: {}, delimiter: {}, manual: {} },
   };
   app.post<{ Body: Record<string, unknown> }>(
     API_PATHS.consoleRun,
     { schema: { body: run }, bodyLimit: SQL_LIMIT },
     async (req): Promise<ConsoleRunResult> => {
       const { console: id, ref, sql, delimiter } = sentIn(req.body);
+      if (lostWith(id, ref)) return { transactionLost: true };
       const found = sessionOf(id, ref, req.body);
       const { own } = found;
-      return working(own, async (cancelled) => {
+      return working(id, own, async (cancelled) => {
         const opened = await openedFor(id, found);
         if (opened.answer) return opened.answer;
         const { session, serverVersion, passwordProblem } = opened;
+        const manual = req.body.manual === true && !safetyOf(own.target).readOnly;
         const statements = splitStatements(own.engine, sql, delimiter);
         const outcomes: RunOutcome[] = [];
         // Ends the reading of an earlier result now: its time must not run out on what this run reads.
@@ -187,6 +247,11 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
           const done = <T>(result: T) => ({ from, to, ms: Math.round(performance.now() - started), ...result });
           const ran = { ref, target: own.target, sql: text };
           try {
+            if (manual && !session.transaction() && !OUTSIDE.test(text)) {
+              await session.run('BEGIN');
+              // Cancelling reached only that.
+              if (cancelled()) throw new Error('the query was cancelled');
+            }
             // Only a read is paged: a write that is read in part would be done in part.
             const result = done(await session.run(text, reads ? PAGE : undefined));
             outcomes.push(result);
@@ -206,6 +271,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
         const notRun = statements.length - outcomes.length;
         return {
           serverVersion,
+          ...stateOf(own),
           outcomes,
           ...(notRun && { notRun }),
           ...(cancelled() && { cancelled: true as const }),
@@ -228,14 +294,14 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
       const own = consoleOf(req.body);
       const session = own?.session;
       if (!session) throw new Error('the rest of the result is no longer being read; run the query again');
-      return working(own, async () => {
+      return working(req.body.console as string, own, async () => {
         const started = performance.now();
         // Its time must not run out while it is being read.
         holds(own, false);
         try {
           const { rows, more } = await session.more(PAGE);
           holds(own, !!more);
-          return { rows, ...(more && { more }), ms: Math.round(performance.now() - started) };
+          return { rows, ...(more && { more }), ...stateOf(own), ms: Math.round(performance.now() - started) };
         } catch (error) {
           throw new Error(reason(error), { cause: error });
         }
@@ -252,29 +318,68 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     return {};
   });
   app.post<{ Body: Record<string, unknown> }>(
+    API_PATHS.consoleTransaction,
+    { schema: { body: named } },
+    async (req): Promise<ConsoleTransactionResult> => {
+      const { action } = req.body;
+      if (action !== 'commit' && action !== 'rollback') throw httpError(400, 'action must be commit or rollback');
+      const own = consoleOf(req.body);
+      const id = req.body.console as string;
+      // No session, no transaction: whoever asks to end one had it, and it is gone.
+      if (!own?.session || lostWith(id, own.ref) || own.session.lost()) return { transactionLost: true };
+      const { session, ref, target } = own;
+      if (!session.transaction()) return stateOf(own);
+      if (action === 'commit' && session.transaction() === 'failed') {
+        return { ...stateOf(own), failure: 'The transaction failed and cannot be committed: roll it back.' };
+      }
+      return working(id, own, async () => {
+        await release(own);
+        // A commit writes: SQLite refuses it while another Console is reading.
+        await releaseOthers(own);
+        const sql = action.toUpperCase();
+        const started = performance.now();
+        const took = () => Math.round(performance.now() - started);
+        const done = <T>(result: T) => ({ from: 0, to: sql.length, ms: took(), ...result });
+        try {
+          const outcome = done(await session.run(sql));
+          history.record({ ref, target, sql, outcome });
+          return stateOf(own);
+        } catch (error) {
+          const outcome = done({ error: reason(error) });
+          history.record({ ref, target, sql, outcome, cancelled: isCancellation(error) });
+          return { ...stateOf(own), failure: reason(error) };
+        }
+      });
+    },
+  );
+  app.post<{ Body: Record<string, unknown> }>(
     API_PATHS.consoleExplain,
     { schema: { body: run }, bodyLimit: SQL_LIMIT },
     async (req): Promise<ConsoleExplainResult> => {
       const { console: id, ref, sql, delimiter } = sentIn(req.body);
+      if (lostWith(id, ref)) return { transactionLost: true };
       const found = sessionOf(id, ref, req.body);
       const { own } = found;
-      return working(own, async (cancelled) => {
+      return working(id, own, async (cancelled) => {
         const opened = await openedFor(id, found);
         if (opened.answer) return opened.answer;
         const { session, serverVersion, passwordProblem } = opened;
         const answer = { serverVersion, ...(passwordProblem && { passwordProblem }) };
         const statements = splitStatements(own.engine, sql, delimiter);
-        if (statements.length !== 1) return { ...answer, failure: { error: 'Explain takes one statement' } };
+        if (statements.length !== 1) {
+          return { ...answer, ...stateOf(own), failure: { error: 'Explain takes one statement' } };
+        }
         const { from, text } = statements[0]!;
         await release(own);
-        if (cancelled()) return { ...answer, failure: { error: 'the query was cancelled' } };
+        if (cancelled()) return { ...answer, ...stateOf(own), failure: { error: 'the query was cancelled' } };
         const started = performance.now();
         try {
           const plan = await session.explain(text);
-          return { ...answer, plan, ms: Math.round(performance.now() - started) };
+          return { ...answer, ...stateOf(own), plan, ms: Math.round(performance.now() - started) };
         } catch (error) {
           const { at } = error as { at?: number };
-          return { ...answer, failure: { error: reason(error), ...(at !== undefined && { at: from + at }) } };
+          const failure = { error: reason(error), ...(at !== undefined && { at: from + at }) };
+          return { ...answer, ...stateOf(own), failure };
         }
       });
     },
