@@ -8,9 +8,10 @@ import {
   TOKEN_HEADER,
   type ConnectResult,
   type ExplorerState,
+  type ObjectDdl,
   type SavedConnection,
 } from '@agentable/shared';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { createWorkerDatabases, type WorkerDatabases } from '../../../test/engines.ts';
 import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
 
@@ -226,5 +227,43 @@ describe('the explorer', () => {
   it('takes only text for what names a Connection and a schema', async () => {
     expect((await call(API_PATHS.explorer, 'POST', { id: 1 })).status).toBe(400);
     expect((await call(API_PATHS.explorerTables + '?id=a')).status).toBe(400);
+  });
+
+  const ddl = (id: string, query: Record<string, string>) =>
+    call<ObjectDdl & { message?: string }>(`${API_PATHS.explorerDdl}?${new URLSearchParams({ id, ...query })}`);
+
+  it('answers the DDL of an object, and says why there is none', async () => {
+    const id = await lite();
+    await connect(id);
+    const query = { schema: 'main', kind: 'table', name: 'orders' };
+    expect(await ddl(id, query)).toEqual({ status: 200, body: { ddl: 'CREATE TABLE orders (id INTEGER);' } });
+    expect((await ddl(id, { ...query, name: 'nowhere' })).body.message).toBe('There is no table nowhere');
+    expect((await ddl(id, { ...query, kind: 'database' })).status).toBe(400);
+    expect((await ddl(id, { schema: 'main', kind: 'trigger', name: 'audit' })).status).toBe(400);
+    await disconnect(id);
+    expect((await ddl(id, query)).status).toBe(409);
+  });
+
+  it('reads once, and again after the cache is dropped', async () => {
+    const id = await lite();
+    await connect(id);
+    const query = { schema: 'main', kind: 'table', name: 'kept' };
+    await databases.query('sqlite', 'CREATE TABLE kept (a INTEGER)');
+    onTestFinished(async () => void (await databases.query('sqlite', 'DROP TABLE IF EXISTS kept')));
+    const names = async () => (await tables(id, 'main')).body.map(({ name }) => name);
+    expect(await names()).toEqual(['kept', 'orders']);
+    expect((await ddl(id, query)).body.ddl).toContain('a INTEGER');
+
+    await databases.query('sqlite', 'DROP TABLE kept');
+    await databases.query('sqlite', 'CREATE TABLE kept (b INTEGER)');
+    await databases.query('sqlite', 'CREATE TABLE later (id INTEGER)');
+    onTestFinished(async () => void (await databases.query('sqlite', 'DROP TABLE later')));
+    expect(await names()).toEqual(['kept', 'orders']);
+    expect((await ddl(id, query)).body.ddl).toContain('a INTEGER');
+
+    expect((await call(API_PATHS.explorerCache, 'DELETE')).status).toBe(200);
+    expect(await names()).toEqual(['kept', 'later', 'orders']);
+    expect((await ddl(id, query)).body.ddl).toContain('b INTEGER');
+    expect(await connected()).toEqual([id]);
   });
 });

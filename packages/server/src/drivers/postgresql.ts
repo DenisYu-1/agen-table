@@ -6,6 +6,7 @@ import pg from 'pg';
 import Cursor from 'pg-cursor';
 import { byName, faultAt, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { explaining, postgresqlPlan } from './plan.ts';
+import { postgresqlDdl } from './postgresqlDdl.ts';
 import { postgresqlObjects } from './postgresqlObjects.ts';
 import { cancellable, stopBeforeClosing, unreadResult, type Source } from './reading.ts';
 import { tlsVersion, withTls } from './tls.ts';
@@ -274,6 +275,7 @@ export const postgresql: Driver<ServerTarget> = {
           ),
         ),
       ...postgresqlObjects(listed),
+      ddl: postgresqlDdl(listed),
       async close() {
         await stopBeforeClosing(work);
         await client.end();

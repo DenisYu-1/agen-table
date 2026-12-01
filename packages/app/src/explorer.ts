@@ -94,6 +94,10 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
   /** Only what the user opened or closed; the rest is as `isOpen` is told. */
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<string>();
+  /** Narrows the tree to the tables whose names hold it. */
+  const [filter, setFilter] = useState('');
+  const needle = filter.trim().toLowerCase();
+  const filtering = needle !== '';
   const [problem, setProblem] = useState('');
   /** The latest attempt for each Connection; the answer to any other is out of date. */
   const latest = useRef<Record<string, number>>({});
@@ -119,15 +123,31 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
     );
   }, [fetchJson]);
 
-  useEffect(() => {
-    if (!shown) return;
+  const load = useCallback(() => {
     setProblem('');
     fetchJson(API_PATHS.connections).then(
       (found) => setList(found as ConnectionList),
       (reason) => setProblem(errorText(reason)),
     );
     sync();
-  }, [fetchJson, shown, sync]);
+  }, [fetchJson, sync]);
+
+  useEffect(() => {
+    if (shown) load();
+  }, [shown, load]);
+
+  /** Drops what was introspected, here and in the server, so that it is read again. */
+  const refresh = () => {
+    load();
+    fetchJson(API_PATHS.explorerCache, { method: 'DELETE' }).then(
+      // Only now: asked before, the server would answer from what it had.
+      () =>
+        setConnected((current) =>
+          Object.fromEntries(Object.entries(current).map(([key, live]) => [key, fresh(live)])),
+        ),
+      (reason) => setProblem(errorText(reason)),
+    );
+  };
 
   const items = useMemo((): Item[] => {
     const personal = (list?.connections ?? []).map((connection) => ({ key: keyOf(connection.id), connection }));
@@ -178,6 +198,12 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
     fetchJson(path, { method: 'DELETE' }).catch((reason) => setProblem(errorText(reason)));
   };
 
+  /** Closes every Connection, and forgets what was opened inside. */
+  const collapseAll = () => {
+    setFilter('');
+    setOpened(Object.fromEntries(items.map(({ key }) => [nodeId(key), false])));
+  };
+
   /** Opens or closes a node. What failed to be read of `under` is asked for again. */
   const setNodeOpen = (key: string, id: string, open: boolean, under: Wanted[] = []) => {
     setOpened((current) => ({ ...current, [id]: open }));
@@ -209,18 +235,20 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
       );
     };
     const openNow = (id: string, byDefault: boolean) => opened[id] ?? byDefault;
+    /** The same for what the filter holds open: it looks into every schema. */
+    const searched = (id: string, byDefault: boolean) => filtering || openNow(id, byDefault);
     /** What the tree shows of a session as it is open now. */
     const wantedOf = (live: Live, key: string): Wanted[] => {
-      if (!openNow(nodeId(key), true)) return [];
+      if (!searched(nodeId(key), true)) return [];
       const schemas = listingOf(live, 'schemas')?.value ?? [];
       const ofSchemas = schemas.flatMap((schema): Wanted[] => {
         const { name } = schema;
-        if (!openNow(nodeId(key, name), schema.isDefault === true || schemas.length === 1)) return [];
-        const found = openNow(nodeId(key, name, 'tables'), true) ? listingOf(live, 'tables', name)?.value : [];
+        if (!searched(nodeId(key, name), schema.isDefault === true || schemas.length === 1)) return [];
+        const found = searched(nodeId(key, name, 'tables'), true) ? listingOf(live, 'tables', name)?.value : [];
         return [
           ['tables', name],
-          // Read with the schema, for their folders to say how many there are.
-          ...objectKinds(live).map((kind): Wanted => [kind, name]),
+          // Read with the schema, for their folders to say how many there are. A filter shows none of them.
+          ...(filtering ? [] : objectKinds(live).map((kind): Wanted => [kind, name])),
           ...(found ?? [])
             .filter((table) => openNow(nodeId(key, name, 'tables', table.name), false))
             .map((table): Wanted => ['table', name, table.name]),
@@ -234,7 +262,7 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
         if (!live.listings[listingId(wanted)]) read(live, key, wanted);
       }
     }
-  }, [fetchJson, shown, sync, connected, opened]);
+  }, [fetchJson, shown, sync, connected, opened, filtering]);
 
   return {
     list,
@@ -243,6 +271,11 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
     attempts,
     selected,
     select: setSelected,
+    filter,
+    setFilter,
+    needle,
+    refresh,
+    collapseAll,
     problem,
     isOpen,
     schemaOpen,

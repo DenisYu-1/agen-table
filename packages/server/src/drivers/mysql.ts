@@ -11,6 +11,7 @@ import {
   type SslOptions,
 } from 'mysql2/promise';
 import { byName, faultAt, hex, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { mysqlDdl } from './mysqlDdl.ts';
 import { mysqlObjects } from './mysqlObjects.ts';
 import { cancellable, stopBeforeClosing, unreadResult, type Source } from './reading.ts';
 import { explaining, mysqlPlan } from './plan.ts';
@@ -390,6 +391,8 @@ export const mysql: Driver<ServerTarget> = {
           ).map(({ name }) => ({ name: String(name) })),
         ),
       ...mysqlObjects(listed),
+      // As text: the server does not prepare every `SHOW CREATE`.
+      ddl: mysqlDdl((sql) => turn(async () => (await run(sql)) as RowDataPacket[])),
       // A goodbye would wait behind a question still running, or one the server never answered.
       async close() {
         await stopBeforeClosing(work);
