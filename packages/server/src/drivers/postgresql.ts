@@ -1,7 +1,8 @@
 import type { Duplex } from 'node:stream';
 import type { ConnectionOptions } from 'node:tls';
+import { safetyOf } from '@agentable/shared';
 import pg from 'pg';
-import type { Driver, ServerTarget } from './driver.ts';
+import { oneAtATime, type Driver, type ServerTarget } from './driver.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /** pg connects whatever stream it is given, as it would a socket; this one is connected already. */
@@ -49,9 +50,30 @@ export const postgresql: Driver<ServerTarget> = {
     // pg gives this refusal no code.
     const declined = (error: unknown) => (error as Error).message === 'The server does not support SSL connections';
     const client = await withTls(target, declined, open);
+    const { readOnly } = safetyOf(target);
+    if (readOnly) {
+      try {
+        await client.query('SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY');
+      } catch (error) {
+        void client.end().catch(() => {});
+        throw error;
+      }
+    }
+    const inTurn = oneAtATime();
     return {
       tls: tlsVersion(client),
       serverVersion: async () => String((await client.query('SHOW server_version')).rows[0].server_version),
+      query: (sql) =>
+        inTurn(async () => {
+          // Rolled back afterwards, so that nothing a statement set or wrote outlives it.
+          if (readOnly) await client.query('BEGIN TRANSACTION READ ONLY');
+          try {
+            // The extended protocol takes one statement only; the simple one would run `a; b`.
+            return (await client.query({ text: sql, queryMode: 'extended' } as pg.QueryConfig)).rows;
+          } finally {
+            if (readOnly) await client.query('ROLLBACK').catch(() => {});
+          }
+        }),
       close: () => client.end(),
     };
   },

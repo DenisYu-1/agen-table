@@ -2,6 +2,8 @@ import {
   API_PATHS,
   ENGINES,
   SSH_AUTHS,
+  safetyOf,
+  TIER_DEFAULTS,
   TLS_MODES,
   type Connection,
   type ConnectionInput,
@@ -9,11 +11,15 @@ import {
   type SavedConnection,
   type SshAuth,
   type SshSettings,
+  type Tier,
   type TlsMode,
 } from '@agentable/shared';
+import type { ParsedConnectionUrl } from '@agentable/shared/connectionUrl';
 import { X } from 'lucide-react';
 import { useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
+import { AccessSection, TierFields, TierTag, withTier, withUrlTls, type Safety } from '../components/Safety.tsx';
+import { PasteUrl } from '../components/PasteUrl.tsx';
 import { TestPane, useConnectionTest } from '../components/TestPane.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
@@ -42,14 +48,32 @@ interface Props {
   onSaved: (notice?: string) => void;
 }
 
-/** The design's New connection flow: pick the Engine, then its details. Editing starts at the details. */
+/** The design's New connection flow: paste a URL or pick the Engine, then its details. Editing starts at the details. */
 export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme, onClose, onSaved }: Props) {
   const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
+  /** What a pasted URL said, to start the details with. */
+  const [pasted, setPasted] = useState<ParsedConnectionUrl>();
   const title = connection?.name ?? (engine ? `New ${ENGINE_INFO[engine].name} connection` : 'New connection');
+  const [safety, setSafety] = useState<Safety>(() => {
+    if (!connection) return { tier: 'local', ...TIER_DEFAULTS.local };
+    return { color: connection.color ?? '', ...safetyOf(connection) };
+  });
+  // What a saved Connection holds was decided by someone; of a new one, only what the user has touched.
+  const [decided, setDecided] = useState(
+    () => new Set<keyof Safety>(connection ? ['color', 'readOnly', 'confirmWrites', 'tlsMode'] : []),
+  );
+  const urlTlsOf = (parsed?: ParsedConnectionUrl) =>
+    parsed && parsed.connection.engine !== 'sqlite' ? parsed.connection.tlsMode : undefined;
+  /** To the details, from a pasted URL or from an Engine's card. */
+  const start = (next: Engine, parsed?: ParsedConnectionUrl) => {
+    setSafety((current) => withUrlTls(current, urlTlsOf(parsed), decided));
+    setPasted(parsed);
+    setEngine(next);
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <header className="topbar">
+      <header className="topbar" data-color={(engine && safety.color) || undefined}>
         <Brand onClick={onClose} />
         <span className="vr" />
         <nav aria-label="Breadcrumb" className="flex min-w-0 gap-1.5">
@@ -63,6 +87,7 @@ export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme,
             {title}
           </span>
         </nav>
+        {engine && <TierTag tier={safety.tier} />}
         <span className="flex-1" />
         <ThemeButton onClick={onToggleTheme} />
         <button type="button" className="ib" onClick={onClose} aria-label="Close" title="Close">
@@ -78,6 +103,18 @@ export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme,
           pickFile={pickFile}
           engine={engine}
           connection={connection}
+          safety={safety}
+          // A mode the URL asked for is as much the user's as one picked here: a Tier does not loosen it.
+          onTier={(tier) =>
+            setSafety((current) =>
+              withTier(current, tier, urlTlsOf(pasted) ? new Set(decided).add('tlsMode') : decided),
+            )
+          }
+          onSafety={(field, value) => {
+            setSafety((current) => ({ ...current, [field]: value }));
+            setDecided((current) => new Set(current).add(field));
+          }}
+          pasted={pasted}
           onBack={connection ? undefined : () => setEngine(undefined)}
           onClose={onClose}
           onSaved={onSaved}
@@ -87,12 +124,17 @@ export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme,
           <div className="mx-auto flex max-w-[960px] flex-col gap-6">
             <div className="flex flex-col gap-1">
               <h1 className="h m-0 text-[30px]">New connection</h1>
-              <p className="help m-0">Pick a driver.</p>
+              <p className="help m-0">Paste a URL, or pick a driver.</p>
             </div>
+            <PasteUrl onContinue={(parsed) => start(parsed.connection.engine, parsed)} />
             <ul aria-label="Engines" className="cards">
               {ENGINES.map((option) => (
                 <li key={option} className="flex">
-                  <button type="button" className="card card-hover w-full items-center gap-3 p-3.5" onClick={() => setEngine(option)}>
+                  <button
+                    type="button"
+                    className="card card-hover w-full items-center gap-3 p-3.5"
+                    onClick={() => start(option)}
+                  >
                     <span className="abbr font-mono" aria-hidden>
                       {ENGINE_INFO[option].abbr}
                     </span>
@@ -116,24 +158,32 @@ function Details({
   pickFile,
   engine,
   connection,
+  safety,
+  onTier,
+  onSafety,
+  pasted,
   onBack,
   onClose,
   onSaved,
 }: Pick<Props, 'fetchJson' | 'pickFile' | 'connection' | 'onClose' | 'onSaved'> & {
   engine: Engine;
+  safety: Safety;
+  onTier: (tier: Tier) => void;
+  onSafety: <K extends keyof Safety>(field: K, value: Safety[K]) => void;
+  pasted?: ParsedConnectionUrl;
   onBack?: () => void;
 }) {
   // Every field as the text in its input.
   const [values, setValues] = useState(() => {
-    const server = connection && connection.engine !== 'sqlite' ? connection : undefined;
+    const start = connection ?? pasted?.connection;
+    const server = start && start.engine !== 'sqlite' ? start : undefined;
     return {
-      name: connection?.name ?? '',
+      name: start?.name ?? '',
       host: server?.host ?? 'localhost',
       port: String(server?.port ?? ENGINE_INFO[engine].port ?? ''),
       user: server?.user ?? '',
       database: server?.database ?? '',
-      file: connection?.engine === 'sqlite' ? connection.file : '',
-      tlsMode: server?.tlsMode ?? 'prefer',
+      file: start?.engine === 'sqlite' ? start.file : '',
       tlsCa: server?.tlsCa ?? '',
       tlsCert: server?.tlsCert ?? '',
       tlsKey: server?.tlsKey ?? '',
@@ -155,7 +205,7 @@ function Details({
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
   // Apart from the values: it goes to the keychain, and the server never hands one back.
-  const [password, setPassword] = useState('');
+  const [password, setPassword] = useState(pasted?.password ?? '');
   const [askPassword, setAskPassword] = useState(
     connection !== undefined && connection.engine !== 'sqlite' && connection.askPassword === true,
   );
@@ -165,6 +215,14 @@ function Details({
     setValues((current) => ({ ...current, [field]: value }));
     // A result is about what was tried; the name was no part of it.
     if (field !== 'name') test.reset();
+  };
+  const chooseTier = (tier: Tier) => {
+    onTier(tier);
+    test.reset();
+  };
+  const changeSafety: typeof onSafety = (field, value) => {
+    onSafety(field, value);
+    if (field !== 'color') test.reset();
   };
   const bind = (field: keyof typeof values) => ({
     value: values[field],
@@ -182,11 +240,13 @@ function Details({
         )),
   });
   const input = (): ConnectionInput => {
-    const { name, host, port, user, database, file, tlsMode, tlsCa, tlsCert, tlsKey } = values;
-    if (engine === 'sqlite') return { name, engine, file };
-    const tls = { tlsMode: tlsMode as TlsMode, tlsCa, tlsCert, tlsKey };
-    const asked = askPassword && { askPassword };
-    return { name, engine, host, port: Number(port), user, database, ...tls, ...asked, ...sshInput() };
+    const { name, host, port, user, database, file, tlsCa, tlsCert, tlsKey } = values;
+    const { color, tlsMode, ...rest } = safety;
+    const marked = { ...rest, color: color || undefined };
+    if (engine === 'sqlite') return { name, engine, file, ...marked };
+    const tls = { tlsMode, tlsCa, tlsCert, tlsKey };
+    const server = { host, port: Number(port), user, database, ...(askPassword && { askPassword }) };
+    return { name, engine, ...server, ...tls, ...marked, ...sshInput() };
   };
   const sshInput = (): SshSettings => {
     if (!tunnel) return {};
@@ -228,10 +288,14 @@ function Details({
                 ← Change driver
               </button>
             )}
+            {!!pasted?.unused.length && (
+              <p className="banner-warn m-0">Not used from the URL: {pasted.unused.join(', ')}.</p>
+            )}
             <section className="flex flex-col gap-3">
               <h2 className="h m-0 text-[22px]">General</h2>
               <div className="frow">
                 <Field label="Name" required autoFocus {...bind('name')} />
+                <TierFields safety={safety} onTier={chooseTier} onChange={changeSafety} />
               </div>
             </section>
             <section className="flex flex-col gap-3">
@@ -280,6 +344,7 @@ function Details({
                 )}
               </div>
             </section>
+            <AccessSection safety={safety} tls={engine !== 'sqlite'} onChange={changeSafety} />
             {engine !== 'sqlite' && (
               <SshSection
                 bind={bind}
@@ -309,7 +374,13 @@ function Details({
                 saved={connection !== undefined}
               />
             )}
-            {engine !== 'sqlite' && <TlsSection bind={bind} bindFile={bindFile} />}
+            {engine !== 'sqlite' && (
+              <TlsSection
+                mode={safety.tlsMode}
+                onMode={(mode) => changeSafety('tlsMode', mode)}
+                bindFile={bindFile}
+              />
+            )}
             {error && (
               <p role="alert" className="banner-danger m-0">
                 {error}
@@ -432,10 +503,12 @@ function SshSection({
 
 /** The design's SSL / TLS section. */
 function TlsSection({
-  bind,
+  mode,
+  onMode,
   bindFile,
 }: {
-  bind: (field: 'tlsMode') => { value: string; onChange: (event: { target: { value: string } }) => void };
+  mode: TlsMode;
+  onMode: (mode: TlsMode) => void;
   bindFile: (field: 'tlsCa' | 'tlsCert' | 'tlsKey') => Omit<FieldProps, 'label'>;
 }) {
   const id = useId();
@@ -446,16 +519,23 @@ function TlsSection({
         <label className="lbl" htmlFor={id}>
           Mode
         </label>
-        <select id={id} className="input max-w-[320px]" aria-describedby={`${id}-help`} {...bind('tlsMode')}>
-          {TLS_MODES.map((mode) => (
-            <option key={mode} value={mode}>
-              {TLS_MODE_NAMES[mode]}
+        <select
+          id={id}
+          className="input max-w-[320px]"
+          aria-describedby={`${id}-help`}
+          value={mode}
+          onChange={(event) => onMode(event.target.value as TlsMode)}
+        >
+          {TLS_MODES.map((option) => (
+            <option key={option} value={option}>
+              {TLS_MODE_NAMES[option]}
             </option>
           ))}
         </select>
         <span id={`${id}-help`} className="help col-start-2">
           Prefer encrypts if the server can. Require always encrypts, without checking who answers. Verify CA checks the
           server’s certificate; Verify full also checks that it is for this host.
+          Staging and production default to Verify full.
         </span>
         <Field label="CA certificate" mono placeholder="Well known authorities" {...bindFile('tlsCa')} />
         <Field label="Client certificate" mono placeholder="Optional" {...bindFile('tlsCert')} />

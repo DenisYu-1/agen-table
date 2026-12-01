@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import { checkServerIdentity, createSecureContext, TLSSocket, type ConnectionOptions } from 'node:tls';
+import { safetyOf } from '@agentable/shared';
 import type { ServerTarget } from './driver.ts';
 import { checkFile } from './file.ts';
 
@@ -15,7 +16,9 @@ function read(what: string, path: string | undefined): Buffer | undefined {
 }
 
 /** What Node's TLS is asked to do for the Connection; `false` for none at all. */
-function optionsOf({ host, tlsMode = 'prefer', tlsCa, tlsCert, tlsKey }: ServerTarget): ConnectionOptions | false {
+function optionsOf(target: ServerTarget): ConnectionOptions | false {
+  const { host, tlsCa, tlsCert, tlsKey } = target;
+  const { tlsMode } = safetyOf(target);
   if (tlsMode === 'disable') return false;
   const verify = tlsMode === 'verify-ca' || tlsMode === 'verify-full';
   // Without a CA of its own, "verify CA" would accept any publicly issued certificate, for any host.
@@ -48,7 +51,7 @@ export async function withTls<T>(
   try {
     return await open(optionsOf(target));
   } catch (error) {
-    if ((target.tlsMode ?? 'prefer') !== 'prefer' || !declined(error)) throw error;
+    if (safetyOf(target).tlsMode !== 'prefer' || !declined(error)) throw error;
     return open(false);
   }
 }

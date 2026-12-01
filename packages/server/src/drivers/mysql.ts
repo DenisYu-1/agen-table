@@ -1,6 +1,7 @@
 import { connect as openSocket, isIP } from 'node:net';
+import { safetyOf } from '@agentable/shared';
 import { createConnection, type RowDataPacket, type SslOptions } from 'mysql2/promise';
-import type { Driver, ServerTarget } from './driver.ts';
+import { oneAtATime, type Driver, type ServerTarget } from './driver.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /**
@@ -15,13 +16,14 @@ export const mysql: Driver<ServerTarget> = {
   capabilities: { schemas: false, triggers: true, events: true, routines: true, grants: true, tls: true, ssh: true },
   async connect(target, { password, timeoutMs, stream }) {
     const { host, port, user, database } = target;
-    const options = { host, port, user, database, password, connectTimeout: timeoutMs };
+    // One statement at a time, said out loud: with more, a read could be followed by a write.
+    const options = { host, port, user, database, password, connectTimeout: timeoutMs, multipleStatements: false };
     const connection = await withTls(
       target,
       (error) => (error as { code?: string }).code === 'HANDSHAKE_NO_SSL_SUPPORT',
       async (tls) => {
         // mysql2 has its own switch for the host name check, and ignores `checkServerIdentity`.
-        const verifyIdentity = target.tlsMode === 'verify-full';
+        const verifyIdentity = safetyOf(target).tlsMode === 'verify-full';
         const named = verifyIdentity && isIP(host) !== 0;
         const through = await stream?.();
         // See `socketNamed`.
@@ -37,6 +39,9 @@ export const mysql: Driver<ServerTarget> = {
     // A connection lost later fails the next question; without a listener it would end the process.
     connection.on('error', () => {});
     let broken = false;
+    const { readOnly } = safetyOf(target);
+    const run = async (sql: string) => (await connection.query({ sql, timeout: timeoutMs }))[0];
+    const inTurn = oneAtATime();
     return {
       tls: tlsVersion(connection),
       async serverVersion() {
@@ -51,6 +56,24 @@ export const mysql: Driver<ServerTarget> = {
           throw error;
         }
       },
+      query: (sql) =>
+        inTurn(async () => {
+          if (readOnly) {
+            // Said before every statement, in case an earlier one took it back. The session's setting stops
+            // what commits by itself, such as DDL; the transaction does not follow a change of the setting.
+            await run('SET SESSION TRANSACTION READ ONLY');
+            await run('START TRANSACTION READ ONLY');
+          }
+          try {
+            const rows = await run(sql);
+            return Array.isArray(rows) ? rows : [];
+          } catch (error) {
+            broken ||= (error as { code?: string }).code === 'PROTOCOL_SEQUENCE_TIMEOUT';
+            throw error;
+          } finally {
+            if (readOnly && !broken) await run('ROLLBACK').catch(() => {});
+          }
+        }),
       // A goodbye would wait behind a question the server never answered.
       close: async () => (broken ? connection.destroy() : connection.end()),
     };
