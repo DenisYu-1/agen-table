@@ -201,3 +201,44 @@ test('highlights SQL in the dialect of the Engine', async ({ page, request, serv
   // `#` begins a comment in MySQL: one token, to the end of the line.
   await expect(editor(page).getByText('# note', { exact: true })).toBeVisible();
 });
+
+const plan = (page: Page) => page.getByRole('list', { name: 'Plan' });
+
+for (const engine of ENGINES) {
+  test(`${NAMES[engine]}: explain the statement under the cursor as a tree, without running it`, async ({
+    page,
+    request,
+    server,
+    databases,
+  }) => {
+    await save(request, server, { name: 'Shop', ...connectionTo(engine, databases) });
+    await openWorkbench(page, server);
+    await button(page, 'New console').click();
+
+    await editor(page).fill(`SELECT 1;\nDELETE FROM ${TABLE} WHERE id = 2`);
+    await button(page, 'Explain').click();
+    if (engine !== 'sqlite') {
+      const dialog = page.getByRole('dialog', { name: /^Password for / });
+      await dialog.getByLabel('Password').fill(databases[engine].password);
+      await dialog.getByRole('button', { name: 'Connect' }).click();
+    }
+    await expect(page.getByRole('tab', { name: 'Plan' })).toHaveAttribute('aria-selected', 'true');
+    await expect(status(page)).toHaveText(/^Plan · \d+ ms$/);
+    await expect(plan(page)).toContainText(TABLE);
+
+    // A step's own steps are listed inside it.
+    await editor(page).fill(`SELECT id FROM ${TABLE} UNION SELECT id FROM ${TABLE}`);
+    await button(page, 'Explain').click();
+    await expect(plan(page).locator('li li').first()).toBeVisible();
+
+    await run(page, `SELECT id FROM ${TABLE} ORDER BY id`);
+    await expect(cells(page)).toHaveText(['2', '9223372036854775807']);
+
+    await editor(page).fill('SELECT * FROM nowhere_at_all');
+    await button(page, 'Explain').click();
+    await expect(page.getByRole('alert')).toContainText('nowhere_at_all');
+    await expect(status(page)).toHaveText('Failed');
+    await expect(plan(page)).toBeHidden();
+  });
+}
+

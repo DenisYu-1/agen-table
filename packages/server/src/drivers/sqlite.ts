@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
 import { byName, hex, oneAtATime, type Driver, type FileTarget } from './driver.ts';
 import { checkFile } from './file.ts';
+import { explaining, sqlitePlan } from './plan.ts';
 import { sqliteObjects } from './sqliteObjects.ts';
 
 /**
@@ -122,6 +123,12 @@ export const sqlite: Driver<FileTarget> = {
     return {
       query: (sql) => query(sql),
       run: async (sql) => resultOf((await ask<{ ran: Ran }>({ sql, whole: true })).ran),
+      // Only prepares the statement.
+      explain: (sql) =>
+        explaining('sqlite', sql, 'EXPLAIN QUERY PLAN ', async (explain) => {
+          const { ran } = await ask<{ ran: { rows: unknown[][] } }>({ sql: explain, whole: true });
+          return sqlitePlan(ran.rows.map(([id, parent, , detail]) => ({ id, parent, detail })));
+        }),
       lost: () => lost,
       // The one database opened; another cannot be attached from here.
       schemas: async () => [{ name: 'main', isDefault: true }],

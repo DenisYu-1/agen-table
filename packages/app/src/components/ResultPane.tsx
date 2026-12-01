@@ -1,5 +1,6 @@
-import type { RunOutcome, Value } from '@agentable/shared';
+import type { PlanNode, RunOutcome, Value } from '@agentable/shared';
 import { useState } from 'react';
+import { PlanTree } from './PlanTree.tsx';
 
 /** A value longer than this is cut on screen: a cell shows one line of it anyway. */
 const SHOWN = 1000;
@@ -42,6 +43,8 @@ interface Props {
   /** Why nothing was run: it could not connect, or the server did not answer. */
   failure?: string;
   warning?: string;
+  /** What was last sent was to be explained, not run; the plan is there once it is answered. */
+  explained?: { plan?: PlanNode[]; ms?: number };
   /** What ran in this Console so far, oldest first. */
   messages: Message[];
 }
@@ -54,16 +57,24 @@ function firstShown(outcomes: RunOutcome[]): number {
   return rows >= 0 ? rows : outcomes.length - 1;
 }
 
-const TABS = ['Result', 'Messages'] as const;
+const TABS = ['Result', 'Plan', 'Messages'] as const;
 
 /** The lower part of a Console: what the last run answered, and what has run. */
-export function ResultPane({ running, outcomes, statements, place, failure, warning, messages }: Props) {
-  const [tab, setTab] = useState<(typeof TABS)[number]>('Result');
+export function ResultPane({ running, outcomes, statements, place, failure, warning, explained, messages }: Props) {
+  // Each time something is sent, this starts afresh.
+  const [tab, setTab] = useState<(typeof TABS)[number]>(explained ? 'Plan' : 'Result');
   const [picked, setPicked] = useState<number>();
   const shown = picked ?? firstShown(outcomes ?? []);
   const outcome = outcomes?.[shown];
   const error =
     failure ?? (outcome && 'error' in outcome ? [place, outcome.error].filter(Boolean).join(': ') : undefined);
+  const status = () => {
+    if (running) return explained ? 'Explaining…' : 'Running…';
+    if (outcome) return summary(outcome);
+    if (explained?.plan) return `Plan · ${explained.ms} ms`;
+    if (explained && failure !== undefined) return 'Failed';
+    return '⌘↵ runs the statement under the cursor';
+  };
   return (
     <section aria-label="Output" className="flex h-[46%] min-h-[120px] flex-none flex-col border-t border-divider">
       <div className="flex h-8 flex-none items-center gap-2 border-b border-divider px-2">
@@ -100,7 +111,7 @@ export function ResultPane({ running, outcomes, statements, place, failure, warn
         )}
         <span className="flex-1" />
         <span role="status" aria-label="Run status" className="help whitespace-nowrap">
-          {running ? 'Running…' : outcome ? summary(outcome) : '⌘↵ runs the statement under the cursor'}
+          {status()}
         </span>
       </div>
       {tab === 'Messages' && (
@@ -113,14 +124,20 @@ export function ResultPane({ running, outcomes, statements, place, failure, warn
           ))}
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-auto" hidden={tab !== 'Result'}>
+      <div className="min-h-0 flex-1 overflow-auto" hidden={tab === 'Messages'}>
         {warning && <p className="banner-warn m-2">{warning}</p>}
         {error !== undefined && (
           <p role="alert" className="banner-danger m-2 whitespace-pre-wrap font-mono">
             {error}
           </p>
         )}
-        {error === undefined && outcome && 'rows' in outcome && (
+        {tab === 'Plan' &&
+          (explained?.plan ? (
+            <PlanTree plan={explained.plan} />
+          ) : (
+            !explained && <p className="help m-2">Explain shows the plan of the statement under the cursor.</p>
+          ))}
+        {tab === 'Result' && error === undefined && outcome && 'rows' in outcome && (
           <table key={shown} className="dg" aria-label="Result">
             <thead>
               <tr>
