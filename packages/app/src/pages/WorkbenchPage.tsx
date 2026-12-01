@@ -7,7 +7,7 @@ import {
   type SavedQueryRef,
   type TransactionState,
 } from '@agentable/shared';
-import { Database, History, RefreshCw, Settings, SquareTerminal, Star } from 'lucide-react';
+import { ChevronsDownUp, Database, History, RefreshCw, Settings, SquareTerminal, Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { ConnectionSwitcher } from '../components/ConnectionSwitcher.tsx';
@@ -245,17 +245,15 @@ export function WorkbenchPage(props: Props) {
           <aside aria-label={panelTitle} className="flex min-h-0 w-[276px] flex-none flex-col border-r border-divider">
             <div className="panelhead">
               <span className="cap flex-1 pl-1">{panelTitle}</span>
-              {panel !== 'explorer' && (
-                <button
-                  type="button"
-                  className="ib"
-                  aria-label="Refresh"
-                  title="Refresh"
-                  onClick={panel === 'history' ? history.reload : queries.reload}
-                >
-                  <RefreshCw size={14} strokeWidth={1.5} aria-hidden />
-                </button>
-              )}
+              <button
+                type="button"
+                className="ib"
+                aria-label="Refresh"
+                title="Refresh"
+                onClick={panel === 'history' ? history.reload : panel === 'queries' ? queries.reload : explorer.refresh}
+              >
+                <RefreshCw size={14} strokeWidth={1.5} aria-hidden />
+              </button>
               <button
                 type="button"
                 className="ib"
@@ -266,6 +264,17 @@ export function WorkbenchPage(props: Props) {
               >
                 <SquareTerminal size={14} strokeWidth={1.5} aria-hidden />
               </button>
+              {panel === 'explorer' && (
+                <button
+                  type="button"
+                  className="ib"
+                  onClick={explorer.collapseAll}
+                  aria-label="Collapse all"
+                  title="Collapse all"
+                >
+                  <ChevronsDownUp size={14} strokeWidth={1.5} aria-hidden />
+                </button>
+              )}
             </div>
             {panel === 'history' ? (
               <HistoryList
@@ -297,7 +306,7 @@ export function WorkbenchPage(props: Props) {
                     ),
                 )}
                 {list && !items.length && <p className="help m-0 p-3">No connections yet.</p>}
-                <ExplorerTree explorer={explorer} />
+                <ExplorerTree explorer={explorer} fetchJson={fetchJson} />
               </>
             )}
           </aside>

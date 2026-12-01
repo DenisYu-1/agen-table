@@ -19,11 +19,15 @@ describe('the Driver contract: views, routines and events', () => {
         await sql(
           `CREATE FUNCTION order_total(p_order bigint, p_tax integer) RETURNS integer LANGUAGE sql AS 'SELECT 1'`,
         );
-        await sql(`CREATE PROCEDURE close_stale(p_days integer) LANGUAGE sql AS 'DELETE FROM orders'`);
+        await sql(
+          `CREATE PROCEDURE close_stale(p_days integer) LANGUAGE sql SECURITY DEFINER AS 'DELETE FROM orders'`,
+        );
       }
       if (mysqlLike) {
         await sql('CREATE FUNCTION order_total(p_order BIGINT, p_tax INT) RETURNS INT DETERMINISTIC RETURN 1');
-        await sql('CREATE PROCEDURE close_stale(IN p_days INT, OUT p_closed INT) SET p_closed = 0');
+        await sql(
+          'CREATE PROCEDURE close_stale(IN p_days INT, OUT p_closed INT) SQL SECURITY INVOKER SET p_closed = 0',
+        );
         await sql('CREATE EVENT tidy_daily ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM orders');
         await sql(`CREATE EVENT one_off ON SCHEDULE AT '2037-01-02 03:04:05' DISABLE DO DELETE FROM orders`);
       }
@@ -48,8 +52,21 @@ describe('the Driver contract: views, routines and events', () => {
         const int = engine === 'mysql' ? 'int' : 'int(11)';
         const bigint = engine === 'mysql' ? 'bigint' : 'bigint(20)';
         expect(await session.routines!(home())).toEqual([
-          { name: 'close_stale', kind: 'procedure', args: `p_days ${int}, OUT p_closed ${int}` },
-          { name: 'order_total', kind: 'function', args: `p_order ${bigint}, p_tax ${int}`, returns: int },
+          {
+            name: 'close_stale',
+            kind: 'procedure',
+            args: `p_days ${int}, OUT p_closed ${int}`,
+            language: 'SQL',
+            security: 'INVOKER',
+          },
+          {
+            name: 'order_total',
+            kind: 'function',
+            args: `p_order ${bigint}, p_tax ${int}`,
+            returns: int,
+            language: 'SQL',
+            security: 'DEFINER',
+          },
         ]);
         expect(await session.routines!('nowhere')).toEqual([]);
       });
@@ -67,10 +84,12 @@ describe('the Driver contract: views, routines and events', () => {
     if (engine === 'postgresql') {
       it('lists functions and procedures, each overload on its own', async () => {
         const session = await contract.connect({ readOnly: true });
+        const run = { language: 'sql', security: 'INVOKER' };
+        const total = { name: 'order_total', kind: 'function', returns: 'integer', ...run };
         expect(await session.routines!(home())).toEqual([
-          { name: 'close_stale', kind: 'procedure', args: 'IN p_days integer' },
-          { name: 'order_total', kind: 'function', args: 'p_order bigint', returns: 'integer' },
-          { name: 'order_total', kind: 'function', args: 'p_order bigint, p_tax integer', returns: 'integer' },
+          { name: 'close_stale', kind: 'procedure', args: 'IN p_days integer', ...run, security: 'DEFINER' },
+          { ...total, args: 'p_order bigint' },
+          { ...total, args: 'p_order bigint, p_tax integer' },
         ]);
         expect(await session.routines!('nowhere')).toEqual([]);
       });

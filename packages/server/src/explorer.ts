@@ -1,13 +1,16 @@
 import {
   API_PATHS,
+  DDL_KINDS,
   OBJECT_KINDS,
   safetyOf,
   type ConnectAnswers,
   type ConnectionInput,
   type ConnectionRef,
   type ConnectResult,
+  type DdlObject,
   type ExplorerConnection,
   type ExplorerState,
+  type ObjectDdl,
   type ObjectKind,
   type SchemaInfo,
   type SchemaObjects,
@@ -34,7 +37,7 @@ interface Open {
   /** How the Connection led there when the session was opened: see `leadingTo`. */
   as: string;
   connected: ExplorerConnection;
-  /** What was introspected, by what was asked. Kept as long as the session. */
+  /** What was introspected, by what was asked. Kept as long as the session, or until it is dropped. */
   cache: Map<string, Promise<unknown>>;
 }
 
@@ -117,12 +120,14 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
   const introspected = <T>(ref: ConnectionRef, what: string, read: (session: Session) => Promise<T>): Promise<T> => {
     const found = current(keyOf(ref));
     if (!found) throw httpError(409, 'Not connected');
-    let known = found.cache.get(what) as Promise<T> | undefined;
+    // Held on to: what fails after the cache was dropped must not take a later answer with it.
+    const { cache } = found;
+    let known = cache.get(what) as Promise<T> | undefined;
     if (!known) {
       known = read(found.session);
-      found.cache.set(what, known);
+      cache.set(what, known);
       // A failure is not what is there: it is asked again next time.
-      known.catch(() => found.cache.delete(what));
+      known.catch(() => cache.delete(what));
     }
     return known;
   };
@@ -163,6 +168,10 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
     drop(key);
     return {};
   });
+  app.delete(API_PATHS.explorerCache, async () => {
+    for (const found of open.values()) found.cache = new Map();
+    return {};
+  });
   app.get<Query>(
     API_PATHS.explorerSchemas,
     { schema: { querystring: refOf() } },
@@ -195,6 +204,30 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
       return introspected(refIn(req.query), JSON.stringify(['table', schema, table]), (session) =>
         session.table(schema, table),
       );
+    },
+  );
+  type DdlQuery = Query['Querystring'] & { kind: DdlObject['kind']; name: string; args?: string; table?: string };
+  const ddlQuery = {
+    type: 'object',
+    required: ['id', 'schema', 'kind', 'name'],
+    properties: { id: text, project: text, schema: text, kind: { enum: DDL_KINDS }, name: text, args: text, table: text },
+  };
+  /** The object a query names. */
+  const objectIn = ({ kind, name, args = '', table }: DdlQuery): DdlObject => {
+    if (kind === 'function' || kind === 'procedure') return { kind, name, args };
+    if (kind !== 'trigger') return { kind, name };
+    if (table === undefined) throw httpError(400, 'A trigger needs its table');
+    return { kind, name, table };
+  };
+  app.get<{ Querystring: DdlQuery }>(
+    API_PATHS.explorerDdl,
+    { schema: { querystring: ddlQuery } },
+    async (req): Promise<ObjectDdl> => {
+      const { schema } = req.query;
+      const object = objectIn(req.query);
+      return introspected(refIn(req.query), JSON.stringify(['ddl', schema, object]), async (session) => ({
+        ddl: await session.ddl(schema, object),
+      }));
     },
   );
 }
