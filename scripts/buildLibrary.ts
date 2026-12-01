@@ -79,9 +79,12 @@ execFileSync(process.execPath, [tsc, '-p', join(repo, 'tsconfig.library.json'), 
 for (const name of readdirSync(types, { recursive: true, encoding: 'utf8' })) {
   if (!name.endsWith('.d.ts')) continue;
   const file = join(types, name);
-  const shared = relative(dirname(file), join(types, 'packages/shared/src/index.ts')).split(sep).join('/');
+  const shared = (module: string) => {
+    const path = relative(dirname(file), join(types, `packages/shared/src/${module}.ts`)).split(sep).join('/');
+    return `'${path.startsWith('.') ? path : `./${path}`}'`;
+  };
   const text = readFileSync(file, 'utf8')
-    .replaceAll("'@agentable/shared'", `'${shared.startsWith('.') ? shared : `./${shared}`}'`)
+    .replace(/'@agentable\/shared(?:\/(\w+))?'/g, (_, module: string | undefined) => shared(module ?? 'index'))
     // The stylesheet is the host's to import, as `agentable/style.css`.
     .replace(/^import '\.\/styles\.css';\n/m, '');
   writeFileSync(file, text);

@@ -62,6 +62,17 @@ export function withTier(current: Safety, tier: Tier, decided: ReadonlySet<keyof
   };
 }
 
+/**
+ * The settings with the TLS mode a new Connection starts with, given what its URL asks for, if anything. The
+ * URL loosens neither what the user decided nor a Tier that asks for more than `prefer`.
+ */
+export function withUrlTls(current: Safety, url: TlsMode | undefined, decided: ReadonlySet<keyof Safety>): Safety {
+  const preset = TIER_DEFAULTS[current.tier].tlsMode;
+  const floor = decided.has('tlsMode') ? current.tlsMode : preset === 'prefer' ? undefined : preset;
+  const asked = url ?? (decided.has('tlsMode') ? current.tlsMode : preset);
+  return { ...current, tlsMode: floor ? stricter(TLS_MODES, asked, floor) : asked };
+}
+
 /** The Tier in words; production also by a warning sign, so that color is not all that marks it. */
 export function TierTag({ tier }: { tier: Tier }) {
   return (
