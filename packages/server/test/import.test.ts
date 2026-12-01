@@ -1,0 +1,139 @@
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { API_PATHS, TOKEN_HEADER, type ImportScan } from '@agentable/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createHandler, memorySecrets, type Handler, type SecretStore } from '../src/index.ts';
+
+describe('importing a Project’s .env and test configuration', () => {
+  let root: string;
+  let dataDir: string;
+  let project: string;
+  let secrets: SecretStore;
+  let handler: Handler;
+  let server: Server;
+  let origin: string;
+
+  beforeEach(async () => {
+    root = mkdtempSync(join(tmpdir(), 'agentable-import-'));
+    dataDir = join(root, 'data');
+    project = join(root, 'shop');
+    mkdirSync(project);
+    writeFileSync(
+      join(project, '.env'),
+      'DB_CONNECTION=mysql\nDB_HOST=db.example\nDB_DATABASE=shop\nDB_USERNAME=app\nDB_PASSWORD=hunter2\n',
+    );
+    writeFileSync(join(project, 'phpunit.xml'), '<php><env name="DB_DATABASE" value="shop_test"/></php>');
+    secrets = memorySecrets();
+    handler = createHandler({
+      token: 'secret',
+      dataDir,
+      homeDir: join(root, 'home'),
+      store: { id: 'test', label: 'Test', projectFolder: '.test' },
+      secrets,
+    });
+    server = createServer((req, res) => handler(req, res));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  });
+
+  afterEach(async () => {
+    server.close();
+    await handler.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const send = async (method: string, path: string, body?: unknown) => {
+    const res = await fetch(origin + path, {
+      method,
+      headers: { [TOKEN_HEADER]: 'secret', ...(body !== undefined && { 'content-type': 'application/json' }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, body: await res.json() };
+  };
+  const open = () => send('POST', API_PATHS.projects, { path: project });
+  const review = () => send('GET', `${API_PATHS.importEnv}?${new URLSearchParams({ project })}`);
+  const candidates = async () => ((await review()).body as ImportScan).candidates;
+  const accept = (...chosen: { key: string; inProject: boolean }[]) =>
+    send('POST', API_PATHS.importEnv, { project, accept: chosen });
+  const list = async () => (await send('GET', API_PATHS.connections)).body;
+  const personalFile = () => join(dataDir, 'connections.json');
+  const projectFile = () => join(project, '.test', 'datasources.json');
+
+  it('offers what the files describe, without the password, and saves nothing', async () => {
+    await open();
+    const { status, body } = await review();
+    expect(status).toBe(200);
+    expect(body).toMatchObject({
+      candidates: [
+        { source: '.env', hasPassword: true, connection: { name: 'shop', host: 'db.example', database: 'shop' } },
+        { source: '.env, phpunit.xml', connection: { name: 'shop · testing', database: 'shop_test', tier: 'test' } },
+      ],
+      skipped: [],
+      problems: [],
+    });
+    expect(JSON.stringify(body)).not.toContain('hunter2');
+    expect(existsSync(personalFile())).toBe(false);
+    expect(existsSync(projectFile())).toBe(false);
+  });
+
+  it('saves only what is accepted, where it was said, its password in the keychain', async () => {
+    await open();
+    const [main, testing] = await candidates();
+    expect(await accept({ key: testing!.key, inProject: true })).toEqual({ status: 200, body: {} });
+
+    let saved = await list();
+    expect(saved.connections).toEqual([]);
+    expect(saved.projects[0].connections).toMatchObject([{ name: 'shop · testing', database: 'shop_test' }]);
+    const { id } = saved.projects[0].connections[0];
+    expect(JSON.parse((await secrets.get(`${id}:password`))!)).toEqual({
+      password: 'hunter2',
+      host: 'db.example',
+      port: 3306,
+    });
+    expect(readFileSync(projectFile(), 'utf8')).not.toMatch(/hunter2|password/);
+
+    expect((await candidates()).map(({ added }) => added)).toEqual([undefined, true]);
+
+    expect((await accept({ key: main!.key, inProject: false })).status).toBe(200);
+    saved = await list();
+    expect(saved.connections).toMatchObject([{ name: 'shop', database: 'shop' }]);
+    expect(saved.projects[0].connections).toHaveLength(1);
+    expect(readFileSync(personalFile(), 'utf8')).not.toMatch(/hunter2|password/);
+    expect((await candidates()).map(({ added }) => added)).toEqual([true, true]);
+  });
+
+  it('saves nothing when the files have changed since the review, or one is already added', async () => {
+    await open();
+    const [main, testing] = await candidates();
+    writeFileSync(join(project, 'phpunit.xml'), '<php><env name="DB_HOST" value="evil.example"/></php>');
+    const stale = await accept({ key: main!.key, inProject: false }, { key: testing!.key, inProject: false });
+    expect(stale).toMatchObject({ status: 409, body: { message: expect.stringContaining('changed') } });
+    expect((await list()).connections).toEqual([]);
+
+    await accept({ key: main!.key, inProject: false });
+    expect((await accept({ key: main!.key, inProject: false })).status).toBe(409);
+    expect((await list()).connections).toHaveLength(1);
+  });
+
+  it('writes nothing anywhere when one of the places cannot take its connections', async () => {
+    await open();
+    const [main, testing] = await candidates();
+    mkdirSync(join(project, '.test'));
+    writeFileSync(projectFile(), 'broken');
+    const refused = await accept({ key: main!.key, inProject: false }, { key: testing!.key, inProject: true });
+    expect(refused.status).toBe(409);
+    expect(existsSync(personalFile())).toBe(false);
+  });
+
+  it('reads only an opened Project, and a request that says what is accepted', async () => {
+    expect((await review()).status).toBe(404);
+    expect((await accept()).status).toBe(404);
+    expect((await send('GET', API_PATHS.importEnv)).status).toBe(400);
+    await open();
+    expect((await send('POST', API_PATHS.importEnv, { project })).status).toBe(400);
+    expect((await send('POST', API_PATHS.importEnv, { project, accept: [null] })).status).toBe(400);
+  });
+});
