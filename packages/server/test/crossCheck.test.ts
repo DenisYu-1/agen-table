@@ -352,4 +352,231 @@ describe('Cross-check', () => {
     expect(body.passwordProblem).toContain('the keychain is locked');
     expect(await mine.listed()).toHaveLength(1);
   });
+
+  describe('remembered choices', () => {
+    const [older, newer] = ['2020-01-01T00:00:00.000Z', '2021-01-01T00:00:00.000Z'];
+    const alwaysNewest = (on: Awaited<ReturnType<typeof install>>) =>
+      on.send('PUT', API_PATHS.crossCheck, { takeNewest: true });
+
+    it('takes the newest by updatedAt, whichever side has it', async () => {
+      const { mine, theirs } = await pair();
+      written(
+        mine.file,
+        { ...shop, id: 'a', updatedAt: older, name: 'Old here' },
+        { ...shop, id: 'b', updatedAt: newer, name: 'New here' },
+        { ...shop, id: 'c', updatedAt: older, name: 'Same time here' },
+      );
+      written(
+        theirs.file,
+        { ...shop, id: 'a', updatedAt: newer, name: 'New there' },
+        { ...shop, id: 'b', updatedAt: older, name: 'Old there' },
+        { ...shop, id: 'c', updatedAt: older, name: 'Same time there' },
+      );
+      expect(await mine.check()).toMatchObject({ takeNewest: false, taken: [] });
+      expect((await mine.listed())[0]!.name).toBe('Old here');
+
+      expect((await alwaysNewest(mine)).status).toBe(200);
+      const checked = await mine.check();
+
+      expect(checked.taken).toEqual(['“New there” was taken from Theirs.', '“New here” was copied to Theirs.']);
+      expect(checked.differences.map(({ here }) => here!.connection.name)).toEqual(['Same time here']);
+      const names = async (on: typeof mine) => (await on.listed()).map(({ name }) => name);
+      expect(await names(mine)).toEqual(['New there', 'New here', 'Same time here']);
+      expect(await names(theirs)).toEqual(['New there', 'New here', 'Same time there']);
+      expect(await mine.check()).toMatchObject({ takeNewest: true, taken: [] });
+    });
+
+    /** Each way of being less safe, as what the stricter side says and what the looser one says. */
+    const loosening: [string, object, object][] = [
+      ['turning Read-only connection off', { readOnly: true }, { readOnly: false }],
+      ['weakening Confirm writes', { confirmWrites: 'always' }, { confirmWrites: 'outside-transactions' }],
+      ['turning Confirm writes off', { confirmWrites: 'outside-transactions' }, { confirmWrites: 'never' }],
+      [
+        'lowering the Tier',
+        { tier: 'staging', readOnly: false, confirmWrites: 'never', tlsMode: 'prefer' },
+        { tier: 'test', readOnly: false, confirmWrites: 'never', tlsMode: 'prefer' },
+      ],
+      ['a Tier left out, so local', { tier: 'production' }, {}],
+      ['lowering the TLS mode', { tlsMode: 'verify-full' }, { tlsMode: 'verify-ca' }],
+    ];
+
+    it.each(loosening)('asks before %s, and tightens without asking', async (_, strict, loose) => {
+      const { mine, theirs } = await pair();
+      written(mine.file, { ...shop, ...strict, id: 'a', updatedAt: older });
+      written(theirs.file, { ...shop, ...loose, id: 'a', updatedAt: newer });
+      await alwaysNewest(mine);
+      const files = () => [mine.file, theirs.file].map((path) => readFileSync(path, 'utf8'));
+      const before = files();
+
+      const asked = await mine.check();
+
+      expect(asked.taken).toEqual([]);
+      expect(asked.differences).toHaveLength(1);
+      expect(files()).toEqual(before);
+
+      written(theirs.file, { ...shop, ...loose, id: 'a', updatedAt: older });
+      written(mine.file, { ...shop, ...strict, id: 'a', updatedAt: newer });
+
+      expect(await mine.check()).toMatchObject({ differences: [], taken: [expect.stringContaining('copied to')] });
+      expect(await theirs.listed()).toEqual(await mine.listed());
+    });
+
+    it('never applies a deletion, nor an addition, which may be a deletion not known of', async () => {
+      const { mine, theirs } = await pair();
+      written(mine.file, { ...shop, id: 'gone', updatedAt: older });
+      written(theirs.file, { ...shop, id: 'gone', updatedAt: older });
+      await alwaysNewest(mine);
+      await mine.check();
+      written(theirs.file, { ...shop, id: 'new', updatedAt: newer, name: 'New there' });
+
+      const { differences, taken } = await mine.check();
+
+      expect(taken).toEqual([]);
+      expect(differences.map(({ deleted }) => deleted)).toEqual(['there', undefined]);
+      expect((await mine.listed()).map(({ id }) => id)).toEqual(['gone']);
+      expect((await theirs.listed()).map(({ id }) => id)).toEqual(['new']);
+    });
+
+    const tunnel = { sshHost: 'jump.example', sshPort: 22, sshUser: 'me', sshAuth: 'agent' };
+    it.each([
+      ['host', {}, { host: 'elsewhere.example' }],
+      ['port', {}, { port: 6000 }],
+      ['user', {}, { user: 'root' }],
+      ['SSH server', tunnel, { ...tunnel, sshHost: 'elsewhere.example' }],
+      ['SSH user', tunnel, { ...tunnel, sshUser: 'root' }],
+      ['tunnel', tunnel, {}],
+      ['engine', {}, { engine: 'mysql' }],
+    ])('asks before another %s, so no password goes there', async (_, here, there) => {
+      const { mine, theirs } = await pair();
+      const { id } = await mine.create({ ...shop, ...here, password: 'pa55-mine' });
+      await theirs.create({ ...shop, name: 'Other' });
+      written(theirs.file, { ...shop, ...there, id, updatedAt: '2999-01-01T00:00:00.000Z' });
+      held('agentable:theirs').set(`${id}:password`, 'for the other endpoint');
+      const kept = [...held('agentable:mine')];
+      await alwaysNewest(mine);
+
+      const { differences, taken } = await mine.check();
+
+      expect(taken).toEqual([]);
+      expect(differences).toHaveLength(1);
+      expect([...held('agentable:mine')]).toEqual(kept);
+      expect(await mine.listed()).toMatchObject([{ ...shop, ...here }]);
+    });
+
+    it('takes the password along to the same endpoint', async () => {
+      const { mine, theirs } = await pair();
+      const { id } = await theirs.create({ ...shop, password: 'pa55' });
+      written(mine.file, { ...shop, id, updatedAt: older, name: 'Old name' });
+      await alwaysNewest(mine);
+
+      expect((await mine.check()).taken).toHaveLength(1);
+
+      expect(held('agentable:mine').get(`${id}:password`)).toContain('pa55');
+      expect(mine.answered.join()).not.toContain('pa55');
+    });
+
+    it('says what could not be done with a taken Connection', async () => {
+      const { mine, theirs } = await pair();
+      const { id } = await theirs.create(shop);
+      written(mine.file, { ...shop, id, updatedAt: older, name: 'Old name' });
+      keychain.set('agentable:theirs', {
+        get: () => {
+          throw new Error('the keychain is locked');
+        },
+      } as unknown as Map<string, string>);
+      await alwaysNewest(mine);
+
+      expect((await mine.check()).taken).toEqual([expect.stringMatching(/was taken from Theirs.*keychain is locked/)]);
+    });
+
+    it('does not take files that have not been shown', async () => {
+      const { mine, theirs } = await pair();
+      const keyFile = join(home, 'id_key');
+      writeFileSync(keyFile, 'not read');
+      written(mine.file, { ...shop, id: 'a', updatedAt: older });
+      written(theirs.file, { ...shop, id: 'a', updatedAt: newer, tlsCa: keyFile });
+      await alwaysNewest(mine);
+
+      const { differences, taken } = await mine.check();
+
+      expect(taken).toEqual([]);
+      expect(differences).toHaveLength(1);
+      expect((await mine.listed())[0]).not.toHaveProperty('tlsCa');
+      expect((await choose(mine, differences[0]!.key, 'here')).body.filesToAllow).toBeDefined();
+    });
+
+    it('still compares when what was to be taken cannot be written', async () => {
+      const { mine, theirs } = await pair();
+      written(mine.file, { ...shop, id: 'a', updatedAt: newer, name: 'New name' });
+      writeFileSync(theirs.file, JSON.stringify({ version: 2, connections: [{ ...shop, id: 'a', updatedAt: older }] }));
+      await alwaysNewest(mine);
+
+      const { differences, notices, taken } = await mine.check();
+
+      expect(taken).toEqual([]);
+      expect(differences).toHaveLength(1);
+      expect(notices).toEqual([expect.stringContaining('newer version')]);
+    });
+
+    it('never asks again about an item the user said so for, however it changes', async () => {
+      const { mine, theirs } = await pair();
+      written(mine.file, { ...shop, id: 'a', updatedAt: older }, { ...shop, id: 'b', updatedAt: older, name: 'B' });
+      written(theirs.file, { ...shop, id: 'a', updatedAt: newer, host: 'x.example' });
+      const [first] = (await mine.check()).differences;
+
+      expect(await choose(mine, first!.key, 'never')).toEqual({ status: 200, body: {} });
+
+      written(theirs.file, { ...shop, id: 'a', updatedAt: newer, name: 'Renamed', readOnly: true });
+      // The other item is asked about as before.
+      expect((await mine.check()).differences.map(({ here }) => here!.connection.name)).toEqual(['B']);
+      await alwaysNewest(mine);
+      expect((await mine.check()).taken).toEqual([]);
+      expect((await mine.listed())[0]!.name).toBe('Shop');
+    });
+
+    it.each(loosening)('asks after all about an item once either side does %s', async (_, strict, loose) => {
+      for (const side of ['mine', 'theirs'] as const) {
+        const installs = await pair();
+        const other = side === 'mine' ? installs.theirs : installs.mine;
+        written(installs[side].file, { ...shop, ...strict, id: 'a', updatedAt: older });
+        written(other.file, { ...shop, ...strict, id: 'a', updatedAt: older, name: 'Another' });
+        await choose(installs.mine, (await only(installs.mine)).key, 'never');
+        expect((await installs.mine.check()).differences).toEqual([]);
+        await alwaysNewest(installs.mine);
+
+        written(installs[side].file, { ...shop, ...loose, id: 'a', updatedAt: newer });
+
+        expect((await installs.mine.check()).taken).toEqual([]);
+        expect((await installs.mine.check()).differences).toHaveLength(1);
+        await installs.mine.send('DELETE', API_PATHS.crossCheck);
+        rmSync(installs.mine.file);
+        rmSync(installs.theirs.file);
+      }
+    });
+
+    it('forgets what was remembered when reset, and still knows what was deleted', async () => {
+      const { mine, theirs } = await pair();
+      const kept = { ...shop, id: 'kept', updatedAt: older, name: 'Kept' };
+      const quiet = { ...shop, id: 'quiet', updatedAt: older, name: 'Quiet' };
+      const gone = { ...shop, id: 'gone', updatedAt: older, name: 'Gone' };
+      written(mine.file, kept, quiet, gone);
+      written(theirs.file, { ...kept, port: 1 }, { ...quiet, port: 2 }, gone);
+      expect((await mine.check()).remembered).toBe(false);
+      await choose(mine, (await mine.check()).differences[0]!.key, 'keep');
+      expect((await mine.check()).remembered).toBe(true);
+      await choose(mine, (await mine.check()).differences[0]!.key, 'never');
+      await alwaysNewest(mine);
+      written(theirs.file, { ...kept, port: 1 }, { ...quiet, port: 2 });
+
+      expect((await mine.send('DELETE', API_PATHS.crossCheck)).status).toBe(200);
+
+      const checked = await mine.check();
+      expect(checked).toMatchObject({ takeNewest: false, remembered: false });
+      expect(checked.differences.map(({ here, deleted }) => [here!.connection.name, deleted])).toEqual([
+        ['Kept', undefined],
+        ['Quiet', undefined],
+        ['Gone', 'there'],
+      ]);
+    });
+  });
 });

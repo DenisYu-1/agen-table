@@ -2,7 +2,7 @@ import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, test } from './fixtures.ts';
 
-test('one round of the Cross-check: told on opening, files shown, copied here', async ({ page, server }) => {
+test('the Cross-check: told on opening, files shown, copied here, then remembered and reset', async ({ page, server }) => {
   // Another install on this machine, as it records itself.
   const theirs = join(server.homeDir, 'other-data');
   const registry = join(server.homeDir, '.agentable', 'stores.json');
@@ -45,10 +45,27 @@ test('one round of the Cross-check: told on opening, files shown, copied here', 
 
     await expect(dialog).toContainText('No differences.');
     await dialog.getByRole('button', { name: 'Close' }).click();
-    await expect(page.getByRole('list', { name: 'Saved connections' })).toContainText('Their shop');
+    const saved = page.getByRole('list', { name: 'Saved connections' });
+    await expect(saved).toContainText('Their shop');
+
+    await page.getByRole('button', { name: 'Cross-check', exact: true }).click();
+    const newest = dialog.getByRole('checkbox', { name: 'Always take the newest' });
+    await newest.click();
+    await expect(newest).toBeChecked();
+    const renamed = { ...shop, name: 'Renamed shop', updatedAt: '2999-01-01T00:00:00.000Z' };
+    writeFileSync(join(theirs, 'connections.json'), JSON.stringify({ version: 1, connections: [renamed] }));
+    await page.reload();
+    await expect(page.getByText('1 copied as you chose', { exact: true })).toBeVisible();
+    await expect(saved).toContainText('Renamed shop');
+
+    await page.getByRole('button', { name: 'Cross-check', exact: true }).click();
+    await dialog.getByRole('button', { name: 'Reset remembered choices' }).click();
+    await expect(newest).not.toBeChecked();
+    await expect(dialog.getByRole('button', { name: 'Reset remembered choices' })).toBeHidden();
   } finally {
     writeFileSync(registry, JSON.stringify(own));
     rmSync(theirs, { recursive: true, force: true });
     rmSync(join(server.dataDir, 'connections.json'), { force: true });
+    rmSync(join(server.dataDir, 'cross-check.json'), { force: true });
   }
 });

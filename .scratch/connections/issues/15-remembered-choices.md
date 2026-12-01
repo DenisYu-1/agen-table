@@ -1,6 +1,6 @@
 # 15: Remembered Cross-check choices
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/connections/spec.md` (stories 26, 27, 29). ADR 0002.
 
@@ -8,9 +8,9 @@ Spec: `.scratch/connections/spec.md` (stories 26, 27, 29). ADR 0002.
 
 **Blocked by:** 14.
 
-- [ ] "Take newest" uses `updatedAt`; "never ask" is per item
-- [ ] Turning Read-only connection off, weakening Confirm writes or lowering the Tier always asks, whatever was remembered
-- [ ] A deletion is never applied by a remembered choice
-- [ ] A remembered choice never sends a password to a changed endpoint
-- [ ] Remembered choices can be reset
-- [ ] Server tests cover each loosening case
+- [x] "Take newest" uses `updatedAt`; "never ask" is per item
+- [x] Turning Read-only connection off, weakening Confirm writes or lowering the Tier always asks, whatever was remembered
+- [x] A deletion is never applied by a remembered choice
+- [x] A remembered choice never sends a password to a changed endpoint
+- [x] Remembered choices can be reset
+- [x] Server tests cover each loosening case
