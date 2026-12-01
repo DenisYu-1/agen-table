@@ -1,6 +1,6 @@
 # 05: Console: run one statement
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/workbench/spec.md` (stories 6, 7 (part), 8 (highlighting), 10 (part)). Design board: "Workbench · console, grid, assistant".
 
@@ -8,12 +8,12 @@ Spec: `.scratch/workbench/spec.md` (stories 6, 7 (part), 8 (highlighting), 10 (p
 
 **Blocked by:** 02.
 
-- [ ] Editor is CodeMirror 6 with `@codemirror/lang-sql`
-- [ ] Each Console has its own database session, closed with its tab
-- [ ] NULL, big integers, decimals, binary and time zones keep their database meaning over the wire; they are not forced into JavaScript numbers or local dates
-- [ ] Columns keep their order and duplicate names
-- [ ] A write reports affected rows
-- [ ] A database error is shown with the database's message
-- [ ] A Read-only connection rejects writes from a Console
-- [ ] Confirm writes is not enforced yet (ticket 09)
-- [ ] Driver contract tests cover types on every Engine; e2e per Engine: run
+- [x] Editor is CodeMirror 6 with `@codemirror/lang-sql`
+- [x] Each Console has its own database session, closed with its tab
+- [x] NULL, big integers, decimals, binary and time zones keep their database meaning over the wire; they are not forced into JavaScript numbers or local dates
+- [x] Columns keep their order and duplicate names
+- [x] A write reports affected rows
+- [x] A database error is shown with the database's message
+- [x] A Read-only connection rejects writes from a Console
+- [x] Confirm writes is not enforced yet (ticket 09)
+- [x] Driver contract tests cover types on every Engine; e2e per Engine: run

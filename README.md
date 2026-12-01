@@ -18,7 +18,7 @@ Each release carries `agentable-<version>.tgz`:
 
 ## Develop
 
-Needs Node 22.13 or later, pnpm, Docker and Google Chrome.
+Needs Node 22.16 or later, pnpm, Docker and Google Chrome.
 
 ```sh
 pnpm install

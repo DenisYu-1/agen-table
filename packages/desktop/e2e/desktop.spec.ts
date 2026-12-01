@@ -95,6 +95,21 @@ test("the policy blocks nothing of the app's own", async ({ page }) => {
   await page.reload();
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'Dark' }).click();
+  // The editor brings styles of its own, which the policy would refuse as a `<style>` element or attribute.
+  await page.evaluate(
+    (path) =>
+      fetch(path, { method: 'POST', headers: { 'x-agentable-token': sessionStorage.getItem('agentable-token')! } }),
+    API_PATHS.sample,
+  );
+  await page.getByRole('button', { name: /^Back/ }).click();
+  await page.getByRole('button', { name: 'Workbench', exact: true }).click();
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'SQL' });
+  await editor.fill('SELECT 1 AS one');
+  await editor.press('ControlOrMeta+Enter');
+  await expect(page.getByRole('table', { name: 'Result' })).toContainText('one');
+  await expect(editor).toHaveCSS('white-space', 'pre');
+  expect(await editor.evaluate((element) => getComputedStyle(element).fontFamily)).toContain('JetBrains Mono');
   await page.evaluate(() => Promise.all([...document.fonts].map((font) => font.load())));
   expect(complaints).toEqual([]);
 });

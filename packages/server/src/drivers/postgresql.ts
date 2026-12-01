@@ -1,6 +1,6 @@
 import type { Duplex } from 'node:stream';
 import type { ConnectionOptions } from 'node:tls';
-import { safetyOf } from '@agentable/shared';
+import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
 import pg from 'pg';
 import { byName, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { postgresqlObjects } from './postgresqlObjects.ts';
@@ -16,10 +16,33 @@ const asSocket = (stream: Duplex) =>
     unref: () => {},
   });
 
+/** The type ids of numbers: int8, int2, int4, oid, float4, float8, money, numeric. */
+const NUMBERS = new Set([20, 21, 23, 26, 700, 701, 790, 1700]);
+const BYTEA = 17;
+/** Every value as the server wrote it, for one statement: pg's own parsers are shared with whoever else uses pg. */
+const AS_WRITTEN = { getTypeParser: () => (text: string) => text };
+
+type Row = (string | null)[];
+
+function resultOf({ fields, rows, rowCount }: pg.QueryArrayResult<Row>): StatementResult {
+  if (!fields.length) return rowCount === null ? {} : { affected: rowCount };
+  return {
+    columns: fields.map(({ name, dataTypeID }) => ({ name, ...(NUMBERS.has(dataTypeID) && { numeric: true }) })),
+    rows: rows.map((row) =>
+      row.map((value, at): Value => {
+        // `\x…` unless the session says to write bytes the old way.
+        if (fields[at]!.dataTypeID !== BYTEA || !value?.startsWith('\\x')) return value;
+        return { hex: value.slice(2) };
+      }),
+    ),
+  };
+}
+
 export const postgresql: Driver<ServerTarget> = {
   capabilities: { schemas: true, triggers: true, events: false, routines: true, grants: true, tls: true, ssh: true },
   async connect(target, { password, timeoutMs, queryTimeoutMs, stream }) {
     const { host, port, user, database } = target;
+    let lost = false;
     const open = async (tls: ConnectionOptions | false) => {
       const through = stream && asSocket(await stream());
       const client = new pg.Client({
@@ -39,7 +62,7 @@ export const postgresql: Driver<ServerTarget> = {
         query_timeout: queryTimeoutMs,
       });
       // A connection lost later fails the next question; without a listener it would end the process.
-      client.on('error', () => {});
+      client.on('error', () => (lost = true));
       try {
         await client.connect();
       } catch (error) {
@@ -51,6 +74,9 @@ export const postgresql: Driver<ServerTarget> = {
     // pg gives this refusal no code.
     const declined = (error: unknown) => (error as Error).message === 'The server does not support SSL connections';
     const client = await withTls(target, declined, open);
+    // An attempt given up for another one may have left its mark.
+    lost = false;
+    client.on('end', () => (lost = true));
     const { readOnly } = safetyOf(target);
     if (readOnly) {
       try {
@@ -61,21 +87,30 @@ export const postgresql: Driver<ServerTarget> = {
       }
     }
     const inTurn = oneAtATime();
+    /** One statement of the user's, kept from writing on a Read-only connection. */
+    const statement = <T>(ask: () => Promise<T>): Promise<T> =>
+      inTurn(async () => {
+        // Rolled back afterwards, so that nothing a statement set or wrote outlives it.
+        if (readOnly) await client.query('BEGIN TRANSACTION READ ONLY');
+        try {
+          return await ask();
+        } finally {
+          if (readOnly) await client.query('ROLLBACK').catch(() => {});
+        }
+      });
     const listed = (sql: string, values: string[] = []) => inTurn(async () => (await client.query(sql, values)).rows);
     return {
       tls: tlsVersion(client),
       serverVersion: async () => String((await client.query('SHOW server_version')).rows[0].server_version),
+      // The extended protocol takes one statement only; the simple one would run `a; b`.
       query: (sql) =>
-        inTurn(async () => {
-          // Rolled back afterwards, so that nothing a statement set or wrote outlives it.
-          if (readOnly) await client.query('BEGIN TRANSACTION READ ONLY');
-          try {
-            // The extended protocol takes one statement only; the simple one would run `a; b`.
-            return (await client.query({ text: sql, queryMode: 'extended' } as pg.QueryConfig)).rows;
-          } finally {
-            if (readOnly) await client.query('ROLLBACK').catch(() => {});
-          }
+        statement(async () => (await client.query({ text: sql, queryMode: 'extended' } as pg.QueryConfig)).rows),
+      run: (sql) =>
+        statement(async () => {
+          const config = { text: sql, queryMode: 'extended', rowMode: 'array' as const, types: AS_WRITTEN };
+          return resultOf(await client.query<Row>(config));
         }),
+      lost: () => lost,
       schemas: async () =>
         schemasFrom(
           await listed(

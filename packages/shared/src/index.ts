@@ -48,6 +48,12 @@ export const API_PATHS = {
   explorerObjects: '/api/explorer/objects',
   /** The same with `&schema=<name>&table=<name>` answers a `TableStructure`. */
   explorerTable: '/api/explorer/table',
+  /**
+   * The Consoles' sessions, one for each Console that has run something. `DELETE <this>?console=<id>` closes one.
+   */
+  consoles: '/api/consoles',
+  /** `POST` a `ConsoleRunRequest`, which answers a `ConsoleRunResult`. */
+  consoleRun: '/api/consoles/run',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -626,3 +632,36 @@ export interface CrossCheckOutcome extends PasswordOutcome {
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */
 export const AGENTABLE_STORE = { id: 'agentable', label: 'Agentable', projectFolder: '.agentable' };
+
+/**
+ * One value, as the database wrote it: text, so that no number, date or time zone changes on the way. `null`
+ * is NULL, and bytes are in hex.
+ */
+export type Value = string | null | { hex: string };
+
+export interface ResultColumn {
+  name: string;
+  /** It holds numbers. */
+  numeric?: true;
+}
+
+/** What a statement answered: rows, or how many rows it affected, where the Engine says. */
+export type StatementResult = { columns: ResultColumn[]; rows: Value[][] } | { affected?: number };
+
+/** One statement that was run: what it answered, or the database's message, and how long it took. */
+export type RunOutcome = { ms: number } & (StatementResult | { error: string });
+
+/**
+ * SQL to run in a Console. `console` is the id its page gave it: the first run opens a session of its own for
+ * the Connection, and later runs use it.
+ */
+export type ConsoleRunRequest = ConnectionRef & ConnectAnswers & { console: string; sql: string };
+
+/** Either it ran, or the user has to be asked for what the questions say. */
+export interface ConsoleRunResult extends ConnectQuestions {
+  /** Of the Console's session, as the server says it. */
+  serverVersion?: string;
+  outcome?: RunOutcome;
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
+}

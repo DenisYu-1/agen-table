@@ -1,7 +1,7 @@
 import { once } from 'node:events';
 import { Worker } from 'node:worker_threads';
-import { safetyOf } from '@agentable/shared';
-import { byName, oneAtATime, type Driver, type FileTarget } from './driver.ts';
+import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
+import { byName, hex, oneAtATime, type Driver, type FileTarget } from './driver.ts';
 import { checkFile } from './file.ts';
 import { sqliteObjects } from './sqliteObjects.ts';
 
@@ -16,15 +16,63 @@ const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
 const database = new DatabaseSync(workerData.file, { readOnly: workerData.readOnly });
 // Opening reads nothing: this fails on a file that is not a database.
 database.prepare('PRAGMA schema_version').get();
-parentPort.on('message', ({ sql, params }) => {
+const changed = () => database.prepare('SELECT total_changes() AS total').get().total;
+// What may follow the one statement: space, comments and semicolons. Written for a template literal.
+const nothing = /^(?:\\s|;|--[^\\n]*|\\/\\*[\\s\\S]*?(?:\\*\\/|$))*$/;
+function run(sql) {
+  const statement = database.prepare(sql);
+  // prepare() takes the first statement and says nothing about the rest.
+  const first = statement.sourceSQL;
+  if (!nothing.test(sql.slice(sql.indexOf(first) + first.length))) {
+    throw new Error('only one statement can be run at a time');
+  }
+  statement.setReadBigInts(true);
+  const columns = statement.columns().map(({ name }) => name);
+  if (columns.length) {
+    statement.setReturnArrays(true);
+    return { columns, rows: statement.all() };
+  }
+  const before = changed();
+  const { changes } = statement.run();
+  // 'changes' still counts an earlier write after a statement that writes no rows.
+  return { affected: changed() === before ? 0 : Number(changes) };
+}
+parentPort.on('message', ({ sql, params, whole }) => {
   try {
-    parentPort.postMessage({ rows: database.prepare(sql).all(...params) });
+    parentPort.postMessage(whole ? { ran: run(sql) } : { rows: database.prepare(sql).all(...params) });
   } catch (error) {
     parentPort.postMessage({ error: error.message });
   }
 });
 parentPort.postMessage('open');
 `;
+
+/** What the worker's `run` answers. */
+type Ran = { columns: string[]; rows: unknown[][] } | { affected: number };
+
+/** A value written so that its type shows: a real keeps its point. */
+function valueOf(value: unknown): Value {
+  if (value === null) return null;
+  if (value instanceof Uint8Array) return hex(value);
+  if (typeof value !== 'number') return String(value);
+  if (!Number.isFinite(value)) return value > 0 ? 'Inf' : '-Inf';
+  const written = String(value);
+  return /[.e]/.test(written) ? written : `${written}.0`;
+}
+
+/** SQLite types values, not columns: a column holds numbers if all it holds here are. */
+function resultOf(ran: Ran): StatementResult {
+  if (!('columns' in ran)) return ran;
+  const { columns, rows } = ran;
+  const numeric = (at: number) => {
+    const held = rows.map((row) => row[at]).filter((value) => value !== null);
+    return held.length > 0 && held.every((value) => typeof value === 'number' || typeof value === 'bigint');
+  };
+  return {
+    columns: columns.map((name, at) => ({ name, ...(numeric(at) && { numeric: true }) })),
+    rows: rows.map((row) => row.map(valueOf)),
+  };
+}
 
 export const sqlite: Driver<FileTarget> = {
   capabilities: {
@@ -44,6 +92,8 @@ export const sqlite: Driver<FileTarget> = {
     const worker = new Worker(WORKER, { eval: true, workerData: { file, readOnly } });
     // An error between two questions would otherwise end the process.
     worker.on('error', () => {});
+    let lost = false;
+    worker.on('exit', () => (lost = true));
     // A terminated worker says nothing more to what waits for it.
     const closed = new AbortController();
     /** The worker's next message; its error, closing, or silence for too long throws and ends it. */
@@ -59,16 +109,20 @@ export const sqlite: Driver<FileTarget> = {
     };
     await answer(timeoutMs);
     const inTurn = oneAtATime();
-    const query = (sql: string, params: string[] = []) =>
+    /** Sends the worker one message, and answers what it says to it. */
+    const ask = <T>(message: object) =>
       inTurn(async () => {
         const answered = answer(queryTimeoutMs);
-        worker.postMessage({ sql, params });
-        const { rows, error } = (await answered) as { rows?: unknown[]; error?: string };
-        if (!rows) throw new Error(error);
-        return rows;
+        worker.postMessage(message);
+        const said = (await answered) as T & { error?: string };
+        if (said.error !== undefined) throw new Error(said.error);
+        return said;
       });
+    const query = async (sql: string, params: string[] = []) => (await ask<{ rows: unknown[] }>({ sql, params })).rows;
     return {
       query: (sql) => query(sql),
+      run: async (sql) => resultOf((await ask<{ ran: Ran }>({ sql, whole: true })).ran),
+      lost: () => lost,
       // The one database opened; another cannot be attached from here.
       schemas: async () => [{ name: 'main', isDefault: true }],
       tables: async (schema) =>

@@ -1,11 +1,14 @@
 import type { ConnectionRef, ProjectConnections } from '@agentable/shared';
-import { Database, Settings } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Database, Settings, SquareTerminal } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import type { FetchJson } from '../api.ts';
 import { ConnectionSwitcher } from '../components/ConnectionSwitcher.tsx';
 import { ConnectQuestionDialogs } from '../components/ConnectQuestionDialogs.tsx';
+import { ConsoleTabs } from '../components/ConsoleTabs.tsx';
+import { ConsoleView } from '../components/ConsoleView.tsx';
 import { ExplorerTree } from '../components/ExplorerTree.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
+import { useConsoles, type ConsoleTab } from '../consoles.ts';
 import { versionLabel } from '../engines.ts';
 import { nodeId, useExplorer } from '../explorer.ts';
 import { keyOf, type Item } from '../home.ts';
@@ -52,6 +55,47 @@ export function WorkbenchPage(props: Props) {
     select(nodeId(item.key));
   };
 
+  const consoles = useConsoles();
+  /** The version each Console's own session said, by its tab's id. */
+  const [versions, setVersions] = useState<Record<string, string>>({});
+  const itemOf = ({ connection }: ConsoleTab) =>
+    items.find(({ key }) => key === keyOf(connection.id, connection.project));
+  const newConsole =
+    current && (() => consoles.open({ id: current.connection.id, project: current.project?.path }));
+  // The Console on screen makes its Connection the current one.
+  const showConsole = (tab: ConsoleTab) => {
+    consoles.show(tab.id);
+    setChosen(keyOf(tab.connection.id, tab.connection.project));
+  };
+  const closeConsole = (tab: ConsoleTab) => {
+    const left = consoles.tabs.filter(({ id }) => id !== tab.id);
+    const next = left[Math.min(consoles.tabs.indexOf(tab), left.length - 1)];
+    if (tab === consoles.active && next) showConsole(next);
+    consoles.close(tab.id);
+  };
+  const shortcut = useRef(newConsole);
+  useEffect(() => {
+    shortcut.current = newConsole;
+  });
+  useEffect(() => {
+    if (!shown) return;
+    const onKey = (event: KeyboardEvent) => {
+      const { target, key, shiftKey, metaKey, ctrlKey } = event;
+      if (key.toLowerCase() !== 'l' || !shiftKey || !(metaKey || ctrlKey)) return;
+      // Keys pressed elsewhere on a host's page are the host's.
+      if (target !== document.body && !(target as Element).closest?.('.agentable')) return;
+      if ((target as Element).closest?.('dialog')) return;
+      event.preventDefault();
+      shortcut.current?.();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [shown]);
+
+  const activeHere =
+    consoles.active && current && itemOf(consoles.active)?.key === current.key ? consoles.active : undefined;
+  const serverVersion = live?.serverVersion ?? (activeHere && versions[activeHere.id]);
+
   return (
     <div className={shown ? 'flex min-h-0 flex-1 flex-col' : undefined} hidden={!shown}>
       <div className="envbar" data-color={current?.connection.color} />
@@ -89,7 +133,17 @@ export function WorkbenchPage(props: Props) {
         {panel && (
           <aside aria-label="Explorer" className="flex min-h-0 w-[276px] flex-none flex-col border-r border-divider">
             <div className="panelhead">
-              <span className="cap pl-1">Explorer</span>
+              <span className="cap flex-1 pl-1">Explorer</span>
+              <button
+                type="button"
+                className="ib"
+                aria-label="New console"
+                title="New console (⇧⌘L)"
+                disabled={!newConsole}
+                onClick={newConsole}
+              >
+                <SquareTerminal size={14} strokeWidth={1.5} aria-hidden />
+              </button>
             </div>
             {problem && (
               <p role="alert" className="banner-danger m-2">
@@ -108,18 +162,44 @@ export function WorkbenchPage(props: Props) {
             <ExplorerTree explorer={explorer} />
           </aside>
         )}
-        <main className="flex min-w-[300px] flex-1 flex-col items-center justify-center gap-1 p-4 text-center">
-          <h1 className="h m-0 text-[22px]">Nothing open</h1>
-          <p className="help m-0">Connect in the explorer to see what is in a database.</p>
+        <main className="flex min-h-0 min-w-[300px] flex-1 flex-col">
+          {consoles.tabs.length > 0 && (
+            <ConsoleTabs
+              tabs={consoles.tabs}
+              active={consoles.active}
+              itemOf={itemOf}
+              onShow={showConsole}
+              onClose={closeConsole}
+              onNew={newConsole}
+            />
+          )}
+          {consoles.tabs.map((tab) => (
+            <ConsoleView
+              key={tab.id}
+              fetchJson={fetchJson}
+              tab={tab}
+              item={itemOf(tab)}
+              shown={shown && tab === consoles.active}
+              onConnected={(version) => setVersions((now) => ({ ...now, [tab.id]: version }))}
+            />
+          ))}
+          {!consoles.tabs.length && (
+            <div className="flex flex-1 flex-col items-center justify-center gap-1 p-4 text-center">
+              <h1 className="h m-0 text-[22px]">Nothing open</h1>
+              <p className="help m-0">
+                Connect in the explorer to see what is in a database, or press ⇧⌘L for a console.
+              </p>
+            </div>
+          )}
         </main>
       </div>
 
       <footer className="statusbar">
         {current && (
           <span className="flex items-center gap-1.5">
-            <span className={`dot${live ? ' live' : ''}`} aria-hidden />
+            <span className={`dot${serverVersion ? ' live' : ''}`} aria-hidden />
             {current.connection.name} ·{' '}
-            {live ? versionLabel(current.connection.engine, live.serverVersion) : 'not connected'}
+            {serverVersion ? versionLabel(current.connection.engine, serverVersion) : 'not connected'}
           </span>
         )}
         <span className="flex-1" />
