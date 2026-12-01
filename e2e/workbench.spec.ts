@@ -385,7 +385,7 @@ for (const engine of ENGINES) {
 test('the filter narrows the tree to the tables that match', async ({ page, request, server, databases }) => {
   await furnish('sqlite', databases);
   await connectShop(page, request, server, 'sqlite', databases);
-  const filter = page.getByRole('searchbox', { name: 'Filter tables' });
+  const filter = page.getByRole('searchbox', { name: 'Filter' });
   // What is closed opens for the filter.
   await item(page, 'main').click();
   await page.keyboard.press('ArrowLeft');
@@ -398,9 +398,14 @@ test('the filter narrows the tree to the tables that match', async ({ page, requ
   await expect(item(page, 'views')).toBeHidden();
   await expect(item(page, 'tables')).toHaveAccessibleDescription('1');
 
+  // Views and the other objects match too.
+  await filter.fill('WBO_VIEW');
+  await expect(item(page, 'wbo_view')).toBeVisible();
+  await expect(item(page, 'wbo_parents')).toBeHidden();
+
   await filter.fill('no such table');
   await expect(item(page, 'main')).toBeHidden();
-  await expect(tree(page)).toContainText('No tables match');
+  await expect(tree(page)).toContainText('Nothing matches');
 
   await filter.fill('');
   await expect(item(page, 'main')).toHaveAttribute('aria-expanded', 'false');

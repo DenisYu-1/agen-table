@@ -15,6 +15,7 @@ import { ConnectQuestionDialogs } from '../components/ConnectQuestionDialogs.tsx
 import { ConsoleTabs } from '../components/ConsoleTabs.tsx';
 import { ConsoleView } from '../components/ConsoleView.tsx';
 import { Dialog } from '../components/Dialog.tsx';
+import { TierTag } from '../components/Safety.tsx';
 import { ExplorerTree } from '../components/ExplorerTree.tsx';
 import { GoTo } from '../components/GoTo.tsx';
 import { HistoryList } from '../components/HistoryList.tsx';
@@ -34,6 +35,9 @@ const PANELS = [
   { id: 'history', title: 'History', Icon: History },
 ] as const;
 
+/** What names the Connection of an Item, and the Project it is in. */
+const refOf = ({ connection, project }: Item): ConnectionRef => ({ id: connection.id, project: project?.path });
+
 /** A call to show the workbench, on one Connection or as it was left. A new object each time. */
 export interface WorkbenchRequest {
   on?: ConnectionRef;
@@ -50,11 +54,13 @@ interface Props {
   onSettings: () => void;
   onToggleTheme: () => void;
   onNew: (projects: ProjectConnections[]) => void;
+  /** Told how many Consoles have a transaction open, whenever that changes. */
+  onTransactions?: (count: number) => void;
 }
 
 /** The design's workbench: the explorer beside what is being worked on. */
 export function WorkbenchPage(props: Props) {
-  const { fetchJson, status, shown, request, onHome, onSettings, onToggleTheme, onNew } = props;
+  const { fetchJson, status, shown, request, onHome, onSettings, onToggleTheme, onNew, onTransactions } = props;
   /** Go to is open. */
   const [searching, setSearching] = useState(false);
   const explorer = useExplorer(fetchJson, shown, shown && searching);
@@ -89,7 +95,7 @@ export function WorkbenchPage(props: Props) {
     items.find(({ key }) => key === keyOf(connection.id, connection.project));
   const newConsole =
     consoles.loaded && current
-      ? () => consoles.open({ id: current.connection.id, project: current.project?.path })
+      ? () => consoles.open(refOf(current))
       : undefined;
   /** A Saved query says nothing of where to run it: it opens on the current Connection. */
   const openSaved =
@@ -97,7 +103,7 @@ export function WorkbenchPage(props: Props) {
       ? (query: SavedQueryRef) => {
           setOpenFailure(undefined);
           readSavedQuery(fetchJson, query).then(
-            ({ text }) => consoles.open({ id: current.connection.id, project: current.project?.path }, text, query),
+            ({ text }) => consoles.open(refOf(current), text, query),
             (error) => {
               setOpenFailure(errorText(error));
               // Where it is said, if Go to was asked with that panel put away.
@@ -107,23 +113,30 @@ export function WorkbenchPage(props: Props) {
           );
         }
       : undefined;
-  /** An entry opens on the Connection it ran on, or when that is gone on the current one. */
+  /** An entry whose Connection is gone: it opens on the current one only once the user agrees. */
+  const [elsewhere, setElsewhere] = useState<{ entry: HistoryEntry; on: ConnectionRef }>();
+  const openOn = ({ id }: HistoryEntry, on: ConnectionRef) => {
+    setElsewhere(undefined);
+    setOpenFailure(undefined);
+    readHistoryEntry(fetchJson, id).then(
+      ({ sql }) => {
+        consoles.open(on, sql);
+        setChosen(keyOf(on.id, on.project));
+      },
+      (error) => {
+        setOpenFailure(errorText(error));
+        history.reload();
+      },
+    );
+  };
+  /** An entry opens on the Connection it ran on; when that is gone, the user is asked about the current one. */
   const openEntry =
     consoles.loaded && current
-      ? ({ id, connection }: HistoryEntry) => {
-          setOpenFailure(undefined);
+      ? (entry: HistoryEntry) => {
+          const { connection } = entry;
           const there = items.some(({ key }) => key === keyOf(connection.id, connection.project));
-          const on = there ? connection : { id: current.connection.id, project: current.project?.path };
-          readHistoryEntry(fetchJson, id).then(
-            ({ sql }) => {
-              consoles.open(on, sql);
-              setChosen(keyOf(on.id, on.project));
-            },
-            (error) => {
-              setOpenFailure(errorText(error));
-              history.reload();
-            },
-          );
+          if (there) openOn(entry, connection);
+          else setElsewhere({ entry, on: refOf(current) });
         }
       : undefined;
   /** What each Console has open, by its tab's id. */
@@ -137,6 +150,10 @@ export function WorkbenchPage(props: Props) {
       return next;
     });
   const inTransaction = new Set(Object.keys(transactions));
+  // A host that unmounts the app rolls these back, which nothing here can stop: it is told, to guard its own way out.
+  const open = inTransaction.size;
+  useEffect(() => onTransactions?.(open), [onTransactions, open]);
+  useEffect(() => () => onTransactions?.(0), [onTransactions]);
   /** The ids of those with one, as one text: what the effect below depends on. */
   const uncommitted = [...inTransaction].join(' ');
   // Quitting, or closing the page, asks first. Left all the same, the sessions are closed, which rolls back:
@@ -412,6 +429,29 @@ export function WorkbenchPage(props: Props) {
           onConnection={switchTo}
           onClose={() => setSearching(false)}
         />
+      )}
+
+      {shown && elsewhere && current && (
+        <Dialog aria-label="Open on another connection?" onClose={() => setElsewhere(undefined)}>
+          <div className="flex flex-col gap-3">
+            <h2 className="h m-0 text-[20px]">Open on another connection?</h2>
+            <p className="m-0">
+              The connection this ran on, <strong>{elsewhere.entry.connectionName}</strong>, is gone. Open it on{' '}
+              <strong>{current.connection.name}</strong>?
+            </p>
+            <p className="m-0 flex items-center gap-2">
+              <TierTag tier={safetyOf(current.connection).tier} />
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className="btn" onClick={() => setElsewhere(undefined)}>
+                Cancel
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => openOn(elsewhere.entry, elsewhere.on)}>
+                Open on {current.connection.name}
+              </button>
+            </div>
+          </div>
+        </Dialog>
       )}
 
       {shown && closing && (

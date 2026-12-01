@@ -89,13 +89,13 @@ for (const engine of ENGINES) {
 
     if (engine !== 'postgresql') return;
     // In a schema nobody has opened, and under a filter that would not show it.
-    await page.getByRole('searchbox', { name: 'Filter tables' }).fill('nothing such');
+    await page.getByRole('searchbox', { name: 'Filter' }).fill('nothing such');
     await goTo(page, 'goto_far.goto_h');
     await expect(options(page)).toHaveText(['goto_hiddenShop · goto_far']);
     await page.keyboard.press('Enter');
     await expect(item(page, 'goto_hidden')).toHaveAttribute('aria-selected', 'true');
     await expect(item(page, 'goto_hidden')).toBeFocused();
-    await expect(page.getByRole('searchbox', { name: 'Filter tables' })).toHaveValue('');
+    await expect(page.getByRole('searchbox', { name: 'Filter' })).toHaveValue('');
   });
 }
 
