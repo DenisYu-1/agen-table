@@ -193,6 +193,36 @@ describe('the explorer', () => {
     expect((await connect('nothing')).status).toBe(404);
   });
 
+  const objects = (id: string, kind: string, schema = 'main') =>
+    call(`${API_PATHS.explorerObjects}?${new URLSearchParams({ id, schema, kind })}`);
+
+  it('lists views, and says what a table is made of, once until it is disconnected', async () => {
+    const id = await lite();
+    await connect(id);
+    const of = new URLSearchParams({ id, schema: 'main', table: 'orders' });
+    const table = () => call(`${API_PATHS.explorerTable}?${of}`);
+    expect((await objects(id, 'views')).body).toEqual([]);
+    const columns = [{ name: 'id', type: 'INTEGER', nullable: true }];
+    expect((await table()).body).toMatchObject({ columns, keys: [], triggers: [] });
+    await databases.query('sqlite', 'CREATE VIEW recent AS SELECT id FROM orders');
+    try {
+      expect((await objects(id, 'views')).body).toEqual([]);
+      await disconnect(id);
+      await connect(id);
+      expect((await objects(id, 'views')).body).toEqual([{ name: 'recent' }]);
+    } finally {
+      await databases.query('sqlite', 'DROP VIEW recent');
+    }
+  });
+
+  it('says what the Engine does not have, and takes no other kind', async () => {
+    const id = await lite();
+    await connect(id);
+    expect(await objects(id, 'events')).toMatchObject({ status: 404, body: { message: 'This Engine has no events' } });
+    expect((await objects(id, 'close')).status).toBe(400);
+    expect((await call(`${API_PATHS.explorerTable}?id=${id}&schema=main`)).status).toBe(400);
+  });
+
   it('takes only text for what names a Connection and a schema', async () => {
     expect((await call(API_PATHS.explorer, 'POST', { id: 1 })).status).toBe(400);
     expect((await call(API_PATHS.explorerTables + '?id=a')).status).toBe(400);
