@@ -4,6 +4,7 @@ import {
   type CrossCheckChoice,
   type CrossCheckOutcome,
   type CrossCheckRequest,
+  type CrossCheckSettings,
   type Difference,
   type FilesToAllow,
 } from '@agentable/shared';
@@ -25,11 +26,23 @@ export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
   const [result, setResult] = useState<Result>();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
+  /** What was done without asking, since the page was opened. */
+  const [taken, setTaken] = useState<string[]>([]);
+  const changed = useRef(onChanged);
+  useEffect(() => {
+    changed.current = onChanged;
+  });
 
   const check = useCallback(
     () =>
       fetchJson(API_PATHS.crossCheck).then(
-        (result) => setResult(result as Result),
+        (answer) => {
+          const result = answer as Result;
+          setResult(result);
+          if (!result.taken.length) return;
+          setTaken((before) => [...before, ...result.taken]);
+          changed.current();
+        },
         (reason) => setError(errorText(reason)),
       ),
     [fetchJson],
@@ -46,7 +59,9 @@ export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
       <span aria-live="polite" className="help">
         {count
           ? `${count} difference${count === 1 ? '' : 's'} with ${stores}`
-          : !!result?.notices.length && 'Not everything could be compared'}
+          : taken.length
+            ? `${taken.length} copied as you chose`
+            : !!result?.notices.length && 'Not everything could be compared'}
       </span>
       <button
         type="button"
@@ -63,6 +78,7 @@ export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
         <CrossCheckDialog
           fetchJson={fetchJson}
           result={result}
+          taken={taken}
           error={error}
           onError={setError}
           // Reading the Connections anew compares them anew.
@@ -77,6 +93,7 @@ export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
 function CrossCheckDialog({
   fetchJson,
   result,
+  taken,
   error,
   onError,
   onDone,
@@ -84,6 +101,7 @@ function CrossCheckDialog({
 }: {
   fetchJson: FetchJson;
   result?: Result;
+  taken: string[];
   error: string;
   onError: (error: string) => void;
   onDone: () => void;
@@ -115,6 +133,18 @@ function CrossCheckDialog({
       .finally(() => setBusy(false));
   };
 
+  /** Changes what is remembered; comparing anew then does what it says. */
+  const remember = (method: 'PUT' | 'DELETE', body?: CrossCheckSettings) => {
+    onError('');
+    setBusy(true);
+    fetchJson(API_PATHS.crossCheck, { method, body })
+      .catch((reason) => onError(errorText(reason)))
+      .finally(() => {
+        setBusy(false);
+        onDone();
+      });
+  };
+
   const wanted = asking?.difference.there?.connection;
 
   return (
@@ -130,6 +160,28 @@ function CrossCheckDialog({
           Cross-check
         </h2>
         <p className="help m-0">Compared with the other Stores on this machine. Nothing changes until you choose.</p>
+        {result && (
+          <div className="flex flex-col gap-1">
+            <label className="flex items-center gap-2">
+              <input
+                type="checkbox"
+                checked={result.takeNewest}
+                disabled={busy}
+                onChange={(event) => remember('PUT', { takeNewest: event.target.checked })}
+              />
+              Always take the newest
+            </label>
+            <span className="help">
+              You are still asked about additions and deletions, and about what would loosen safety or send a password
+              somewhere else.
+            </span>
+          </div>
+        )}
+        {taken.map((done, index) => (
+          <p key={index} role="status" className="help m-0">
+            {done}
+          </p>
+        ))}
         {result?.notices.map((notice) => (
           <p key={notice} role="alert" className="banner-warn m-0">
             {notice}
@@ -149,7 +201,12 @@ function CrossCheckDialog({
             ))}
           </ul>
         )}
-        <div className="flex justify-end">
+        <div className="flex flex-wrap justify-end gap-2">
+          {result?.remembered && (
+            <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => remember('DELETE')}>
+              Reset remembered choices
+            </button>
+          )}
           <button type="button" className="btn" onClick={onClose}>
             Close
           </button>
@@ -234,6 +291,9 @@ function Row({
         ))}
         <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChoose(difference, 'keep')}>
           Keep different
+        </button>
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChoose(difference, 'never')}>
+          Never ask
         </button>
       </div>
     </li>

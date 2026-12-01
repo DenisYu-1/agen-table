@@ -2,14 +2,21 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {
+  CONFIRM_WRITES,
   safetyOf,
+  TIERS,
+  TLS_MODES,
   type Connection,
   type ConnectionInput,
   type CrossCheck,
   type CrossCheckChoice,
   type CrossCheckOutcome,
   type CrossCheckRequest,
+  type CrossCheckSettings,
   type Difference,
+  type SafetySettings,
+  type TlsSettings,
+  type Engine,
 } from '@agentable/shared';
 import type { FastifyInstance } from 'fastify';
 import type { allowedFilesIn } from './allowedFiles.ts';
@@ -46,6 +53,16 @@ interface Memory {
   seen: string[];
   /** The content hashes, here and there, of what the user chose to keep different. */
   kept: Record<string, string[]>;
+  takeNewest?: boolean;
+  /** How safe each side was when the user chose never to be asked about the two. */
+  never?: Record<string, { here?: Guarded; there?: Guarded }>;
+}
+
+/** What of a Connection says how safe it is. */
+type Guarded = SafetySettings & TlsSettings & { engine: Engine };
+
+function guardedOf(connection: Connection | undefined): Guarded | undefined {
+  return connection && { engine: connection.engine, ...safetyOf(inputOf(connection)) };
 }
 
 function memoryFile(path: string) {
@@ -80,6 +97,26 @@ function contentOf(connection: Connection): string {
   const effective = { ...input, ...safety, ...(input.engine !== 'sqlite' && { tlsMode }) };
   return hashOf(Object.entries(effective).sort(([a], [b]) => a.localeCompare(b)));
 }
+
+/** Whether a Connection that is like `from` is less safe once it is like `to`. */
+function loosens(from: Guarded, to: Guarded): boolean {
+  const [was, is] = [safetyOf(from), safetyOf(to)];
+  // Each list is from the weakest to the strongest.
+  const lower = <T>(order: readonly T[], one: T, other: T) => order.indexOf(one) < order.indexOf(other);
+  return (
+    (was.readOnly && !is.readOnly) ||
+    lower(CONFIRM_WRITES, is.confirmWrites, was.confirmWrites) ||
+    lower(TIERS, is.tier, was.tier) ||
+    (from.engine !== 'sqlite' && to.engine !== 'sqlite' && lower(TLS_MODES, is.tlsMode, was.tlsMode))
+  );
+}
+
+/** Where a Connection's passwords would go, and as whom. */
+const goesTo = (connection: ConnectionInput) => {
+  if (connection.engine === 'sqlite') return connection.engine;
+  const { engine, host, port, user, sshHost, sshPort, sshUser } = connection;
+  return JSON.stringify([engine, host, port, user, sshHost, sshPort, sshUser]);
+};
 
 /** Each Connection with its counterpart in the other list, if it has one: the same id, or else the same name. */
 function matched(mine: Connection[], theirs: Connection[]): [Connection | undefined, Connection | undefined][] {
@@ -159,6 +196,9 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
           if (hashes[0] === hashes[1]) continue;
           const about = JSON.stringify([store.id, project ?? '', one?.id ?? '', other?.id ?? '']);
           if (JSON.stringify(remembered.kept[about]) === JSON.stringify(hashes)) continue;
+          const quiet = remembered.never?.[about];
+          const lessSafe = (was?: Guarded, is?: Connection) => !!was && !!is && loosens(was, inputOf(is));
+          if (quiet && !lessSafe(quiet.here, one) && !lessSafe(quiet.there, other)) continue;
           const deleted =
             !(one && other) && keys.some((key) => seen.has(key)) ? (one ? 'there' : ('here' as const)) : undefined;
           const side = (connection: Connection) => ({
@@ -228,13 +268,67 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
     return passwordProblem ? { passwordProblem } : {};
   }
 
+  /** The side to take over the other without asking, if that was chosen and is safe for this difference. */
+  function newest({ mine, theirs }: Item): 'here' | 'there' | undefined {
+    if (!mine || !theirs) return undefined;
+    const newer = Date.parse(theirs.updatedAt) - Date.parse(mine.updatedAt);
+    if (!newer) return undefined;
+    const [source, target] = newer > 0 ? [theirs, mine] : [mine, theirs];
+    const [from, to] = [inputOf(target), inputOf(source)];
+    if (loosens(from, to) || goesTo(from) !== goesTo(to)) return undefined;
+    return newer > 0 ? 'here' : 'there';
+  }
+
   app.get(path, async (): Promise<CrossCheck> => {
-    const { items, notices } = compare();
-    return { differences: items.map(({ difference }) => difference), notices };
+    const { takeNewest = false, never = {} } = memory.read();
+    const taken: string[] = [];
+    const tried = new Set<string>();
+    let { items, notices } = compare();
+    const failed: string[] = [];
+    while (takeNewest) {
+      // One the user wants no part in is only asked about, if it is there at all.
+      const item = items.find((item) => !tried.has(item.about) && !never[item.about] && newest(item));
+      if (!item) break;
+      tried.add(item.about);
+      const choice = newest(item)!;
+      const { name } = (choice === 'here' ? item.theirs : item.mine)!;
+      try {
+        const { filesToAllow, passwordProblem } = await apply(item, choice);
+        // Nothing was written: the files are shown when the user copies it.
+        if (!filesToAllow) {
+          const done = `“${name}” was ${choice === 'here' ? 'taken from' : 'copied to'} ${item.store.label}.`;
+          taken.push(passwordProblem ? `${done} ${passwordProblem}` : done);
+        }
+      } catch (error) {
+        failed.push(`“${name}” was not taken: ${(error as Error).message}`);
+      }
+      // Anew each time: nothing is done on what has changed in the meantime.
+      ({ items, notices } = compare());
+    }
+    const { kept, never: quiet = {} } = memory.read();
+    return {
+      differences: items.map(({ difference }) => difference),
+      notices: [...notices, ...failed],
+      takeNewest,
+      remembered: takeNewest || Object.keys({ ...kept, ...quiet }).length > 0,
+      taken,
+    };
+  });
+
+  const settings = { type: 'object', required: ['takeNewest'], properties: { takeNewest: { type: 'boolean' } } };
+  app.put<{ Body: CrossCheckSettings }>(path, { schema: { body: settings } }, async (req) => {
+    memory.save({ ...memory.read(), takeNewest: req.body.takeNewest });
+    return {};
   });
 
   const text = { type: 'string' };
-  const choices: CrossCheckChoice[] = ['here', 'there', 'keep'];
+  app.delete(path, async () => {
+    // What was seen in both stays: it is no choice, and without it a deletion would pass for an addition.
+    memory.save({ ...memory.read(), takeNewest: false, kept: {}, never: {} });
+    return {};
+  });
+
+  const choices: CrossCheckChoice[] = ['here', 'there', 'keep', 'never'];
   const body = {
     type: 'object',
     required: ['key', 'choice'],
@@ -245,9 +339,14 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
     // Compared anew: what is done is what was reviewed, or nothing.
     const item = compare().items.find(({ difference }) => difference.key === key);
     if (!item) throw httpError(409, 'The connections have changed. Look at the differences again.');
-    if (choice !== 'keep') return apply(item, choice, allowFiles);
+    if (choice === 'here' || choice === 'there') return apply(item, choice, allowFiles);
     const remembered = memory.read();
-    memory.save({ ...remembered, kept: { ...remembered.kept, [item.about]: item.hashes } });
+    const sides = { here: guardedOf(item.mine), there: guardedOf(item.theirs) };
+    memory.save(
+      choice === 'keep'
+        ? { ...remembered, kept: { ...remembered.kept, [item.about]: item.hashes } }
+        : { ...remembered, never: { ...remembered.never, [item.about]: sides } },
+    );
     return {};
   });
 }

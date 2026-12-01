@@ -26,7 +26,11 @@ export const API_PATHS = {
   sample: '/api/sample',
   /** `GET` the `HomeState`; `PUT` a `HomeChange`, which answers the new one. */
   home: '/api/home',
-  /** `GET` a `CrossCheck`; `POST` a `CrossCheckRequest`, which answers a `CrossCheckOutcome`. */
+  /**
+   * `GET` a `CrossCheck`, which first does what was remembered; `POST` a `CrossCheckRequest`, which answers a
+   * `CrossCheckOutcome`; `PUT` a `CrossCheckSettings`; `DELETE` forgets everything the user chose to have
+   * remembered.
+   */
   crossCheck: '/api/cross-check',
 } as const;
 
@@ -393,10 +397,27 @@ export interface CrossCheck {
   differences: Difference[];
   /** What could not be compared, and why. */
   notices: string[];
+  /** Whether the user chose to always take the newest. */
+  takeNewest: boolean;
+  /** Whether there is a remembered choice to reset. */
+  remembered: boolean;
+  /** What was just done without asking, to be told to the user. */
+  taken: string[];
 }
 
-/** `here`: this Store is made like the other. `there`: the other is made like this one. */
-export type CrossCheckChoice = 'here' | 'there' | 'keep';
+export interface CrossCheckSettings {
+  /**
+   * Of two Connections that differ, the one with the later `updatedAt` is copied over the other without asking.
+   * Never an addition or a deletion, nor what would loosen safety or send a password somewhere else.
+   */
+  takeNewest: boolean;
+}
+
+/**
+ * `here`: this Store is made like the other. `there`: the other is made like this one. `keep`: both stay, until
+ * either changes. `never`: both stay, and this one is not asked about again unless either side gets less safe.
+ */
+export type CrossCheckChoice = 'here' | 'there' | 'keep' | 'never';
 
 export interface CrossCheckRequest {
   key: string;
