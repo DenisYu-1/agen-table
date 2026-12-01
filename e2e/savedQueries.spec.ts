@@ -50,6 +50,8 @@ async function save(page: Page, name: string, place = 'Only for me') {
 
 for (const engine of ENGINES) {
   test(`${NAMES[engine]}: save a query and reopen it`, async ({ page, request, server, databases }) => {
+    // The SQLite file is made by the first thing done with it, which may be this.
+    if (engine === 'sqlite') await databases.query(engine, 'SELECT 1');
     await post(request, server, API_PATHS.connections, { name: 'Shop', ...connectionTo(engine, databases) });
     await openWorkbench(page, server);
     await button(page, 'New console').click();
