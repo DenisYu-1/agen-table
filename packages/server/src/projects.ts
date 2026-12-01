@@ -51,7 +51,7 @@ export function projectsIn(dataDir: string, homeDir: string, projectFolder: stri
     if ((data.version ?? VERSION) > VERSION) throw newerVersionError(remembered);
     writeJson(remembered, { ...data, version: VERSION, projects });
   };
-  const fileOf = (project: string) => join(project, projectFolder, 'datasources.json');
+  const fileOf = (project: string, folder = projectFolder) => join(project, folder, 'datasources.json');
 
   return {
     list: () => stored().projects,
@@ -72,14 +72,17 @@ export function projectsIn(dataDir: string, homeDir: string, projectFolder: stri
       const data = stored();
       save(data, data.projects.filter((project) => project !== path));
     },
-    /** The Connections file of an opened Project. No other folder is read or written. */
-    file(project: unknown) {
+    /**
+     * The Connections file of an opened Project. No other folder is read or written. `folder`: another
+     * install's name for its own inside the Project.
+     */
+    file(project: unknown, folder = projectFolder) {
       if (typeof project !== 'string') throw httpError(400, 'project must be text');
       if (!stored().projects.includes(project)) throw httpError(404, `The Project ${project} is not open`);
       // Or writing would make the folder of a Project that was moved or deleted.
       if (!isFolder(project)) throw httpError(409, `There is no folder ${project}; was it moved or deleted?`);
       // Others who share the Project's folder are to read what is made in it.
-      return connectionsFile(fileOf(project), projectPaths(project, homeDir), 0o777);
+      return connectionsFile(fileOf(project, folder), projectPaths(project, homeDir), 0o777);
     },
   };
 }

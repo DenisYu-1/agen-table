@@ -130,11 +130,14 @@ export function passwordsIn(secrets: SecretStore) {
         secrets.delete(keyOf(owner, kind)),
       );
     },
-    /** For a duplicate: the same secret, bound to the same endpoint. */
-    copy(from: Owner, to: Owner, kind: SecretKind = 'password') {
+    /**
+     * The same secret, bound to the same endpoint: for a duplicate, and with `into` for another Store's
+     * keychain.
+     */
+    copy(from: Owner, to: Owner, kind: SecretKind = 'password', into = secrets) {
       return attempt('The password was not copied', async () => {
         const text = await secrets.get(keyOf(from, kind));
-        if (text !== undefined) await secrets.set(keyOf(to, kind), text);
+        if (text !== undefined) await into.set(keyOf(to, kind), text);
       });
     },
     /** For a Connection stored somewhere else from now on. What was not copied stays where it was. */
