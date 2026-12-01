@@ -281,6 +281,15 @@
 .agentable .dg tbody tr:hover td:not(.rn) { background: color-mix(in srgb, var(--color-accent) 5%, transparent); }
 .agentable .dg .null { font-style: italic; color: var(--color-neutral-600); }
 
+/* A Saved query in its panel: its name and place over how it begins. */
+.agentable .query { display: flex; width: 100%; flex-direction: column; gap: 2px; padding: 6px 12px; border: 0; background: transparent; font: inherit; font-size: 12.5px; text-align: left; color: var(--color-text); cursor: pointer; }
+.agentable .query:hover:enabled { background: color-mix(in srgb, var(--color-accent) 8%, transparent); }
+.agentable .query:disabled { cursor: default; }
+.agentable .query .of { font-family: var(--font-mono); font-size: 10.5px; color: var(--color-neutral-600); }
+/* What was just done, said in passing. */
+.agentable .toast { position: fixed; bottom: 36px; left: 50%; z-index: 50; transform: translateX(-50%); max-width: min(720px, 90%); margin: 0; padding: 7px 12px; border-radius: 6px; font-size: 12.5px; overflow-wrap: anywhere;
+  background: var(--color-text); color: var(--color-bg); box-shadow: var(--shadow-lg); }
+
 /* Last, to win over components. For the descendants of `.agentable` only, so a host's `.flex` is not touched. */
 .agentable {
   @tailwind utilities;
