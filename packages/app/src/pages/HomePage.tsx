@@ -1,7 +1,14 @@
-import { API_PATHS, type Connection, type ConnectionList, type PasswordOutcome } from '@agentable/shared';
-import { Copy, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
+import {
+  API_PATHS,
+  safetyOf,
+  type Connection,
+  type ConnectionList,
+  type PasswordOutcome,
+} from '@agentable/shared';
+import { Copy, Lock, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
+import { TierTag } from '../components/Safety.tsx';
 import { Brand, SearchField, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
 
@@ -104,12 +111,21 @@ export function HomePage(props: Props) {
               {!!connections?.length && (
                 <ul aria-label="Saved connections" className="cards">
                   {connections.map((connection) => (
-                    <li key={connection.id} className="card flex-col gap-2 p-3">
-                      <h2 className="h m-0 truncate text-[17px]">{connection.name}</h2>
+                    <li key={connection.id} className="card flex-col gap-2 p-3" data-color={connection.color}>
+                      <div className="flex items-center gap-2">
+                        <h2 className="h m-0 min-w-0 flex-1 truncate text-[17px]">{connection.name}</h2>
+                        <TierTag tier={safetyOf(connection).tier} />
+                      </div>
                       <span className="help truncate font-mono" title={address(connection)}>
                         {ENGINE_INFO[connection.engine].name} · {address(connection)}
                       </span>
-                      <div className="flex justify-end gap-0.5">
+                      <div className="flex items-center justify-end gap-0.5">
+                        {safetyOf(connection).readOnly && (
+                          <span className="help mr-auto flex items-center gap-1">
+                            <Lock size={12} strokeWidth={1.5} aria-hidden />
+                            Read-only
+                          </span>
+                        )}
                         {(
                           [
                             ['Edit', Pencil, () => onEdit(connection)],
@@ -147,7 +163,7 @@ export function HomePage(props: Props) {
 
       {deleting && (
         <ConfirmDelete
-          name={deleting.name}
+          connection={deleting}
           onCancel={() => setDeleting(undefined)}
           onDelete={() => {
             setDeleting(undefined);
@@ -166,15 +182,32 @@ const address = (connection: Connection) =>
     : `${connection.host}:${connection.port}${connection.database ? `/${connection.database}` : ''}`;
 
 /** A modal dialog of the browser's own: it holds the focus, and Esc cancels. */
-function ConfirmDelete({ name, onCancel, onDelete }: { name: string; onCancel: () => void; onDelete: () => void }) {
+function ConfirmDelete({
+  connection,
+  onCancel,
+  onDelete,
+}: {
+  connection: Connection;
+  onCancel: () => void;
+  onDelete: () => void;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   useEffect(() => dialog.current?.showModal(), []);
   return (
-    <dialog ref={dialog} className="dialog" aria-labelledby={title} onClose={onCancel}>
+    <dialog
+      ref={dialog}
+      className="dialog"
+      data-color={connection.color}
+      aria-labelledby={title}
+      onClose={onCancel}
+    >
       <h2 id={title} className="h m-0 text-[20px] wrap-anywhere">
-        Delete {name}?
+        Delete {connection.name}?
       </h2>
+      <div className="mt-2">
+        <TierTag tier={safetyOf(connection).tier} />
+      </div>
       <p className="mt-2 mb-4">The connection is removed from Agentable. The database itself is not touched.</p>
       <div className="flex justify-end gap-2">
         {/* First, so it has the focus when the dialog opens. */}
