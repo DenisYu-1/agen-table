@@ -9,7 +9,7 @@ module.exports = {
     },
     {
       name: 'shared-imports-neither',
-      comment: 'Shared holds types and the API contract only.',
+      comment: 'Shared holds types, the API contract and pure code both sides use.',
       severity: 'error',
       from: { path: '^packages/shared/' },
       to: { path: '^(packages/(app|server)/|@agentable/(app|server))' },

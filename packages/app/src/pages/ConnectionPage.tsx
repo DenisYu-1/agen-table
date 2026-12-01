@@ -12,10 +12,12 @@ import {
   type Tier,
   type TlsMode,
 } from '@agentable/shared';
+import type { ParsedConnectionUrl } from '@agentable/shared/connectionUrl';
 import { X } from 'lucide-react';
 import { useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
-import { AccessSection, TierFields, TierTag, withTier, type Safety } from '../components/Safety.tsx';
+import { AccessSection, TierFields, TierTag, withTier, withUrlTls, type Safety } from '../components/Safety.tsx';
+import { PasteUrl } from '../components/PasteUrl.tsx';
 import { TestPane, useConnectionTest } from '../components/TestPane.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
@@ -46,10 +48,12 @@ interface Props {
   onSaved: (notice?: string) => void;
 }
 
-/** The design's New connection flow: pick the Engine, then its details. Editing starts at the details. */
+/** The design's New connection flow: paste a URL or pick the Engine, then its details. Editing starts at the details. */
 export function ConnectionPage(props: Props) {
   const { fetchJson, pickFile, connection, project, projects, onToggleTheme, onClose, onSaved } = props;
   const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
+  /** What a pasted URL said, to start the details with. */
+  const [pasted, setPasted] = useState<ParsedConnectionUrl>();
   const title = connection?.name ?? (engine ? `New ${ENGINE_INFO[engine].name} connection` : 'New connection');
   const [safety, setSafety] = useState<Safety>(() => {
     if (!connection) return { tier: 'local', ...TIER_DEFAULTS.local };
@@ -59,6 +63,14 @@ export function ConnectionPage(props: Props) {
   const [decided, setDecided] = useState(
     () => new Set<keyof Safety>(connection ? ['color', 'readOnly', 'confirmWrites', 'tlsMode'] : []),
   );
+  const urlTlsOf = (parsed?: ParsedConnectionUrl) =>
+    parsed && parsed.connection.engine !== 'sqlite' ? parsed.connection.tlsMode : undefined;
+  /** To the details, from a pasted URL or from an Engine's card. */
+  const start = (next: Engine, parsed?: ParsedConnectionUrl) => {
+    setSafety((current) => withUrlTls(current, urlTlsOf(parsed), decided));
+    setPasted(parsed);
+    setEngine(next);
+  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -95,11 +107,17 @@ export function ConnectionPage(props: Props) {
           project={project}
           projects={projects}
           safety={safety}
-          onTier={(tier) => setSafety((current) => withTier(current, tier, decided))}
+          // A mode the URL asked for is as much the user's as one picked here: a Tier does not loosen it.
+          onTier={(tier) =>
+            setSafety((current) =>
+              withTier(current, tier, urlTlsOf(pasted) ? new Set(decided).add('tlsMode') : decided),
+            )
+          }
           onSafety={(field, value) => {
             setSafety((current) => ({ ...current, [field]: value }));
             setDecided((current) => new Set(current).add(field));
           }}
+          pasted={pasted}
           onBack={connection ? undefined : () => setEngine(undefined)}
           onClose={onClose}
           onSaved={onSaved}
@@ -109,12 +127,17 @@ export function ConnectionPage(props: Props) {
           <div className="mx-auto flex max-w-[960px] flex-col gap-6">
             <div className="flex flex-col gap-1">
               <h1 className="h m-0 text-[30px]">New connection</h1>
-              <p className="help m-0">Pick a driver.</p>
+              <p className="help m-0">Paste a URL, or pick a driver.</p>
             </div>
+            <PasteUrl onContinue={(parsed) => start(parsed.connection.engine, parsed)} />
             <ul aria-label="Engines" className="cards">
               {ENGINES.map((option) => (
                 <li key={option} className="flex">
-                  <button type="button" className="card card-hover w-full items-center gap-3 p-3.5" onClick={() => setEngine(option)}>
+                  <button
+                    type="button"
+                    className="card card-hover w-full items-center gap-3 p-3.5"
+                    onClick={() => start(option)}
+                  >
                     <span className="abbr font-mono" aria-hidden>
                       {ENGINE_INFO[option].abbr}
                     </span>
@@ -143,6 +166,7 @@ function Details({
   safety,
   onTier,
   onSafety,
+  pasted,
   onBack,
   onClose,
   onSaved,
@@ -151,18 +175,20 @@ function Details({
   safety: Safety;
   onTier: (tier: Tier) => void;
   onSafety: <K extends keyof Safety>(field: K, value: Safety[K]) => void;
+  pasted?: ParsedConnectionUrl;
   onBack?: () => void;
 }) {
   // Every field as the text in its input.
   const [values, setValues] = useState(() => {
-    const server = connection && connection.engine !== 'sqlite' ? connection : undefined;
+    const start = connection ?? pasted?.connection;
+    const server = start && start.engine !== 'sqlite' ? start : undefined;
     return {
-      name: connection?.name ?? '',
+      name: start?.name ?? '',
       host: server?.host ?? 'localhost',
       port: String(server?.port ?? ENGINE_INFO[engine].port ?? ''),
       user: server?.user ?? '',
       database: server?.database ?? '',
-      file: connection?.engine === 'sqlite' ? connection.file : '',
+      file: start?.engine === 'sqlite' ? start.file : '',
       tlsCa: server?.tlsCa ?? '',
       tlsCert: server?.tlsCert ?? '',
       tlsKey: server?.tlsKey ?? '',
@@ -176,7 +202,7 @@ function Details({
   const targets = projects.filter(({ path, problem }) => !problem || path === project);
   const target = targets.find(({ path }) => path === storedIn);
   // Apart from the values: it goes to the keychain, and the server never hands one back.
-  const [password, setPassword] = useState('');
+  const [password, setPassword] = useState(pasted?.password ?? '');
   const [askPassword, setAskPassword] = useState(
     connection !== undefined && connection.engine !== 'sqlite' && connection.askPassword === true,
   );
@@ -245,6 +271,9 @@ function Details({
               <button type="button" className="btn btn-ghost self-start" onClick={onBack}>
                 ← Change driver
               </button>
+            )}
+            {!!pasted?.unused.length && (
+              <p className="banner-warn m-0">Not used from the URL: {pasted.unused.join(', ')}.</p>
             )}
             <section className="flex flex-col gap-3">
               <h2 className="h m-0 text-[22px]">General</h2>
