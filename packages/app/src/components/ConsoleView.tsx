@@ -13,12 +13,14 @@ import {
   type Engine,
   type RunOutcome,
   type TransactionState,
+  type WritesToConfirm,
 } from '@agentable/shared';
 import { Play, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import type { ConsoleTab } from '../consoles.ts';
 import type { Item } from '../home.ts';
+import { ConfirmWritesDialog } from './ConfirmWritesDialog.tsx';
 import { ConnectQuestionDialogs } from './ConnectQuestionDialogs.tsx';
 import { ResultPane, summary, type Message } from './ResultPane.tsx';
 import { SaveQuery } from './SaveQuery.tsx';
@@ -67,6 +69,7 @@ interface Run {
   failure?: string;
   warning?: string;
   questions?: ConnectQuestions;
+  confirm?: WritesToConfirm;
   explained?: { plan?: ConsoleExplainResult['plan']; ms?: number };
 }
 
@@ -102,6 +105,8 @@ export function ConsoleView(props: Props) {
   const editor = useRef<SqlEditorHandle>(null);
   /** What the user gave for connecting so far, sent again with the next answer. */
   const answers = useRef<ConnectAnswers>({});
+  /** What showed before what is being sent, to show again if the user does not confirm it. */
+  const before = useRef<Run>({});
   /** The server may have a session of this Console. */
   const used = useRef(false);
   const busy = useRef(false);
@@ -183,11 +188,13 @@ export function ConsoleView(props: Props) {
     return { ...shown, failure: `${lineAndColumn(sent.text, position)}: ${failure.error}` };
   };
 
-  const send = (sent: Sent, more: ConnectAnswers = {}) => {
+  const send = (sent: Sent, more: ConnectAnswers = {}, confirmed?: string) => {
     if (busy.current || !item) return;
     busy.current = true;
     used.current = true;
     answers.current = { ...answers.current, ...more };
+    // Not what only asked something about it.
+    if (!run.questions && !run.confirm) before.current = run;
     const explained = sent.explain && {};
     setRun({ running: true, sent, explained });
     setRuns((before) => before + 1);
@@ -199,14 +206,23 @@ export function ConsoleView(props: Props) {
       sql,
       delimiter,
       ...(manual && { manual }),
+      ...(confirmed && { confirmed }),
     };
     fetchJson(sent.explain ? API_PATHS.consoleExplain : API_PATHS.consoleRun, { method: 'POST', body })
       .then(
         (result) => {
           if (sent.explain) return setRun(planned(sent, result as ConsoleExplainResult));
           const { transaction, transactionLost, ...answered } = result as ConsoleRunResult;
-          const { serverVersion, outcomes, notRun, cancelled, passwordProblem, ...questions } = answered;
+          const { serverVersion, outcomes, notRun, cancelled, confirm, passwordProblem, ...questions } = answered;
           const lost = noted({ transaction, transactionLost });
+          if (confirm && !lost) {
+            answers.current = {};
+            if (serverVersion) onConnected(serverVersion);
+            // Said once, and what is shown now goes with the run.
+            if (passwordProblem) say(passwordProblem, true);
+            setRun({ sent, confirm });
+            return;
+          }
           if (!outcomes) {
             if (lost) setRun({ warning: `${lost} Nothing was run.` });
             else setRun(Object.keys(questions).length ? { sent, questions } : {});
@@ -283,6 +299,10 @@ export function ConsoleView(props: Props) {
     answers.current = {};
     setRun({});
   };
+  /** Nothing was run: what showed before shows again. */
+  const decline = () => setRun(before.current);
+  // While the user is asked, the earlier result stays in view.
+  const output = run.confirm ? before.current : run;
   const working = run.running || run.loading || ending;
 
   return (
@@ -395,17 +415,17 @@ export function ConsoleView(props: Props) {
       <SqlEditor ref={editor} engine={engine} initialText={tab.text} onRun={() => runNow()} onChange={onChange} />
       <ResultPane
         key={runs}
-        running={!!run.running}
-        loading={!!run.loading}
+        running={!!output.running}
+        loading={!!output.loading}
         onMore={loadMore}
-        moreFailure={run.moreFailure}
-        cancelled={run.cancelled}
-        outcomes={run.outcomes}
-        statements={run.statements}
-        place={run.place}
-        failure={run.failure}
-        warning={run.warning}
-        explained={run.explained}
+        moreFailure={output.moreFailure}
+        cancelled={output.cancelled}
+        outcomes={output.outcomes}
+        statements={output.statements}
+        place={output.place}
+        failure={output.failure}
+        warning={output.warning}
+        explained={output.explained}
         messages={messages}
       />
       {/* A modal dialog in a hidden page would show nothing and block everything. */}
@@ -416,6 +436,15 @@ export function ConsoleView(props: Props) {
           onAnswer={(more) => send(run.sent!, more)}
           onCancel={giveUp}
           onDismissHostKey={giveUp}
+        />
+      )}
+      {shown && run.confirm && (
+        <ConfirmWritesDialog
+          confirm={run.confirm}
+          engine={engine}
+          sql={run.sent!.sql}
+          onRun={() => send(run.sent!, {}, run.confirm!.approval)}
+          onCancel={decline}
         />
       )}
     </div>
