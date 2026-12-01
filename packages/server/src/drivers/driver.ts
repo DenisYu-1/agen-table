@@ -2,6 +2,7 @@ import type { Duplex } from 'node:stream';
 import type {
   Capabilities,
   ConnectionInput,
+  DdlObject,
   EventInfo,
   RoutineInfo,
   SchemaInfo,
@@ -40,6 +41,8 @@ export interface Session {
   users?(schema: string): Promise<UserInfo[]>;
   /** What a table is made of; all empty for a table that is not there. */
   table(schema: string, table: string): Promise<TableStructure>;
+  /** The statements that make an object. Fails for one that is not there, or that may not be seen. */
+  ddl(schema: string, object: DdlObject): Promise<string>;
   /** What still waits for an answer then fails. */
   close(): Promise<void>;
 }
@@ -73,6 +76,9 @@ export interface Driver<Target extends ConnectionInput = ConnectionInput> {
   /** Signs in, or for a file opens it. A Read-only connection is opened so that the Engine refuses writes. */
   connect(target: Target, options: ConnectOptions): Promise<Session>;
 }
+
+/** What `Session.ddl` fails with for an object that is not there. */
+export const noSuch = ({ kind, name }: DdlObject) => new Error(`There is no ${kind} ${name}`);
 
 /** What a Driver's listing queries answer, as the Session answers it: in the same order on every Engine. */
 export const byName = <T extends { name: string }>(found: T[]) => found.sort((a, b) => a.name.localeCompare(b.name));

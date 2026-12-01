@@ -54,16 +54,19 @@ export function postgresqlObjects(listed: Listed) {
         (
           await listed(
             `SELECT p.proname AS name, p.prokind AS kind, pg_get_function_arguments(p.oid) AS args,
-                    pg_get_function_result(p.oid) AS returns
+                    pg_get_function_result(p.oid) AS returns, l.lanname AS language, p.prosecdef AS definer
                FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+               JOIN pg_language l ON l.oid = p.prolang
               WHERE n.nspname = $1 AND p.prokind IN ('f', 'p') ORDER BY args`,
             [schema],
           )
-        ).map(({ name, kind, args, returns }) => ({
+        ).map(({ name, kind, args, returns, language, definer }) => ({
           name: text(name),
           kind: kind === 'f' ? ('function' as const) : ('procedure' as const),
           args: text(args),
           ...(kind === 'f' && { returns: text(returns) }),
+          language: text(language),
+          security: definer === true ? ('DEFINER' as const) : ('INVOKER' as const),
         })),
       ),
 

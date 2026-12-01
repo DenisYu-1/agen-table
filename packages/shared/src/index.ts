@@ -48,6 +48,13 @@ export const API_PATHS = {
   explorerObjects: '/api/explorer/objects',
   /** The same with `&schema=<name>&table=<name>` answers a `TableStructure`. */
   explorerTable: '/api/explorer/table',
+  /**
+   * The same with `&schema=<name>` and the fields of a `DdlObject` answers an `ObjectDdl`; for what is not
+   * there, or may not be seen, its error.
+   */
+  explorerDdl: '/api/explorer/ddl',
+  /** `DELETE` forgets what was introspected through every explorer session; it is read again when asked for. */
+  explorerCache: '/api/explorer/cache',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -403,6 +410,21 @@ export interface ViewInfo {
   name: string;
 }
 
+/** What has DDL of its own. Indexes, keys and checks are part of their table's. */
+export const DDL_KINDS = ['table', 'view', 'function', 'procedure', 'event', 'trigger'] as const;
+
+/** One object of a schema, as far as it takes to tell it from the others. */
+export type DdlObject =
+  | { kind: 'table' | 'view' | 'event'; name: string }
+  /** `args` as `RoutineInfo` says them: they tell overloads apart. */
+  | { kind: 'function' | 'procedure'; name: string; args: string }
+  | { kind: 'trigger'; name: string; table: string };
+
+export interface ObjectDdl {
+  /** The statements that make the object, as the Engine says them or as its catalog tells. */
+  ddl: string;
+}
+
 /** A function or procedure. Where an Engine overloads, one for each set of parameters. */
 export interface RoutineInfo {
   name: string;
@@ -411,6 +433,10 @@ export interface RoutineInfo {
   args: string;
   /** A function's result type. */
   returns?: string;
+  /** `SQL`, `plpgsql`, … */
+  language: string;
+  /** Whose rights it runs with. */
+  security: 'DEFINER' | 'INVOKER';
 }
 
 export interface EventInfo {

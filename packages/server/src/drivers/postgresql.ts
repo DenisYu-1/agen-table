@@ -3,6 +3,7 @@ import type { ConnectionOptions } from 'node:tls';
 import { safetyOf } from '@agentable/shared';
 import pg from 'pg';
 import { byName, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { postgresqlDdl } from './postgresqlDdl.ts';
 import { postgresqlObjects } from './postgresqlObjects.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
@@ -93,6 +94,7 @@ export const postgresql: Driver<ServerTarget> = {
           ),
         ),
       ...postgresqlObjects(listed),
+      ddl: postgresqlDdl(listed),
       close: () => client.end(),
     };
   },

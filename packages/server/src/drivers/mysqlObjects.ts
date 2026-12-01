@@ -21,7 +21,9 @@ export function mysqlObjects(listed: Listed) {
 
     async routines(schema) {
       const routines = await listed(
-        `SELECT routine_name AS name, routine_type AS type FROM information_schema.routines
+        `SELECT routine_name AS name, routine_type AS type, routine_body AS body, external_language AS language,
+                security_type AS security
+           FROM information_schema.routines
           WHERE routine_schema = ? AND routine_type IN ('FUNCTION', 'PROCEDURE')`,
         [schema],
       );
@@ -33,7 +35,7 @@ export function mysqlObjects(listed: Listed) {
         [schema],
       );
       return byName(
-        routines.map(({ name, type }): RoutineInfo => {
+        routines.map(({ name, type, body, language, security }): RoutineInfo => {
           const mine = parameters.filter((parameter) => parameter.routine === name && parameter.type === type);
           const returns = mine.find(({ position }) => Number(position) === 0);
           const args = mine
@@ -46,6 +48,9 @@ export function mysqlObjects(listed: Listed) {
             kind: type === 'FUNCTION' ? 'function' : 'procedure',
             args: args.join(', '),
             ...(returns && { returns: text(returns.data_type) }),
+            // `routine_body` says `EXTERNAL` for one in another language, which the other column then names.
+            language: text(body === 'EXTERNAL' ? language : body),
+            security: security === 'INVOKER' ? 'INVOKER' : 'DEFINER',
           };
         }),
       );

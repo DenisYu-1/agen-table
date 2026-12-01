@@ -1,4 +1,10 @@
-import { safetyOf, type ObjectKind, type SchemaObjects, type TableStructure } from '@agentable/shared';
+import {
+  safetyOf,
+  type DdlObject,
+  type ObjectKind,
+  type SchemaObjects,
+  type TableStructure,
+} from '@agentable/shared';
 import {
   ChevronRight,
   Clock,
@@ -10,6 +16,7 @@ import {
   ListFilter,
   Plug,
   RectangleHorizontal,
+  Search,
   Square,
   SquareCheckBig,
   SquareFunction,
@@ -20,8 +27,12 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import type { FetchJson } from '../api.ts';
+import { ENGINE_INFO } from '../engines.ts';
 import { listingOf, nodeId, objectKinds, type Explorer, type Wanted } from '../explorer.ts';
 import type { Item } from '../home.ts';
+import { DetailsPanel, type About } from './DetailsPanel.tsx';
+import { TIER_NAMES } from './Safety.tsx';
 
 interface Row {
   id: string;
@@ -31,6 +42,8 @@ interface Row {
   /** What is said faintly beside the label. */
   meta?: string;
   item: Item;
+  /** What the details panel says when it is selected. */
+  about: About;
   /** Left out, there is nothing to open. */
   open?: boolean;
   toggle?: () => void;
@@ -41,7 +54,7 @@ interface Note {
   id: string;
   level: number;
   text: string;
-  tone: 'error' | 'warning' | 'loading';
+  tone: 'error' | 'warning' | 'loading' | 'empty';
 }
 
 /** Where the database is, as briefly as a row has room for. */
@@ -50,6 +63,21 @@ const where = ({ connection }: Item) =>
     ? (connection.file.split(/[/\\]/).at(-1) ?? connection.file)
     : `${connection.host}:${connection.port}`;
 
+/** What the details panel says of a Connection. */
+function aboutConnection({ connection }: Item, serverVersion?: string): About {
+  const { tier, readOnly } = safetyOf(connection);
+  return {
+    title: connection.name,
+    kind: ENGINE_INFO[connection.engine].name,
+    facts: [
+      connection.engine === 'sqlite' ? ['File', connection.file] : ['Host', `${connection.host}:${connection.port}`],
+      ['Environment', TIER_NAMES[tier]],
+      ['Writes', readOnly ? 'blocked' : 'allowed'],
+      ...(serverVersion === undefined ? [] : [['Server', serverVersion] as const]),
+    ],
+  };
+}
+
 /** An object with nothing under it. */
 interface Leaf {
   /** Tells it from the others in its folder. */
@@ -57,45 +85,119 @@ interface Leaf {
   icon: LucideIcon;
   label: string;
   meta?: string;
+  about: About;
 }
 
 const listOf = (names: string[]) => `(${names.join(', ')})`;
 
 /** The folders a schema may have beside `tables`, and the objects in each. */
-const SCHEMA_FOLDERS: { [Kind in ObjectKind]: { label: string; leaves: (found: SchemaObjects[Kind]) => Leaf[] } } = {
-  views: { label: 'views', leaves: (views) => views.map(({ name }) => ({ id: [name], icon: Eye, label: name })) },
+const SCHEMA_FOLDERS: {
+  [Kind in ObjectKind]: { label: string; leaves: (found: SchemaObjects[Kind], schema: string) => Leaf[] };
+} = {
+  views: {
+    label: 'views',
+    leaves: (views, schema) =>
+      views.map(({ name }) => ({
+        id: [name],
+        icon: Eye,
+        label: name,
+        about: { title: name, kind: 'view', facts: [], ddl: { schema, object: { kind: 'view', name } } },
+      })),
+  },
   routines: {
     label: 'routines',
-    leaves: (routines) =>
-      routines.map(({ name, kind, args, returns }) => ({
-        id: [name, kind, args],
-        icon: SquareFunction,
-        label: name,
-        meta: `${kind} (${args})${returns === undefined ? '' : ` → ${returns}`}`,
-      })),
+    leaves: (routines, schema) =>
+      routines.map(({ name, kind, args, returns, language, security }) => {
+        const signature = `(${args})${returns === undefined ? '' : ` → ${returns}`}`;
+        return {
+          id: [name, kind, args],
+          icon: SquareFunction,
+          label: name,
+          meta: `${kind} ${signature}`,
+          about: {
+            title: name,
+            kind,
+            facts: [
+              ['Signature', signature],
+              ['Language', language],
+              ['Security', security],
+            ],
+            ddl: { schema, object: { kind, name, args } },
+          },
+        };
+      }),
   },
   events: {
     label: 'events',
-    leaves: (events) => events.map(({ name, schedule }) => ({ id: [name], icon: Clock, label: name, meta: schedule })),
+    leaves: (events, schema) =>
+      events.map(({ name, schedule, status }) => ({
+        id: [name],
+        icon: Clock,
+        label: name,
+        meta: schedule,
+        about: {
+          title: name,
+          kind: 'event',
+          facts: [
+            ['Schedule', schedule],
+            ['Status', status],
+          ],
+          ddl: { schema, object: { kind: 'event', name } },
+        },
+      })),
   },
   users: {
     label: 'users & grants',
-    leaves: (users) => users.map(({ name, grants }) => ({ id: [name], icon: User, label: name, meta: grants })),
+    leaves: (users, schema) =>
+      users.map(({ name, grants }) => ({
+        id: [name],
+        icon: User,
+        label: name,
+        meta: grants,
+        about: { title: name, kind: 'user', facts: [[`Grants on ${schema}`, grants || 'none']] },
+      })),
   },
 };
 
 /** The objects of one kind as leaves. */
-const leavesOf = <Kind extends ObjectKind>(kind: Kind, found: SchemaObjects[Kind]) =>
-  SCHEMA_FOLDERS[kind].leaves(found);
+const leavesOf = <Kind extends ObjectKind>(kind: Kind, found: SchemaObjects[Kind], schema: string) =>
+  SCHEMA_FOLDERS[kind].leaves(found, schema);
 
 /** A table's folders, in the order they show. `schema` is the table's own. */
-function tableFolders(structure: TableStructure, schema: string): { label: string; leaves: Leaf[] }[] {
+function tableFolders(structure: TableStructure, schema: string, table: string): { label: string; leaves: Leaf[] }[] {
   const { columns, keys, foreignKeys, indexes, checks, triggers } = structure;
   const primary = new Set(keys.find((key) => key.primary)?.columns);
   const referring = new Set(foreignKeys.flatMap((key) => key.columns));
+  /** What the table's DDL says of its parts. */
+  const ofTable = { schema, object: { kind: 'table', name: table } satisfies DdlObject, of: table };
+  /** What another table, or its column, is called from here. */
+  const named = (to: { schema: string; table: string }) =>
+    to.schema === schema ? to.table : `${to.schema}.${to.table}`;
+  const target = ({ references }: TableStructure['foreignKeys'][number]) => {
+    const { columns: to } = references;
+    return to.length === 1 ? `${named(references)}.${to[0]}` : `${named(references)} ${listOf(to)}`;
+  };
   /** Names may repeat, so each is told apart by its place too. */
-  const leaves = <T extends { name: string }>(found: T[], icon: LucideIcon, meta: (one: T) => string): Leaf[] =>
-    found.map((one, at) => ({ id: [one.name, String(at)], icon, label: one.name, meta: meta(one) }));
+  const leaves = <T extends { name: string }>(
+    found: T[],
+    icon: LucideIcon,
+    meta: (one: T) => string,
+    about: (one: T) => Omit<About, 'title'>,
+  ): Leaf[] =>
+    found.map((one, at) => ({
+      id: [one.name, String(at)],
+      icon,
+      label: one.name,
+      meta: meta(one),
+      about: { title: one.name, ...about(one) },
+    }));
+  /** What is said of a column's part in the keys. */
+  const keyOfColumn = (column: string) => {
+    if (primary.has(column)) return 'PRIMARY';
+    if (keys.some((key) => key.columns.includes(column))) return 'UNIQUE';
+    const referringTo = foreignKeys.find((key) => key.columns.includes(column));
+    return referringTo ? `→ ${target(referringTo)}` : '—';
+  };
   return [
     {
       label: 'columns',
@@ -104,41 +206,117 @@ function tableFolders(structure: TableStructure, schema: string): { label: strin
         icon: primary.has(name) ? KeyRound : referring.has(name) ? Link : RectangleHorizontal,
         label: name,
         meta: [type, nullable && 'null'].filter(Boolean).join(' · '),
+        about: {
+          title: `${table}.${name}`,
+          kind: 'column',
+          facts: [
+            ['Type', type || '—'],
+            ['Nullable', nullable ? 'yes' : 'no'],
+            ['Key', keyOfColumn(name)],
+          ],
+          ddl: ofTable,
+        },
       })),
     },
     {
       label: 'keys',
-      leaves: leaves(keys, KeyRound, (key) => `${key.primary ? 'PRIMARY' : 'UNIQUE'} ${listOf(key.columns)}`),
+      leaves: leaves(
+        keys,
+        KeyRound,
+        (key) => `${key.primary ? 'PRIMARY' : 'UNIQUE'} ${listOf(key.columns)}`,
+        (key) => ({
+          kind: key.primary ? 'primary key' : 'unique key',
+          facts: [
+            ['Table', table],
+            ['Columns', key.columns.join(', ')],
+          ],
+          ddl: ofTable,
+        }),
+      ),
     },
     {
       label: 'foreign keys',
-      leaves: leaves(foreignKeys, Link, ({ columns, references }) => {
-        const { table, columns: to } = references;
-        const named = references.schema === schema ? table : `${references.schema}.${table}`;
-        return `${listOf(columns)} → ${to.length === 1 ? `${named}.${to[0]}` : `${named} ${listOf(to)}`}`;
-      }),
+      leaves: leaves(
+        foreignKeys,
+        Link,
+        (key) => `${listOf(key.columns)} → ${target(key)}`,
+        (key) => ({
+          kind: 'foreign key',
+          facts: [
+            ['Columns', key.columns.join(', ')],
+            ['References', target(key)],
+            ['On delete', key.onDelete],
+            ['On update', key.onUpdate],
+          ],
+          ddl: ofTable,
+        }),
+      ),
     },
     {
       label: 'indexes',
-      leaves: leaves(indexes, ListFilter, ({ unique, method, columns }) =>
-        [unique && 'unique', method, listOf(columns)].filter(Boolean).join(' '),
+      leaves: leaves(
+        indexes,
+        ListFilter,
+        ({ unique, method, columns }) => [unique && 'unique', method, listOf(columns)].filter(Boolean).join(' '),
+        ({ unique, method, columns }) => ({
+          kind: 'index',
+          facts: [
+            ['Table', table],
+            ['Columns', columns.join(', ')],
+            ...(method === undefined ? [] : [['Type', method] as const]),
+            ['Unique', unique ? 'yes' : 'no'],
+          ],
+          ddl: ofTable,
+        }),
       ),
     },
-    { label: 'checks', leaves: leaves(checks, SquareCheckBig, ({ expression }) => expression) },
-    { label: 'triggers', leaves: leaves(triggers, Zap, ({ timing }) => timing) },
+    {
+      label: 'checks',
+      leaves: leaves(
+        checks,
+        SquareCheckBig,
+        ({ expression }) => expression,
+        ({ expression }) => ({
+          kind: 'check',
+          facts: [
+            ['Table', table],
+            ['Expression', expression],
+          ],
+          ddl: ofTable,
+        }),
+      ),
+    },
+    {
+      label: 'triggers',
+      leaves: leaves(
+        triggers,
+        Zap,
+        ({ timing }) => timing,
+        ({ name, timing }) => ({
+          kind: 'trigger',
+          facts: [
+            ['Table', table],
+            ['Timing', timing],
+          ],
+          ddl: { schema, object: { kind: 'trigger', name, table } },
+        }),
+      ),
+    },
   ];
 }
 
 /** The rows on screen, from the top. */
 function rowsOf(explorer: Explorer): (Row | Note)[] {
-  const { items, connected, attempts, isOpen, schemaOpen, setNodeOpen, connect } = explorer;
+  const { items, connected, attempts, isOpen, schemaOpen, setNodeOpen, connect, needle } = explorer;
+  /** A filter holds open what leads to a table; there is nothing to toggle then. */
+  const filtering = needle !== '';
   const rows: (Row | Note)[] = [];
   for (const item of items) {
     const { key, connection } = item;
     const live = connected[key];
     const attempt = attempts[key];
     const id = nodeId(key);
-    const open = !!live && isOpen(id, true);
+    const open = !!live && (filtering || isOpen(id, true));
     rows.push({
       id,
       level: 1,
@@ -146,8 +324,10 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
       label: connection.name,
       meta: attempt?.connecting ? 'connecting…' : where(item),
       item,
+      about: aboutConnection(item, live?.serverVersion),
       open,
       toggle: () => {
+        if (live && filtering) return;
         if (live) setNodeOpen(key, id, !open);
         else if (!attempt?.connecting) connect(item);
       },
@@ -161,10 +341,17 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
     if (listed?.error) note(2, id, listed.error, 'error');
     else if (!listed?.value) note(2, id, 'Reading…', 'loading');
     const schemas = listed?.value ?? [];
+    /** Whether a filter has found anything here, or may still. */
+    let matched = false;
     for (const schema of schemas) {
       const { name } = schema;
       const schemaId = nodeId(key, name);
-      const expanded = schemaOpen(key, schema, schemas);
+      const tables = listingOf(live, 'tables', name);
+      const found = tables?.value?.filter((table) => table.name.toLowerCase().includes(needle));
+      // A filter leaves out the schemas without a match.
+      if (filtering && found && !found.length) continue;
+      matched = true;
+      const expanded = filtering || schemaOpen(key, schema, schemas);
       const under: Wanted[] = [['tables', name], ...objectKinds(live).map((kind): Wanted => [kind, name])];
       rows.push({
         id: schemaId,
@@ -173,8 +360,18 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
         label: name,
         meta: schema.isDefault ? 'default' : undefined,
         item,
+        about: {
+          title: name,
+          kind: 'schema',
+          facts: [
+            ['Connection', connection.name],
+            ...(tables?.value ? [['Tables', String(tables.value.length)] as const] : []),
+          ],
+        },
         open: expanded,
-        toggle: () => setNodeOpen(key, schemaId, !expanded, under),
+        toggle: () => {
+          if (!filtering) setNodeOpen(key, schemaId, !expanded, under);
+        },
       });
       if (!expanded) continue;
 
@@ -182,72 +379,93 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
       const branch = (
         level: number,
         path: string[],
-        row: Pick<Row, 'icon' | 'label' | 'meta'>,
+        row: Pick<Row, 'icon' | 'label' | 'meta' | 'about'>,
         byDefault: boolean,
         again?: Wanted[],
+        held = false,
       ) => {
         const branchId = nodeId(key, name, ...path);
-        const unfolded = isOpen(branchId, byDefault);
-        const toggle = () => setNodeOpen(key, branchId, !unfolded, again);
+        const unfolded = held || isOpen(branchId, byDefault);
+        const toggle = () => {
+          if (!held) setNodeOpen(key, branchId, !unfolded, again);
+        };
         rows.push({ ...row, id: branchId, level, item, open: unfolded, toggle });
         return unfolded;
       };
-      const leaf = (level: number, path: string[], { icon, label, meta }: Leaf) =>
-        rows.push({ id: nodeId(key, name, ...path), level, icon, label, meta, item });
-      const folder = (label: string, count: number) => ({ icon: Folder, label, meta: String(count) });
+      const leaf = (level: number, path: string[], { icon, label, meta, about }: Leaf) =>
+        rows.push({ id: nodeId(key, name, ...path), level, icon, label, meta, about, item });
+      /** A folder is detailed too: the panel must not go away, and move the rows, while one is clicked. */
+      const folder = (label: string, count?: number) => ({
+        icon: Folder,
+        label,
+        meta: count === undefined ? 'not listed' : String(count),
+        about: {
+          title: label,
+          kind: 'folder',
+          facts: [['Objects', count === undefined ? 'not listed' : String(count)] as const],
+        },
+      });
 
-      const tables = listingOf(live, 'tables', name);
       if (tables?.error) note(3, schemaId, tables.error, 'error');
-      else if (!tables?.value) note(3, schemaId, 'Reading…', 'loading');
-      if (!tables?.value) continue;
-      if (branch(3, ['tables'], folder('tables', tables.value.length), true)) {
-        for (const table of tables.value) {
+      else if (!found) note(3, schemaId, 'Reading…', 'loading');
+      if (!found) continue;
+      if (branch(3, ['tables'], folder('tables', found.length), true, undefined, filtering)) {
+        for (const table of found) {
           const path = ['tables', table.name];
           const wanted: Wanted = ['table', name, table.name];
-          if (!branch(4, path, { icon: Table, label: table.name }, false, [wanted])) continue;
+          const about: About = {
+            title: table.name,
+            kind: 'table',
+            facts: [],
+            counted: { schema: name, table: table.name },
+            ddl: { schema: name, object: { kind: 'table', name: table.name } },
+          };
+          if (!branch(4, path, { icon: Table, label: table.name, about }, false, [wanted])) continue;
           const structure = listingOf(live, 'table', name, table.name);
           const tableId = nodeId(key, name, ...path);
           if (structure?.error) note(5, tableId, structure.error, 'error');
           else if (!structure?.value) note(5, tableId, 'Reading…', 'loading');
           if (!structure?.value) continue;
-          for (const { label, leaves } of tableFolders(structure.value, name)) {
+          for (const { label, leaves } of tableFolders(structure.value, name, table.name)) {
             const inside = [...path, label];
             if (!leaves.length || !branch(5, inside, folder(label, leaves.length), label === 'columns')) continue;
             for (const one of leaves) leaf(6, [...inside, ...one.id], one);
           }
         }
       }
-      for (const kind of objectKinds(live)) {
+      for (const kind of filtering ? [] : objectKinds(live)) {
         const found = listingOf(live, kind, name);
         const { label } = SCHEMA_FOLDERS[kind];
         if (found?.error !== undefined) {
           // Said in place: the rest of the tree is as it is.
-          if (branch(3, [kind], { icon: Folder, label, meta: 'not listed' }, false)) {
+          if (branch(3, [kind], folder(label), false)) {
             note(4, nodeId(key, name, kind), found.error, 'error');
           }
           continue;
         }
         // A folder with nothing in it is not shown.
-        const objects = found?.value?.length ? leavesOf(kind, found.value) : [];
+        const objects = found?.value?.length ? leavesOf(kind, found.value, name) : [];
         if (!objects.length || !branch(3, [kind], folder(label, objects.length), false)) continue;
         for (const one of objects) leaf(4, [kind, ...one.id], one);
       }
     }
+    if (filtering && schemas.length && !matched) note(2, id, 'No tables match', 'empty');
   }
   return rows;
 }
 
 const isRow = (row: Row | Note): row is Row => 'item' in row;
 
-/** The Connections and what is in them, as the design's tree. */
-export function ExplorerTree({ explorer }: { explorer: Explorer }) {
-  const { selected, select, connected, attempts, connect, disconnect } = explorer;
+/** The Connections and what is in them, as the design's tree, filtered above and detailed below. */
+export function ExplorerTree({ explorer, fetchJson }: { explorer: Explorer; fetchJson: FetchJson }) {
+  const { selected, select, connected, attempts, connect, disconnect, filter, setFilter } = explorer;
   const rows = rowsOf(explorer);
   const objects = rows.filter(isRow);
   /** The one row Tab comes to; the arrows move it. */
   const [reached, setReached] = useState<string>();
   const tabbed = [reached, selected].find((id) => objects.some((row) => row.id === id)) ?? objects[0]?.id;
   const elements = useRef(new Map<string, HTMLElement>());
+  const detailed = objects.find((row) => row.id === selected);
 
   const onKey = (event: KeyboardEvent, row: Row) => {
     // Keys on the row's button are the button's.
@@ -270,14 +488,14 @@ export function ExplorerTree({ explorer }: { explorer: Explorer }) {
     event.preventDefault();
   };
 
-  return (
+  const tree = (
     <div role="tree" aria-label="Database objects" className="min-h-0 flex-1 overflow-auto py-1">
       {rows.map((row) => {
         const indent = { paddingLeft: 6 + (row.level - 1) * 14 };
         if (!isRow(row)) {
           return (
             <div key={row.id} role="none" className="py-0.5 pr-2" style={indent}>
-              {row.tone === 'loading' ? (
+              {row.tone === 'loading' || row.tone === 'empty' ? (
                 <p className="help m-0">{row.text}</p>
               ) : (
                 <p role="alert" className={`${row.tone === 'error' ? 'banner-danger' : 'banner-warn'} m-0`}>
@@ -338,6 +556,33 @@ export function ExplorerTree({ explorer }: { explorer: Explorer }) {
         );
       })}
     </div>
+  );
+
+  return (
+    <>
+      <div className="flex-none border-b border-divider px-2 py-1.5">
+        <label className="search small">
+          <Search size={12} strokeWidth={1.5} aria-hidden />
+          <input
+            type="search"
+            value={filter}
+            onChange={(event) => setFilter(event.target.value)}
+            placeholder="Filter tables"
+            aria-label="Filter tables"
+          />
+        </label>
+      </div>
+      {tree}
+      {detailed && (
+        <DetailsPanel
+          // Another object's answers are not this one's.
+          key={detailed.id}
+          fetchJson={fetchJson}
+          live={connected[detailed.item.key]}
+          about={detailed.about}
+        />
+      )}
+    </>
   );
 }
 

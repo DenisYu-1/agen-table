@@ -1,5 +1,5 @@
 /** What SQLite lists beside tables, and what its tables are made of. */
-import { byName, grouped, inOrder, type Session } from './driver.ts';
+import { byName, grouped, inOrder, noSuch, type Session } from './driver.ts';
 import { checksIn, timingOf } from './sqliteDdl.ts';
 
 /** A statement's rows, the values bound to it. */
@@ -22,6 +22,25 @@ export function sqliteObjects(query: Query) {
           ({ name }) => ({ name: text(name) }),
         ),
       ),
+
+    // The text each was created with; a table's indexes follow it.
+    async ddl(schema, object) {
+      const { kind, name } = object;
+      // Only `main` is browsed: see `schemas`.
+      const [there] =
+        schema === 'main' ? await rows('SELECT sql FROM sqlite_schema WHERE type = ? AND name = ?', [kind, name]) : [];
+      if (!there) throw noSuch(object);
+      // An index of a key's has no text of its own: the table's says it.
+      const beside =
+        kind === 'table'
+          ? await rows(
+              `SELECT sql FROM sqlite_schema WHERE type = 'index' AND tbl_name = ? COLLATE NOCASE AND sql IS NOT NULL
+                ORDER BY name`,
+              [name],
+            )
+          : [];
+      return [there, ...beside].map(({ sql }) => `${text(sql)};`).join('\n\n');
+    },
 
     async table(schema, table) {
       // Only `main` is browsed: see `schemas`.

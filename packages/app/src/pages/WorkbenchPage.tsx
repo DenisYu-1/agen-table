@@ -1,5 +1,5 @@
 import type { ConnectionRef, ProjectConnections } from '@agentable/shared';
-import { Database, Settings } from 'lucide-react';
+import { ChevronsDownUp, Database, RefreshCw, Settings } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { FetchJson } from '../api.ts';
 import { ConnectionSwitcher } from '../components/ConnectionSwitcher.tsx';
@@ -89,7 +89,19 @@ export function WorkbenchPage(props: Props) {
         {panel && (
           <aside aria-label="Explorer" className="flex min-h-0 w-[276px] flex-none flex-col border-r border-divider">
             <div className="panelhead">
-              <span className="cap pl-1">Explorer</span>
+              <span className="cap flex-1 pl-1">Explorer</span>
+              <button type="button" className="ib" onClick={explorer.refresh} aria-label="Refresh" title="Refresh">
+                <RefreshCw size={14} strokeWidth={1.5} aria-hidden />
+              </button>
+              <button
+                type="button"
+                className="ib"
+                onClick={explorer.collapseAll}
+                aria-label="Collapse all"
+                title="Collapse all"
+              >
+                <ChevronsDownUp size={14} strokeWidth={1.5} aria-hidden />
+              </button>
             </div>
             {problem && (
               <p role="alert" className="banner-danger m-2">
@@ -105,7 +117,7 @@ export function WorkbenchPage(props: Props) {
                 ),
             )}
             {list && !items.length && <p className="help m-0 p-3">No connections yet.</p>}
-            <ExplorerTree explorer={explorer} />
+            <ExplorerTree explorer={explorer} fetchJson={fetchJson} />
           </aside>
         )}
         <main className="flex min-w-[300px] flex-1 flex-col items-center justify-center gap-1 p-4 text-center">
