@@ -11,10 +11,14 @@ import {
   type Engine,
   type RunOutcome,
   type TransactionState,
+  type WritesToConfirm,
+  type WriteToConfirm,
 } from '@agentable/shared';
-import { classify, splitStatements } from '@agentable/shared/sql';
+import { beginsInManual, classify, splitStatements, toConfirm, type Statement } from '@agentable/shared/sql';
 import type { FastifyInstance } from 'fastify';
+import { createHash } from 'node:crypto';
 import type { Session } from './drivers/driver.ts';
+import { writeEstimate } from './drivers/plan.ts';
 import { leadingTo, type ExplorerDependencies } from './explorer.ts';
 import { isCancellation, type History } from './history.ts';
 import { httpError } from './jsonFile.ts';
@@ -28,11 +32,10 @@ const PAGE = 500;
 const UNREAD_MS = 5 * 60_000;
 /** A session that nothing is asked of for this long is closed, unless it has a transaction open. */
 const IDLE_MS = 30 * 60_000;
-/**
- * What manual mode begins no transaction before: statements about transactions themselves, and those an Engine
- * refuses, or ignores, inside one.
- */
-const OUTSIDE = /^(begin|start|commit|end|rollback|abort|savepoint|release|prepare|set|use|pragma|vacuum)\b/i;
+/** Of the statements to be confirmed, no more than this many are asked about for their estimate. */
+const ESTIMATES = 20;
+/** After these, the next statements may mean other tables than they do now. */
+const MOVES = /^(use|set)\b/i;
 
 /** One Console's session, from the moment it is being opened. */
 interface Own {
@@ -201,6 +204,44 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     return { session, serverVersion, passwordProblem: opens ? opened.passwordProblem : undefined };
   }
 
+  /**
+   * What the user has to confirm before the statements run, if anything: nothing on a Read-only connection, which
+   * refuses writes, or once they have agreed to exactly this. It leaves an unread result as it is.
+   */
+  async function unconfirmed(
+    own: Own,
+    session: Session,
+    run: { sql: string; delimiter: string; manual: boolean; statements: Statement[]; confirmed: unknown },
+    cancelled: () => boolean,
+  ): Promise<WritesToConfirm | undefined> {
+    const { readOnly, confirmWrites, tier } = safetyOf(own.target);
+    if (readOnly) return undefined;
+    const { sql, delimiter, manual, statements } = run;
+    const texts = statements.map(({ text }) => text);
+    const inTransaction = session.transaction() !== undefined;
+    const asked = toConfirm(own.engine, texts, { confirmWrites, manual, inTransaction });
+    if (!asked.length) return undefined;
+    const { name } = own.target;
+    const approval = createHash('sha256')
+      .update(JSON.stringify([own.of, name, tier, delimiter, sql, asked]))
+      .digest('base64url');
+    if (run.confirmed === approval) return undefined;
+
+    const moved = texts.findIndex((text) => MOVES.test(text));
+    const listed: WriteToConfirm[] = [];
+    for (const [at, { index, noWhere }] of asked.entries()) {
+      const { from, to, text } = statements[index]!;
+      // Asking the session anything would end the reading of an unread result.
+      const estimated = at < ESTIMATES && !own.unread && !cancelled() && (moved < 0 || index <= moved);
+      // One that cannot be explained has no estimate.
+      const rows = estimated
+        ? await writeEstimate(own.engine, text, (one) => session.explain(one)).catch(() => undefined)
+        : undefined;
+      listed.push({ from, to, ...(noWhere && { noWhere }), ...(rows !== undefined && { rows }) });
+    }
+    return { connection: name, tier, statements: listed, approval };
+  }
+
   /** Counts what is done for a Console as in progress, so that cancelling reaches it. */
   async function working<T>(id: string, own: Own, work: (cancelled: () => boolean) => Promise<T>): Promise<T> {
     const asked = own.cancels;
@@ -219,7 +260,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     type: 'object',
     required: ['console', 'id', 'sql'],
     // Checked below as well: the body is not coerced, so a number is not the id that reads the same.
-    properties: { console: {}, id: {}, project: {}, sql: {}, delimiter: {}, manual: {} },
+    properties: { console: {}, id: {}, project: {}, sql: {}, delimiter: {}, manual: {}, confirmed: {} },
   };
   app.post<{ Body: Record<string, unknown> }>(
     API_PATHS.consoleRun,
@@ -236,6 +277,16 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
         const manual = req.body.manual === true && !safetyOf(own.target).readOnly;
         const statements = splitStatements(own.engine, sql, delimiter);
         const outcomes: RunOutcome[] = [];
+        const { confirmed } = req.body;
+        const asking = { sql, delimiter, manual, statements, confirmed };
+        const confirm = await unconfirmed(own, session, asking, cancelled);
+        if (open.get(id) !== own) return {};
+        if (cancelled()) {
+          return { serverVersion, ...stateOf(own), outcomes, notRun: statements.length, cancelled: true };
+        }
+        if (confirm) {
+          return { serverVersion, ...stateOf(own), confirm, ...(passwordProblem && { passwordProblem }) };
+        }
         // Ends the reading of an earlier result now: its time must not run out on what this run reads.
         await release(own);
         for (const { from, to, text } of statements) {
@@ -247,7 +298,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
           const done = <T>(result: T) => ({ from, to, ms: Math.round(performance.now() - started), ...result });
           const ran = { ref, target: own.target, sql: text };
           try {
-            if (manual && !session.transaction() && !OUTSIDE.test(text)) {
+            if (manual && !session.transaction() && beginsInManual(text)) {
               await session.run('BEGIN');
               // Cancelling reached only that.
               if (cancelled()) throw new Error('the query was cancelled');

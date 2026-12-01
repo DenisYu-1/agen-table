@@ -720,7 +720,35 @@ export type ConsoleRunRequest = ConnectionRef &
      * statement is committed by itself, unless the SQL began a transaction. A Read-only connection has none.
      */
     manual?: boolean;
+    /** The `approval` of a `confirm` the user has just agreed to: what it listed runs without being asked about. */
+    confirmed?: string;
   };
+
+/** One statement the user is to confirm: where it is in the SQL that was sent. */
+export interface WriteToConfirm {
+  from: number;
+  to: number;
+  /** An `UPDATE` or `DELETE` without `WHERE`. */
+  noWhere?: true;
+  /**
+   * How many rows the Engine's planner expects it to write; MySQL and MariaDB say how many it is expected to
+   * look at. Left out where no estimate can be had.
+   */
+  rows?: string;
+}
+
+/**
+ * Statements of a run that the user has to confirm, as the Connection's Confirm writes says, or because an
+ * update or delete has no `WHERE`. Nothing was run.
+ */
+export interface WritesToConfirm {
+  /** The Connection's name and Tier. */
+  connection: string;
+  tier: Tier;
+  statements: WriteToConfirm[];
+  /** Sent back as `confirmed` with the same SQL, it runs. */
+  approval: string;
+}
 
 /** What a Console's session has open, as every answer from it says. */
 export interface ConsoleTransaction {
@@ -743,6 +771,8 @@ export interface ConsoleRunResult extends ConnectQuestions, ConsoleTransaction {
   notRun?: number;
   /** It was cancelled: what had run by then stands. */
   cancelled?: true;
+  /** Nothing was run: the user has to confirm first. */
+  confirm?: WritesToConfirm;
   /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
 }

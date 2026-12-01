@@ -153,7 +153,7 @@ describe("Consoles' transactions", () => {
     expect(await run(id, 'INSERT INTO kept VALUES (2)')).toEqual({ transactionLost: true });
     expect(await kept()).toBe(0);
     // Said once.
-    expect((await run(id, 'INSERT INTO kept VALUES (3)')).outcomes).toMatchObject([{ affected: 1 }]);
+    expect((await run(id, 'SELECT id FROM kept')).outcomes).toMatchObject([{ rows: [] }]);
   });
 
   it('says that the transaction was lost to a Commit that comes too late', async () => {

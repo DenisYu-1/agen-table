@@ -23,6 +23,33 @@ export function explainable(engine: Engine, sql: string): string {
   return text;
 }
 
+/** The statements whose plan says something of the rows they write. */
+const ESTIMATED = /^(insert|update|delete|replace|merge|with)\b/i;
+
+const everyNode = (nodes: PlanNode[]): PlanNode[] => nodes.flatMap((one) => [one, ...everyNode(one.children)]);
+
+/**
+ * How many rows a write is expected to write, by its plan, without running it; none where the plan does not
+ * say. SQLite's never does. MySQL and MariaDB say how many rows of the one table are looked at.
+ */
+export async function writeEstimate(
+  engine: Engine,
+  statement: string,
+  explain: (sql: string) => Promise<PlanNode[]>,
+): Promise<string | undefined> {
+  if (engine === 'sqlite' || !ESTIMATED.test(statement)) return undefined;
+  const plan = await explain(statement);
+  if (engine === 'postgresql') {
+    const write = plan[0];
+    if (!write || !['Insert', 'Update', 'Delete', 'Merge'].includes(write.type)) return undefined;
+    // The rows it writes come from below it; subqueries of its own hang there too.
+    return write.children.find(({ note }) => !note?.includes('Subplan Name'))?.rows;
+  }
+  // Joined to others, no one table's figure is the statement's.
+  const [only, ...others] = everyNode(plan).filter(({ object, rows }) => object !== undefined || rows !== undefined);
+  return !others.length && (only?.type === 'UPDATE' || only?.type === 'DELETE') ? only.rows : undefined;
+}
+
 /**
  * Asks for the plan of the one statement of `sql`, with `prefix` before it. A place the database found fault
  * with is said of `sql`.
