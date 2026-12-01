@@ -1,5 +1,6 @@
 import {
   API_PATHS,
+  LAYOUTS,
   safetyOf,
   TIER_DEFAULTS,
   TIERS,
@@ -17,6 +18,7 @@ import { connectionPath, errorText, type FetchJson } from '../api.ts';
 import { ConnectionDetails } from '../components/ConnectionDetails.tsx';
 import { ConnectionList, type ItemActions } from '../components/ConnectionList.tsx';
 import { CrossCheck } from '../components/CrossCheck.tsx';
+import { Dialog } from '../components/Dialog.tsx';
 import { FilterButton } from '../components/FilterButton.tsx';
 import { FirstRun } from '../components/FirstRun.tsx';
 import { ProjectsNav } from '../components/ProjectsNav.tsx';
@@ -329,7 +331,7 @@ export function HomePage(props: Props) {
             </div>
             <CrossCheck fetchJson={fetchJson} connections={list} onChanged={() => void read()} />
             <div role="group" aria-label="Layout" className="seg">
-              {(['cards', 'list'] as const).map((option) => (
+              {LAYOUTS.map((option) => (
                 <button key={option} type="button" aria-pressed={layout === option} onClick={() => chooseLayout(option)}>
                   {option === 'cards' ? 'Cards' : 'List'}
                 </button>
@@ -467,7 +469,6 @@ function Group({
   );
 }
 
-/** A modal dialog of the browser's own: it holds the focus, and Esc cancels. */
 function ConfirmDelete({
   connection,
   file,
@@ -480,17 +481,9 @@ function ConfirmDelete({
   onCancel: () => void;
   onDelete: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
-  useEffect(() => dialog.current?.showModal(), []);
   return (
-    <dialog
-      ref={dialog}
-      className="dialog"
-      data-color={connection.color}
-      aria-labelledby={title}
-      onClose={onCancel}
-    >
+    <Dialog data-color={connection.color} aria-labelledby={title} onClose={onCancel}>
       <h2 id={title} className="h m-0 text-[20px] wrap-anywhere">
         Delete {connection.name}?
       </h2>
@@ -509,6 +502,6 @@ function ConfirmDelete({
           Delete
         </button>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

@@ -48,7 +48,7 @@ test('offers the four Engines, each with the fields it needs', async ({ page, se
   for (const name of ['Name', 'Host', 'User', 'Database']) await expect(field(page, name)).toBeVisible();
   await expect(field(page, 'File')).toHaveCount(0);
 
-  await button(page, '← Change driver').click();
+  await button(page, '← Change engine').click();
   await engines.filter({ hasText: 'SQLite' }).click();
   await field(page, 'Name').fill('Blog');
   await field(page, 'File').fill('/data/blog.sqlite');

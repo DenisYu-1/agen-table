@@ -1,11 +1,11 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER, type Connection, type CrossCheck } from '@agentable/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { createHandler, type Handler, type SecretStore } from '../src/index.ts';
+import { createHandler, memorySecrets, type Handler, type SecretStore } from '../src/index.ts';
 
 describe('Cross-check', () => {
   /** The home folder both installs share. */
@@ -41,8 +41,11 @@ describe('Cross-check', () => {
     };
   }
 
-  async function install(id: string, label: string) {
-    const dataDir = join(home, `${id}-data`);
+  async function install(
+    id: string,
+    label: string,
+    { dataDir = join(home, `${id}-data`), secrets }: { dataDir?: string; secrets?: SecretStore } = {},
+  ) {
     mkdirSync(dataDir, { recursive: true });
     const handler = createHandler({
       token: 'secret',
@@ -50,6 +53,7 @@ describe('Cross-check', () => {
       homeDir: home,
       store: { id, label, projectFolder: `.${id}` },
       keychain: service,
+      secrets,
     });
     const server = createServer((req, res) => handler(req, res));
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -111,6 +115,59 @@ describe('Cross-check', () => {
       ],
     });
     expect(readdirSync(join(home, '.agentable'))).toEqual(['stores.json']);
+  });
+
+  it('records the real path of its Store, and knows itself by it', async () => {
+    const real = join(home, 'real-data');
+    mkdirSync(real);
+    const link = join(home, 'link');
+    symlinkSync(real, link);
+
+    const mine = await install('mine', 'Mine', { dataDir: link });
+
+    const data = json(registry());
+    expect(data.stores).toMatchObject([{ dataDir: real }]);
+    data.stores.push({ ...data.stores[0], id: 'alias', label: 'Alias', dataDir: link, keychainService: 'agentable:a' });
+    writeFileSync(registry(), JSON.stringify(data));
+    expect((await mine.check()).notices).toEqual([expect.stringContaining('“Alias” was skipped: it says it is this')]);
+  });
+
+  it('says that no password was copied from or to a Store that does not keep them in the keychain', async () => {
+    const mine = await install('mine', 'Mine');
+    const host = await install('host', 'Host', { secrets: memorySecrets() });
+    expect(json(registry()).stores[1]).not.toHaveProperty('keychainService');
+    await host.create({ ...shop, password: 'pa55' });
+
+    const { body } = await choose(mine, (await only(mine)).key, 'here');
+
+    expect(body.passwordProblem).toContain('Host does not keep its passwords in the system keychain');
+    expect(await mine.listed()).toHaveLength(1);
+
+    await mine.create({ ...shop, name: 'Mine only', password: 'pa55' });
+    const there = await choose(mine, (await only(mine)).key, 'there');
+    expect(there.body.passwordProblem).toContain('Host does not keep its passwords in the system keychain');
+    expect(keychain.has('agentable:host')).toBe(false);
+  });
+
+  it('shows changed key and certificate files before writing them into the other Store', async () => {
+    const { mine, theirs } = await pair();
+    const keyFile = join(home, 'ca.pem');
+    written(theirs.file, { ...shop, id: 'a', updatedAt: at });
+    written(mine.file, { ...shop, id: 'a', updatedAt: at, tlsCa: keyFile });
+    const before = readFileSync(theirs.file, 'utf8');
+    const { key } = await only(mine);
+
+    const asked = await choose(mine, key, 'there');
+
+    expect(asked.body.filesToAllow.files).toEqual([{ field: 'tlsCa', path: keyFile }]);
+    expect((await choose(mine, key, 'there', 'something else')).body.filesToAllow).toBeDefined();
+    expect(readFileSync(theirs.file, 'utf8')).toBe(before);
+    expect(await choose(mine, key, 'there', asked.body.filesToAllow.approval)).toEqual({ status: 200, body: {} });
+    expect(await theirs.listed()).toMatchObject([{ tlsCa: keyFile }]);
+
+    // Asked every time, not only the first.
+    written(theirs.file, { ...shop, id: 'a', updatedAt: at });
+    expect((await choose(mine, (await only(mine)).key, 'there')).body.filesToAllow).toBeDefined();
   });
 
   it('tells how the Personal connections differ, matched by id and then by name', async () => {
@@ -503,6 +560,27 @@ describe('Cross-check', () => {
       expect(differences).toHaveLength(1);
       expect((await mine.listed())[0]).not.toHaveProperty('tlsCa');
       expect((await choose(mine, differences[0]!.key, 'here')).body.filesToAllow).toBeDefined();
+    });
+
+    it.each([
+      ['mine', 'added'],
+      ['theirs', 'added'],
+      ['mine', 'removed'],
+      ['theirs', 'removed'],
+    ] as const)('asks before taking a certificate path of %s that was %s', async (side, how) => {
+      const installs = await pair();
+      const { mine, theirs } = installs;
+      const other = side === 'mine' ? theirs : mine;
+      const tlsCa = join(home, 'ca.pem');
+      const [changed, unchanged] = how === 'added' ? [{ tlsCa }, {}] : [{}, { tlsCa }];
+      written(installs[side].file, { ...shop, ...changed, id: 'a', updatedAt: newer });
+      written(other.file, { ...shop, ...unchanged, id: 'a', updatedAt: older });
+      const files = () => [mine.file, theirs.file].map((path) => readFileSync(path, 'utf8'));
+      const before = files();
+      await alwaysNewest(mine);
+
+      expect(await mine.check()).toMatchObject({ taken: [], differences: [expect.anything()] });
+      expect(files()).toEqual(before);
     });
 
     it('still compares when what was to be taken cannot be written', async () => {

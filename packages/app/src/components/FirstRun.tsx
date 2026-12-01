@@ -96,7 +96,7 @@ export function FirstRun({ fetchJson, pickFolder, projects, onPaste, onSample, o
           </li>
         ))}
       </ul>
-      <p className="help m-0">Drivers: MySQL, MariaDB, PostgreSQL, SQLite.</p>
+      <p className="help m-0">Engines: MySQL, MariaDB, PostgreSQL, SQLite.</p>
       {typing && <OpenProject open={(path) => open(path, typing)} onClose={() => setTyping(undefined)} />}
       {importing !== undefined && (
         <ImportReview

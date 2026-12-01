@@ -38,7 +38,7 @@ export function ConnectionDetails({
   const version = entry?.serverVersion;
   const sshHost = sshHostOf(connection);
   const rows = [
-    ['Driver', `${ENGINE_INFO[connection.engine].name}${version ? ` ${version}` : ''}`],
+    ['Engine', `${ENGINE_INFO[connection.engine].name}${version ? ` ${version}` : ''}`],
     ['Project', project ? projectName(project.path) : 'None, this machine only'],
     ['Tunnel', sshHost ? `SSH via ${sshHost}` : 'none'],
     ['Status', entry?.testedAt ? `Tested ${ago(entry.testedAt)}` : 'Not tested yet'],

@@ -1,8 +1,9 @@
 import { API_PATHS, type ProjectConnections } from '@agentable/shared';
 import { DatabaseZap, Download, Folder, FolderOpen, Monitor, X } from 'lucide-react';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { projectName, type PickPath } from '../paths.ts';
+import { Dialog } from './Dialog.tsx';
 import { FilterButton } from './FilterButton.tsx';
 import { ImportReview } from './ImportReview.tsx';
 
@@ -144,13 +145,11 @@ export function ProjectsNav({ fetchJson, pickFolder, projects, selected, onSelec
 
 /** Where there is no picker: the path of the folder, typed. */
 export function OpenProject({ open, onClose }: { open: (path: string) => Promise<unknown>; onClose: () => void }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const [path, setPath] = useState('');
   const [error, setError] = useState('');
   const id = useId();
-  useEffect(() => dialog.current?.showModal(), []);
   return (
-    <dialog ref={dialog} className="dialog" aria-labelledby={`${id}-title`} onClose={onClose}>
+    <Dialog aria-labelledby={`${id}-title`} onClose={onClose}>
       <form
         className="flex flex-col gap-3"
         onSubmit={(event) => {
@@ -193,6 +192,6 @@ export function OpenProject({ open, onClose }: { open: (path: string) => Promise
           </button>
         </div>
       </form>
-    </dialog>
+    </Dialog>
   );
 }

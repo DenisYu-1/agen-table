@@ -1,11 +1,9 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
-import type { ConnectionInput, FilesToAllow, KeyFile } from '@agentable/shared';
-import { httpError, newerVersionError, readText, writeJson } from './jsonFile.ts';
+import { KEY_FILE_FIELDS, type ConnectionInput, type FilesToAllow, type KeyFile } from '@agentable/shared';
+import { versionedFile } from './jsonFile.ts';
 
 const VERSION = 1;
-
-const FIELDS = ['tlsCa', 'tlsCert', 'tlsKey', 'sshKey'] as const;
 
 /** Where `path` ends up, when it is a link or goes through one. No file is read for this. */
 function leadsTo(path: string): string | undefined {
@@ -20,9 +18,10 @@ function leadsTo(path: string): string | undefined {
   }
 }
 
-function filesOf(target: ConnectionInput): KeyFile[] {
+/** The key and certificate files `target` names, as the user is shown them. */
+export function filesOf(target: ConnectionInput): KeyFile[] {
   if (target.engine === 'sqlite') return [];
-  return FIELDS.flatMap((field) => {
+  return KEY_FILE_FIELDS.flatMap((field) => {
     const path = target[field];
     if (!path) return [];
     const real = leadsTo(path);
@@ -36,25 +35,27 @@ interface Data {
   allowed: Record<string, string>;
 }
 
+/** What is to be shown of `target`'s files, and the approval that answers for exactly that, if it names any. */
+export function toAllow(source: string, id: string | undefined, target: ConnectionInput): FilesToAllow | undefined {
+  const files = filesOf(target);
+  if (target.engine === 'sqlite' || !files.length) return undefined;
+  const { host, port, sshHost, sshPort, sshUser } = target;
+  const approval = createHash('sha256')
+    .update(JSON.stringify([source, id, files, host, port, sshHost, sshPort, sshUser]))
+    .digest('base64url');
+  return { files, approval };
+}
+
 /**
  * The key and certificate files the user has allowed, of Connections that others wrote. What was allowed is
  * the files, where their links lead, and the server they are used with: any of it changed is asked again.
  */
 export function allowedFilesIn(path: string) {
-  const stored = (): Data => {
-    const text = readText(path);
-    if (text === undefined) return { version: VERSION, allowed: {} };
-    let data: Partial<Data> | null = null;
-    try {
-      data = JSON.parse(text) as Partial<Data> | null;
-    } catch {
-      // Reported below.
-    }
-    if (typeof data?.version !== 'number' || typeof data.allowed !== 'object' || data.allowed === null) {
-      throw httpError(409, `${path} is not valid and was left as it is`);
-    }
-    return data as Data;
-  };
+  const file = versionedFile<Data>(
+    path,
+    () => ({ version: VERSION, allowed: {} }),
+    ({ allowed }) => typeof allowed === 'object' && allowed !== null,
+  );
 
   return {
     /**
@@ -63,18 +64,13 @@ export function allowedFilesIn(path: string) {
      * back, which is remembered.
      */
     ask(source: string, id: string | undefined, target: ConnectionInput, answer?: string): FilesToAllow | undefined {
-      const files = filesOf(target);
-      if (target.engine === 'sqlite' || !files.length) return undefined;
-      const { host, port, sshHost, sshPort, sshUser } = target;
-      const approval = createHash('sha256')
-        .update(JSON.stringify([source, id, files, host, port, sshHost, sshPort, sshUser]))
-        .digest('base64url');
+      const asked = toAllow(source, id, target);
+      if (!asked) return undefined;
       const key = JSON.stringify([source, id]);
-      const data = stored();
-      if (data.allowed[key] === approval) return undefined;
-      if (answer !== approval) return { files, approval };
-      if (data.version > VERSION) throw newerVersionError(path);
-      writeJson(path, { ...data, allowed: { ...data.allowed, [key]: approval } });
+      const data = file.read();
+      if (data.allowed[key] === asked.approval) return undefined;
+      if (answer !== asked.approval) return asked;
+      file.write({ ...data, allowed: { ...data.allowed, [key]: answer } });
       return undefined;
     },
   };

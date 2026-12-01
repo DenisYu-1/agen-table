@@ -75,6 +75,11 @@ test('create, test, save: the saved password signs in again, and is in no writte
   await prompt(page).getByRole('button', { name: 'Cancel' }).click();
   await expect(prompt(page)).toHaveCount(0);
   await expect(button(page, 'Test connection')).toBeEnabled();
+
+  // Only when the user says so.
+  await button(page, 'Test connection').click();
+  await prompt(page).getByRole('button', { name: 'Send the saved password' }).click();
+  await expect(outcome(page)).toHaveText('The connection works.');
 });
 
 test('"Ask every time" asks on each test, and keeps nothing', async ({ page, server, databases }) => {

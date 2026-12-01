@@ -112,7 +112,7 @@ test('TLS parameters and SQLite files reach their fields', async ({ page, server
   await expect(page.getByRole('combobox', { name: 'Mode' })).toHaveValue('verify-full');
   await expect(field(page, 'CA certificate')).toHaveValue('/etc/ca.pem');
 
-  await button(page, '← Change driver').click();
+  await button(page, '← Change engine').click();
   await paste(page, 'sqlite:///var/data/shop.db');
   await button(page, 'Continue').click();
   await expect(field(page, 'File')).toHaveValue('/var/data/shop.db');
@@ -130,7 +130,7 @@ test('a URL’s TLS mode loosens no Tier, and no Tier loosens it', async ({ page
   await expect(mode).toHaveValue('verify-full');
 
   // Still production: another URL does not loosen it.
-  await button(page, '← Change driver').click();
+  await button(page, '← Change engine').click();
   await paste(page, 'mysql://db.example/shop?ssl-mode=DISABLED');
   await button(page, 'Continue').click();
   await expect(mode).toHaveValue('verify-full');
@@ -142,7 +142,7 @@ test('a URL’s TLS mode loosens no Tier, and no Tier loosens it', async ({ page
   await button(page, 'Continue').click();
   await button(page, 'Test').click();
   await expect(mode).toHaveValue('require');
-  await button(page, '← Change driver').click();
+  await button(page, '← Change engine').click();
   await page.getByRole('button', { name: /^MySQL/ }).click();
   await expect(mode).toHaveValue('prefer');
 });

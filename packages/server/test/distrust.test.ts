@@ -163,13 +163,17 @@ describe('a Project file is not trusted', () => {
       expect(signedIn(await connect())).toBe(true);
 
       pull(change);
-      expect(await connect()).toEqual({ steps: [], passwordNeeded: expect.stringContaining('saved for') });
+      expect(await connect()).toEqual({
+        steps: [],
+        passwordNeeded: expect.stringContaining('saved for'),
+        passwordApproval: expect.any(String),
+      });
     });
 
     it('asks when a mode that checks the server is weakened, if only by the Tier', async () => {
       await inProject({ password, tier: 'production' });
       pull({ tier: 'local' });
-      expect(await connect()).toEqual({ steps: [], passwordNeeded: expect.stringContaining('verify-full') });
+      expect(await connect()).toMatchObject({ steps: [], passwordNeeded: expect.stringContaining('verify-full') });
     });
 
     it('sends it when the file asks for stricter TLS', async () => {
@@ -193,8 +197,9 @@ describe('a Project file is not trusted', () => {
       return heard;
     }
 
+    // Not ed25519: ssh2 now and then makes one that it cannot read itself.
     const passphrased = () =>
-      ssh2.utils.generateKeyPairSync('ed25519', { passphrase: 'sesame', cipher: 'aes256-ctr', rounds: 1 }).private;
+      ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256, passphrase: 'sesame', cipher: 'aes256-ctr' }).private;
 
     /** A Project connection through a tunnel signed in with a key file the Project names. */
     async function committed(change: object = {}) {

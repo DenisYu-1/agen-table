@@ -1,7 +1,8 @@
-import type { FilesToAllow, KeyFile } from '@agentable/shared';
-import { useEffect, useId, useRef } from 'react';
+import type { ConnectionInput, FilesToAllow, KeyFile } from '@agentable/shared';
+import { useId } from 'react';
+import { Dialog } from './Dialog.tsx';
 
-const FIELD_NAMES: Record<KeyFile['field'], string> = {
+export const FIELD_NAMES: Record<KeyFile['field'], string> = {
   tlsCa: 'CA certificate',
   tlsCert: 'Client certificate',
   tlsKey: 'Client key',
@@ -13,7 +14,7 @@ interface Props {
   /** What names them. */
   what?: string;
   /** What the files would be used to connect to. */
-  server: string;
+  connection: Extract<ConnectionInput, { host: string }>;
   onAllow: () => void;
   onCancel: () => void;
 }
@@ -22,21 +23,15 @@ interface Props {
 export function FilesDialog({
   filesToAllow: { files },
   what = 'This Project connection',
-  server,
+  connection: { host, port, sshHost, sshPort, sshUser },
   onAllow,
   onCancel,
 }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
-  useEffect(() => dialog.current?.showModal(), []);
+  // The approval is bound to the SSH server too, so it is shown.
+  const server = `${host}:${port}${sshHost ? ` through ${sshUser}@${sshHost}:${sshPort}` : ''}`;
   return (
-    <dialog
-      ref={dialog}
-      className="dialog"
-      aria-labelledby={`${id}-title`}
-      aria-describedby={`${id}-why`}
-      onClose={onCancel}
-    >
+    <Dialog aria-labelledby={`${id}-title`} aria-describedby={`${id}-why`} onClose={onCancel}>
       <div className="flex flex-col gap-3 wrap-anywhere">
         <h2 id={`${id}-title`} className="h m-0 text-[20px]">
           Use these files?
@@ -64,6 +59,6 @@ export function FilesDialog({
           </button>
         </div>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

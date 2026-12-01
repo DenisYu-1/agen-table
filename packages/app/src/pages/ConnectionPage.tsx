@@ -130,7 +130,7 @@ export function ConnectionPage(props: Props) {
           <div className="mx-auto flex max-w-[960px] flex-col gap-6">
             <div className="flex flex-col gap-1">
               <h1 className="h m-0 text-[30px]">New connection</h1>
-              <p className="help m-0">Paste a URL, or pick a driver.</p>
+              <p className="help m-0">Paste a URL, or pick an engine.</p>
             </div>
             <PasteUrl onContinue={(parsed) => start(parsed.connection.engine, parsed)} />
             <ul aria-label="Engines" className="cards">
@@ -307,7 +307,7 @@ function Details({
           <div className="flex max-w-[760px] flex-col gap-5">
             {onBack && (
               <button type="button" className="btn btn-ghost self-start" onClick={onBack}>
-                ← Change driver
+                ← Change engine
               </button>
             )}
             {!!pasted?.unused.length && (
@@ -341,7 +341,7 @@ function Details({
                         askPassword
                           ? 'Never stored: you are asked on each connect.'
                           : connection
-                            ? 'Leave empty to keep the saved one. It is sent only to the host and port it was saved for.'
+                            ? 'Leave empty to keep the saved one. You are asked before it goes anywhere else than it was saved for.'
                             : 'Saved to the system keychain, never to a file.'
                       }
                       value={password}
@@ -536,7 +536,7 @@ function SshSection({
                   askSecret
                     ? 'Never stored: you are asked on each connect.'
                     : saved
-                      ? 'Leave empty to keep the saved one. It is used only with the SSH server it was saved for.'
+                      ? 'Leave empty to keep the saved one. You are asked before it is used with another SSH server.'
                       : 'Saved to the system keychain, never to a file.'
                 }
                 value={secret}

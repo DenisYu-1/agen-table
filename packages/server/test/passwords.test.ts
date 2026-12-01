@@ -141,6 +141,53 @@ describe('passwords', () => {
     expect((await api.test({ connection: { ...mysql(), ...change }, id: saved.id })).steps).toEqual([]);
   });
 
+  describe('saved for another address than the connection now has', () => {
+    const moved = () => ({ ...mysql(), host: 'localhost' });
+    const edited = async () => {
+      const api = await launch();
+      const { body: saved } = await api.create({ ...mysql(), password: password() });
+      await api.update(saved.id, moved());
+      return { api, id: saved.id as string };
+    };
+
+    it('sends it there once the user approves, and from then on', async () => {
+      const { api, id } = await edited();
+      const asked = await api.test({ connection: moved(), id });
+      expect(asked).toEqual({
+        steps: [],
+        passwordNeeded: expect.stringContaining('saved for'),
+        passwordApproval: expect.any(String),
+      });
+      // An answer to another question sends nothing.
+      expect(await api.test({ connection: moved(), id, sendSaved: 'yes', keep: true })).toEqual(asked);
+
+      const approved = await api.test({ connection: moved(), id, sendSaved: asked.passwordApproval, keep: true });
+      expect(signedIn(approved)).toBe(true);
+      expect(signedIn(await api.test({ connection: moved(), id }))).toBe(true);
+      expect(api.answered.join()).not.toContain(`"password"`);
+    });
+
+    it('approves one address only', async () => {
+      const { api, id } = await edited();
+      const { passwordApproval } = await api.test({ connection: moved(), id });
+      const other = { ...mysql(), port: 43307 };
+      const result = await api.test({ connection: other, id, sendSaved: passwordApproval });
+      expect(result.steps).toEqual([]);
+    });
+
+    it('keeps the retyped one in its place', async () => {
+      const { api, id } = await edited();
+      await api.test({ connection: moved(), id, password: password(), keep: true });
+      expect(signedIn(await api.test({ connection: moved(), id }))).toBe(true);
+    });
+
+    it('offers nothing to approve when none is kept', async () => {
+      const api = await launch();
+      const { body: saved } = await api.create(mysql());
+      expect((await api.test({ connection: mysql(), id: saved.id })).passwordApproval).toBeUndefined();
+    });
+  });
+
   describe('none kept, as after pulling a Project', () => {
     const unkept = async () => {
       const api = await launch();

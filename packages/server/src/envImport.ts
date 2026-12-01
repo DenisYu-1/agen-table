@@ -99,9 +99,19 @@ function first(variables: Variables, ...names: string[]): string | undefined {
   return undefined;
 }
 
+const PASSWORDS = ['DB_PASSWORD', 'DB_PASS'];
+
 /** A password that cannot be told is asked for later, like one the files do not hold. */
 const passwordOf = (variables: Variables) =>
-  variables.get('DB_PASSWORD') ?? variables.get('DB_PASS') ?? undefined;
+  PASSWORDS.map((name) => variables.get(name)).find((value) => value != null) ?? undefined;
+
+const DEFAULT_HOST = '127.0.0.1';
+
+/** Where the `DB_*` variables point. A null, which cannot be told, is somewhere else than any host. */
+const hostOf = (variables: Variables) => {
+  const host = variables.get('DB_HOST');
+  return host === null ? null : host || DEFAULT_HOST;
+};
 
 function fromUrl(project: string, text: string): Draft {
   // Symfony's placeholder for the Project's folder, and Laravel's name for PostgreSQL.
@@ -144,7 +154,7 @@ function fromParts(project: string, variables: Variables, besideUrl: boolean): D
   return {
     connection: {
       engine,
-      host: host ?? '127.0.0.1',
+      host: host ?? DEFAULT_HOST,
       port: port ? Number(port) : DEFAULT_PORTS[engine],
       user: first(variables, 'DB_USERNAME', 'DB_USER'),
       database,
@@ -182,8 +192,16 @@ export function scanEnv(project: string): Scan {
     const variables: Variables = new Map();
     const sources: string[] = [];
     for (const { name: file, assignments } of layers) {
+      const host = hostOf(variables);
+      const earlier = PASSWORDS.filter((name) => variables.has(name));
       for (const [variable, value, expand] of assignments) {
         variables.set(variable, expand ? expanded(value, variables) : value);
+      }
+      // A password is for the host it was written beside: it does not follow a later file to another one.
+      if (hostOf(variables) !== host) {
+        for (const name of earlier) {
+          if (!assignments.some(([variable]) => variable === name)) variables.delete(name);
+        }
       }
       if (assignments.some(([variable]) => DB_VARIABLE.test(variable))) sources.push(file);
     }

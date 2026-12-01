@@ -24,7 +24,8 @@ case "$1 $2" in
 esac
 `;
 
-describe('scripts/release.sh', () => {
+// Each test runs git and bash many times over: on a loaded machine that takes longer than the default 5 s.
+describe('scripts/release.sh', { timeout: 30_000 }, () => {
   let root: string;
   let state: string;
   let env: NodeJS.ProcessEnv;

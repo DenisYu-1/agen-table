@@ -65,6 +65,14 @@ export type Engine = (typeof ENGINES)[number];
 export const TLS_MODES = ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'] as const;
 export type TlsMode = (typeof TLS_MODES)[number];
 
+/** The fields that name a TLS file. */
+export const TLS_FILE_FIELDS = ['tlsCa', 'tlsCert', 'tlsKey'] as const;
+/** All fields that name a key or certificate file. */
+export const KEY_FILE_FIELDS = [...TLS_FILE_FIELDS, 'sshKey'] as const;
+
+/** Whether `a` comes before `b` in `order`: of the lists here that run from the weakest to the strictest, weaker. */
+export const isBelow = <T>(order: readonly T[], a: T, b: T) => order.indexOf(a) < order.indexOf(b);
+
 export interface TlsSettings {
   /** Left out, it is the Tier's: see `TIER_DEFAULTS`. */
   tlsMode?: TlsMode;
@@ -218,6 +226,8 @@ export interface ImportCandidate {
   source: string;
   /** Paths in it are paths on the server's machine. */
   connection: ConnectionInput;
+  /** The key and certificate files it names, and where those that are links really go. */
+  files?: KeyFile[];
   /** The files hold its password, which goes to the keychain if it is accepted. */
   hasPassword?: true;
   /** A Personal connection, or one of the Project's, already goes there. */
@@ -256,10 +266,14 @@ export interface TestConnectionRequest {
   /** The opened Project that Connection is in; left out, it is a Personal one. */
   project?: string;
   /**
-   * The typed password answers a `passwordNeeded`: if it signs in and none is kept for `id`, it is kept in
-   * the keychain.
+   * The password sent answers a `passwordNeeded`: if it signs in, it is kept in the keychain, where none is
+   * kept for `id`, or where the kept one is for another address and the Connection is saved with this one.
    */
   keep?: boolean;
+  /** The `passwordApproval` the user has just agreed to: the saved password is sent to where it says. */
+  sendSaved?: string;
+  /** The same for `sshSecret`, with an `sshSecretApproval`. */
+  sendSavedSshSecret?: string;
   /** The SSH key's passphrase or the SSH password, typed for this test, like `password`. */
   sshSecret?: string;
   /**
@@ -275,7 +289,7 @@ export interface TestConnectionRequest {
 
 /** A key or certificate file a Connection names. */
 export interface KeyFile {
-  field: 'tlsCa' | 'tlsCert' | 'tlsKey' | 'sshKey';
+  field: (typeof KEY_FILE_FIELDS)[number];
   /** The path on the server's machine. */
   path: string;
   /** The file it really is, when the path is or goes through a link. */
@@ -325,6 +339,13 @@ export interface TestConnectionResult {
   passwordNeeded?: string;
   /** The same for the SSH key's passphrase or the SSH password. */
   sshSecretNeeded?: string;
+  /**
+   * With `passwordNeeded`: a password is saved, for another address or a stricter TLS mode than asked for.
+   * Sent back as `sendSaved`, it is sent there after all.
+   */
+  passwordApproval?: string;
+  /** The same with `sshSecretNeeded`. */
+  sshSecretApproval?: string;
   /** Nothing was tried: the user has to see these files and allow them. */
   filesToAllow?: FilesToAllow;
   /** The tunnel stopped at this host key, for the user to decide. */
@@ -408,7 +429,8 @@ export interface CrossCheck {
 export interface CrossCheckSettings {
   /**
    * Of two Connections that differ, the one with the later `updatedAt` is copied over the other without asking.
-   * Never an addition or a deletion, nor what would loosen safety or send a password somewhere else.
+   * Never an addition or a deletion, nor what would loosen safety, send a password somewhere else or change
+   * which key or certificate files are used.
    */
   takeNewest: boolean;
 }

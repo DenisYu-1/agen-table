@@ -11,9 +11,10 @@ import type {
   SavedConnection,
 } from '@agentable/shared';
 import type { FastifyInstance } from 'fastify';
+import { filesOf } from './allowedFiles.ts';
 import type { connectionsFile } from './connections.ts';
 import { httpError, readText } from './jsonFile.ts';
-import { within } from './projects.ts';
+import { pathInside } from './projects.ts';
 
 /** A Connection as a Project's files describe it, with paths on this machine. */
 export interface Found {
@@ -39,7 +40,7 @@ export function projectReader(project: string, problems: string[]) {
     try {
       const path = realpathSync(join(root, name));
       // A link in a pulled repository must not bring in what another folder holds.
-      if (within(root, path) === undefined) {
+      if (pathInside(root, path) === undefined) {
         problems.push(`${name} is a link out of the Project and was not read.`);
         return undefined;
       }
@@ -72,9 +73,14 @@ const target = (connection: ConnectionInput) =>
 /** Whether both go to the same database, as the same user. */
 export const sameDatabase = (a: ConnectionInput, b: ConnectionInput) => target(a) === target(b);
 
-/** One thing to accept: where it was found and all it says, so that what was reviewed is what gets saved. */
+/**
+ * One thing to accept: where it was found, all it says and where the files it names lead, so that what was
+ * reviewed is what gets saved.
+ */
 const keyOf = ({ source, connection }: Found) =>
-  createHash('sha256').update(JSON.stringify([source, connection])).digest('base64url');
+  createHash('sha256')
+    .update(JSON.stringify([source, connection, filesOf(connection)]))
+    .digest('base64url');
 
 type File = ReturnType<typeof connectionsFile>;
 
@@ -83,7 +89,7 @@ interface Places {
   /** Throws for a Project that is not open. */
   projectFile: (project: unknown) => File;
   /** Puts the secrets of a new Connection where secrets go. `project`: where it was saved, if in one. */
-  keep: (
+  keepSecrets: (
     saved: Connection,
     project: unknown,
     secrets: { password: string | undefined; sshSecret: string | undefined },
@@ -103,7 +109,7 @@ function savedIn(files: File[]): Connection[] {
 
 /** `GET` reviews what `scan` finds in an opened Project, and `POST` saves what was accepted of it. */
 export function importRoutes(app: FastifyInstance, path: string, scan: (project: string) => Scan, places: Places) {
-  const { personal, projectFile, keep } = places;
+  const { personal, projectFile, keepSecrets } = places;
   /** The scan of an opened Project, each thing found with its key and whether it is saved already. */
   const reviewed = (project: unknown) => {
     const shared = projectFile(project);
@@ -121,14 +127,18 @@ export function importRoutes(app: FastifyInstance, path: string, scan: (project:
     const { entries, skipped, problems } = reviewed(req.query.project);
     return {
       // Field by field: the password must not go along.
-      candidates: entries.map(({ key, source, connection, password, added, note }) => ({
-        key,
-        source,
-        connection,
-        ...(password !== undefined && { hasPassword: true as const }),
-        ...(added && { added }),
-        ...(note && { note }),
-      })),
+      candidates: entries.map(({ key, source, connection, password, added, note }) => {
+        const files = filesOf(connection);
+        return {
+          key,
+          source,
+          connection,
+          ...(files.length > 0 && { files }),
+          ...(password !== undefined && { hasPassword: true as const }),
+          ...(added && { added }),
+          ...(note && { note }),
+        };
+      }),
       skipped,
       problems,
     };
@@ -160,7 +170,7 @@ export function importRoutes(app: FastifyInstance, path: string, scan: (project:
       let passwordProblem: string | undefined;
       for (const { file, entry, savedIn } of writes) {
         const secrets = { password: entry.password, sshSecret: undefined };
-        const kept = await keep(file.create(entry.connection), savedIn, secrets);
+        const kept = await keepSecrets(file.create(entry.connection), savedIn, secrets);
         passwordProblem ??= kept.passwordProblem;
       }
       return passwordProblem ? { passwordProblem } : {};
