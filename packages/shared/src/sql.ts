@@ -2,7 +2,7 @@
  * Reading SQL as far as Agentable needs to: where one statement ends and the next begins, in each Engine's
  * dialect. The app, the server and the Read-only check all go by this one reading.
  */
-import type { Engine } from './index.ts';
+import type { ConfirmWrites, Engine } from './index.ts';
 
 export interface Token {
   /**
@@ -248,4 +248,128 @@ export function classify(engine: Engine, sql: string): 'read' | 'write' {
   // `SELECT ... INTO` makes a table, or a file on the server.
   if (code.includes('into')) return 'write';
   return CARRIES.includes(first) && code.some((word) => WRITES.includes(word)) ? 'write' : 'read';
+}
+
+/**
+ * What manual mode begins no transaction before: statements about transactions themselves, and those an Engine
+ * refuses, or ignores, inside one.
+ */
+const OUTSIDE = /^(begin|start|commit|end|rollback|abort|savepoint|release|prepare|set|use|pragma|vacuum)\b/i;
+
+/** Whether manual transaction mode begins a transaction before this statement, when none is open. */
+export const beginsInManual = (statement: string) => !OUTSIDE.test(statement);
+
+/** A keyword, or one character of what is neither space nor comment; `?` for a name or quoted text. */
+interface Code {
+  word: string;
+  /** It is in a comment that MySQL and MariaDB run, or leave out, as their version says. */
+  comment: boolean;
+}
+
+function codeOf(engine: Engine, sql: string, comment = false): Code[] {
+  return tokensOf(engine, sql).flatMap(({ kind, from, to, open }): Code[] => {
+    const written = sql.slice(from, to).toLowerCase();
+    if (kind === 'space' || kind === 'comment') return [];
+    if (kind === 'code-comment') {
+      return codeOf(engine, written.slice(2, open ? undefined : -2).replace(/^m?!\d*/, ''), true);
+    }
+    if (kind === 'punct') return [{ word: written, comment }];
+    // `t.where`, `@where` and `:where` are names.
+    if (kind !== 'word' || /[.@:]/.test(sql[from - 1] ?? '')) return [{ word: '?', comment }];
+    return (written.match(/[a-z_][\w$]*/g) ?? ['?']).map((word) => ({ word, comment }));
+  });
+}
+
+const EXPLAINS = ['explain', 'describe', 'desc'];
+/** What a statement of MySQL's and MariaDB's own that holds others begins with. */
+const COMPOUND = ['begin', 'if', 'while', 'case', 'for', 'loop', 'repeat'];
+
+/**
+ * Whether running the statement would update or delete with no `WHERE` of its own: one inside parentheses,
+ * such as a subquery's, narrows nothing down.
+ */
+export function lacksWhere(engine: Engine, sql: string): boolean {
+  const code = codeOf(engine, sql);
+  const first = code.find(({ word }) => word !== '(')?.word ?? '';
+  const explains = EXPLAINS.includes(first);
+  // Only `ANALYZE` runs what is explained; MariaDB also says it without `EXPLAIN`.
+  if (explains && !code.some(({ word }) => word === 'analyze' || word === 'analyse')) return false;
+  const analyzes = explains || first === 'analyze';
+  const compound = mysqlLike(engine) && COMPOUND.includes(first);
+  let depth = 0;
+  return code.some(({ word, comment }, at) => {
+    if (word === '(') depth++;
+    if (word === ')') depth--;
+    if (word !== 'update' && word !== 'delete') return false;
+    // The verb of a statement, and not of `FOR UPDATE`, `ON DELETE CASCADE` and the like.
+    const before = code[at - 1]?.word;
+    const begins =
+      before === undefined ||
+      ['(', ')', ';'].includes(before) ||
+      (analyzes && depth === 0) ||
+      // MariaDB's `SET STATEMENT ... FOR` runs what follows.
+      (first === 'set' && before === 'for') ||
+      (compound && ['atomic', 'then', 'else', 'do', 'loop', 'repeat'].includes(before));
+    if (!begins) return false;
+    let within = 0;
+    for (const next of code.slice(at + 1)) {
+      if (next.word === '(') within++;
+      else if (next.word === ')') within--;
+      if (within < 0 || (!within && next.word === ';')) break;
+      if (!within && next.word === 'where' && (comment || !next.comment)) return false;
+    }
+    return true;
+  });
+}
+
+const MODES =
+  '(?: (?:work|transaction|deferred|immediate|exclusive|isolation|level|read|write|only|committed|uncommitted|' +
+  'repeatable|serializable|deferrable|not deferrable|with consistent snapshot|,))*';
+const BEGINS = new RegExp(`^(?:begin|start transaction)${MODES}$`);
+const ENDS =
+  /^(?:(?:commit|end|rollback|abort)(?: work| transaction)?(?: and no chain)?(?: no)?(?: release)?|prepare transaction \S+)$/;
+/** The rest that is only about the transaction, or about where the next statements go. */
+const WRITES_NOTHING =
+  /^(?:(?:commit|rollback)(?: work| transaction)? and chain|rollback(?: work| transaction)? to(?: savepoint)? \S+|savepoint \S+|release(?: savepoint)? \S+|use \S+)$/;
+/** What MySQL and MariaDB can roll back: before much else they commit by themselves. */
+const UNDOABLE = /^(?:\( )*(?:insert|update|delete|replace|with)\b/;
+
+/** A statement that is to be confirmed: its place among those that were given. */
+export interface ToConfirm {
+  index: number;
+  /** An `UPDATE` or `DELETE` without `WHERE`. */
+  noWhere?: true;
+}
+
+/**
+ * Which of the statements, run in order, a person has to confirm: writes as Confirm writes says, and whatever
+ * the setting, an update or delete without `WHERE`. What cannot be told apart is a write. `inTransaction`:
+ * one is open before the first.
+ */
+export function toConfirm(
+  engine: Engine,
+  statements: string[],
+  state: { confirmWrites: ConfirmWrites; manual: boolean; inTransaction: boolean },
+): ToConfirm[] {
+  const { confirmWrites, manual } = state;
+  let inside = state.inTransaction;
+  return statements.flatMap((statement, index) => {
+    if (manual && !inside && beginsInManual(statement)) inside = true;
+    const said = codeOf(engine, statement)
+      .map(({ word }) => word)
+      .join(' ');
+    const begins = BEGINS.test(said) || (engine === 'sqlite' && said.startsWith('savepoint '));
+    // SQLite's outermost `RELEASE` commits; which one that is is not followed.
+    const ends = ENDS.test(said) || (engine === 'sqlite' && said.startsWith('release '));
+    const writes = !(begins || ends || WRITES_NOTHING.test(said)) && classify(engine, statement) === 'write';
+    const undoable = !mysqlLike(engine) || UNDOABLE.test(said);
+    const covered = confirmWrites === 'outside-transactions' && inside && undoable;
+    const noWhere = lacksWhere(engine, statement);
+    const asks = noWhere || (writes && confirmWrites !== 'never' && !covered);
+    // A setting commits nothing, but for the one about committing.
+    const commits = writes && !undoable && (!said.startsWith('set ') || /\bautocommit\b/i.test(statement));
+    if (begins) inside = true;
+    else if (ends || commits) inside = false;
+    return asks ? [{ index, ...(noWhere && { noWhere: true as const }) }] : [];
+  });
 }
