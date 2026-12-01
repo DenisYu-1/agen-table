@@ -1,5 +1,5 @@
-import type { ConnectionRef, ProjectConnections, SavedQueryRef } from '@agentable/shared';
-import { Database, RefreshCw, Settings, SquareTerminal, Star } from 'lucide-react';
+import type { ConnectionRef, HistoryEntry, ProjectConnections, SavedQueryRef } from '@agentable/shared';
+import { Database, History, RefreshCw, Settings, SquareTerminal, Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { ConnectionSwitcher } from '../components/ConnectionSwitcher.tsx';
@@ -7,11 +7,13 @@ import { ConnectQuestionDialogs } from '../components/ConnectQuestionDialogs.tsx
 import { ConsoleTabs } from '../components/ConsoleTabs.tsx';
 import { ConsoleView } from '../components/ConsoleView.tsx';
 import { ExplorerTree } from '../components/ExplorerTree.tsx';
+import { HistoryList } from '../components/HistoryList.tsx';
 import { SavedQueryList } from '../components/SavedQueryList.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { useConsoles, type ConsoleTab } from '../consoles.ts';
 import { versionLabel } from '../engines.ts';
 import { nodeId, useExplorer } from '../explorer.ts';
+import { readHistoryEntry, useHistory } from '../history.ts';
 import { keyOf, type Item } from '../home.ts';
 import { readSavedQuery, useSavedQueries } from '../savedQueries.ts';
 
@@ -19,6 +21,7 @@ import { readSavedQuery, useSavedQueries } from '../savedQueries.ts';
 const PANELS = [
   { id: 'explorer', title: 'Explorer', Icon: Database },
   { id: 'queries', title: 'Saved queries', Icon: Star },
+  { id: 'history', title: 'History', Icon: History },
 ] as const;
 
 /** A call to show the workbench, on one Connection or as it was left. A new object each time. */
@@ -47,6 +50,7 @@ export function WorkbenchPage(props: Props) {
   const [chosen, setChosen] = useState<string>();
   const [panel, setPanel] = useState<(typeof PANELS)[number]['id'] | undefined>('explorer');
   const queries = useSavedQueries(fetchJson, shown && panel === 'queries');
+  const history = useHistory(fetchJson, shown && panel === 'history');
   const panelTitle = PANELS.find(({ id }) => id === panel)?.title;
   const [openFailure, setOpenFailure] = useState<string>();
 
@@ -85,6 +89,25 @@ export function WorkbenchPage(props: Props) {
             (error) => {
               setOpenFailure(errorText(error));
               queries.reload();
+            },
+          );
+        }
+      : undefined;
+  /** An entry opens on the Connection it ran on, or when that is gone on the current one. */
+  const openEntry =
+    consoles.loaded && current
+      ? ({ id, connection }: HistoryEntry) => {
+          setOpenFailure(undefined);
+          const there = items.some(({ key }) => key === keyOf(connection.id, connection.project));
+          const on = there ? connection : { id: current.connection.id, project: current.project?.path };
+          readHistoryEntry(fetchJson, id).then(
+            ({ sql }) => {
+              consoles.open(on, sql);
+              setChosen(keyOf(on.id, on.project));
+            },
+            (error) => {
+              setOpenFailure(errorText(error));
+              history.reload();
             },
           );
         }
@@ -154,7 +177,10 @@ export function WorkbenchPage(props: Props) {
               aria-pressed={panel === id}
               aria-label={title}
               title={title}
-              onClick={() => setPanel(panel === id ? undefined : id)}
+              onClick={() => {
+                setOpenFailure(undefined);
+                setPanel(panel === id ? undefined : id);
+              }}
             >
               <Icon size={17} strokeWidth={1.5} aria-hidden />
             </button>
@@ -164,8 +190,14 @@ export function WorkbenchPage(props: Props) {
           <aside aria-label={panelTitle} className="flex min-h-0 w-[276px] flex-none flex-col border-r border-divider">
             <div className="panelhead">
               <span className="cap flex-1 pl-1">{panelTitle}</span>
-              {panel === 'queries' && (
-                <button type="button" className="ib" aria-label="Refresh" title="Refresh" onClick={queries.reload}>
+              {panel !== 'explorer' && (
+                <button
+                  type="button"
+                  className="ib"
+                  aria-label="Refresh"
+                  title="Refresh"
+                  onClick={panel === 'history' ? history.reload : queries.reload}
+                >
                   <RefreshCw size={14} strokeWidth={1.5} aria-hidden />
                 </button>
               )}
@@ -180,7 +212,15 @@ export function WorkbenchPage(props: Props) {
                 <SquareTerminal size={14} strokeWidth={1.5} aria-hidden />
               </button>
             </div>
-            {panel === 'queries' ? (
+            {panel === 'history' ? (
+              <HistoryList
+                list={history.list}
+                failure={openFailure ?? history.failure}
+                search={history.search}
+                onSearch={history.setSearch}
+                onOpen={openEntry}
+              />
+            ) : panel === 'queries' ? (
               <SavedQueryList list={queries.list} failure={openFailure ?? queries.failure} onOpen={openSaved} />
             ) : (
               <>
@@ -231,7 +271,11 @@ export function WorkbenchPage(props: Props) {
               item={itemOf(tab)}
               shown={shown && tab === consoles.active}
               onChange={(text) => consoles.write(tab.id, text)}
-              onConnected={(version) => setVersions((now) => ({ ...now, [tab.id]: version }))}
+              onConnected={(version) => {
+                setVersions((now) => ({ ...now, [tab.id]: version }));
+                // Said after each run, which the history now has.
+                history.reload();
+              }}
               projects={list?.projects.map((project) => project.path) ?? []}
               onSaved={queries.reload}
             />

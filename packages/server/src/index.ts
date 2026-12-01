@@ -28,6 +28,7 @@ import { consoleRoutes } from './consoles.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
 import { explorerRoutes } from './explorer.ts';
 import { scanEnv } from './envImport.ts';
+import { historyIn, historyRoutes } from './history.ts';
 import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
 import { openConsoleRoutes } from './openConsoles.ts';
@@ -330,7 +331,9 @@ export function createHandler(options: HandlerOptions): Handler {
     return found && inputOf(found);
   };
   explorerRoutes(app, { sessions, connectionOf, answersIn });
-  consoleRoutes(app, { sessions, connectionOf, answersIn });
+  const history = historyIn(dataDir);
+  historyRoutes(app, history);
+  consoleRoutes(app, { sessions, connectionOf, answersIn }, history);
   openConsoleRoutes(app, API_PATHS.consoleTabs, dataDir);
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
