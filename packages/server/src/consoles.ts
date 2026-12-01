@@ -2,6 +2,7 @@ import {
   API_PATHS,
   type ConsoleExplainResult,
   type ConsoleRunResult,
+  type ConnectionInput,
   type ConnectionRef,
   type Engine,
   type RunOutcome,
@@ -9,6 +10,7 @@ import {
 import { splitStatements } from '@agentable/shared/sql';
 import type { FastifyInstance } from 'fastify';
 import { leadingTo, type ExplorerDependencies } from './explorer.ts';
+import { isCancellation, type History } from './history.ts';
 import { httpError } from './jsonFile.ts';
 import { reason, type Opened } from './openSession.ts';
 
@@ -21,12 +23,14 @@ interface Own {
   of: string;
   opening: Promise<Opened & { serverVersion?: string }>;
   engine: Engine;
+  /** The Connection as it is saved now. */
+  target: ConnectionInput;
   /** There once it is open. */
   lost?: () => boolean;
 }
 
 /** The Consoles' sessions: one of its own for each, opened by its first run. */
-export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDependencies) {
+export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDependencies, history: History) {
   const { sessions, connectionOf, answersIn } = dependencies;
   const open = new Map<string, Own>();
 
@@ -52,10 +56,13 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     }
     const of = JSON.stringify([ref.id, ref.project ?? '', leadingTo(target)]);
     const there = open.get(id);
-    if (there?.of === of && !there.lost?.()) return { own: there, opens: false };
+    if (there?.of === of && !there.lost?.()) {
+      there.target = target!;
+      return { own: there, opens: false };
+    }
     drop(id);
     // Without a target, opening says what is wrong.
-    const own = { of, engine: target?.engine } as Own;
+    const own = { of, engine: target?.engine, target } as Own;
     own.opening = (async () => {
       const opened = await sessions.open(ref, answersIn(body));
       if (!opened.session) return opened;
@@ -126,11 +133,17 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
         if (open.get(id) !== own) break;
         const started = performance.now();
         const done = <T>(result: T) => ({ from, to, ms: Math.round(performance.now() - started), ...result });
+        const ran = { ref, target: own.target, sql: text };
         try {
-          outcomes.push(done(await session.run(text)));
+          const outcome = done(await session.run(text));
+          outcomes.push(outcome);
+          history.record({ ...ran, outcome });
         } catch (error) {
           const { at } = error as { at?: number };
-          outcomes.push(done({ error: reason(error), ...(at !== undefined && { at }) }));
+          const outcome = done({ error: reason(error), ...(at !== undefined && { at }) });
+          outcomes.push(outcome);
+          // Closing the Console stops what it runs.
+          history.record({ ...ran, outcome, cancelled: open.get(id as string) !== own || isCancellation(error) });
           break;
         }
       }

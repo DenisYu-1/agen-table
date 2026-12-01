@@ -66,6 +66,11 @@ export const API_PATHS = {
    * `SaveQueryRequest`, which answers a `SaveQueryResult`.
    */
   savedQueries: '/api/saved-queries',
+  /**
+   * `GET` answers a `HistoryList`, with `?search=<text>` only what has that text; `GET <this>?id=<id>` one
+   * `HistoryEntry` with all of its statement.
+   */
+  history: '/api/history',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -765,4 +770,40 @@ export interface OpenConsoles {
   tabs: OpenConsole[];
   /** The index of the one that shows. */
   active?: number;
+}
+
+/** One statement that was run in a Console. */
+export interface HistoryEntry {
+  id: number;
+  /** When it ran, as an ISO 8601 time. */
+  at: string;
+  /** Who ran it. */
+  actor: 'you';
+  connection: ConnectionRef;
+  /** What the Connection was called, and its database, when it ran. */
+  connectionName: string;
+  database?: string;
+  /** In a list, only how it begins. */
+  sql: string;
+  ms: number;
+  status: 'ok' | 'failed' | 'cancelled';
+  /** How many rows it answered; with `more`, that many had been read. */
+  rows?: number;
+  more?: true;
+  affected?: number;
+  /** The database's message. Not kept for a redacted statement. */
+  error?: string;
+  /** It sets or holds a password: `sql` stops before that. */
+  redacted?: true;
+  /** It was too long to be kept whole. */
+  cut?: true;
+}
+
+export interface HistoryList {
+  /** The newest first. */
+  entries: HistoryEntry[];
+  /** There are older ones, which only a search brings up. */
+  more?: true;
+  /** Why there is no history. */
+  problem?: string;
 }
