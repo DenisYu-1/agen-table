@@ -41,7 +41,7 @@ export const TLS_MODES = ['disable', 'prefer', 'require', 'verify-ca', 'verify-f
 export type TlsMode = (typeof TLS_MODES)[number];
 
 export interface TlsSettings {
-  /** Left out, it is `prefer`. */
+  /** Left out, it is the Tier's: see `TIER_DEFAULTS`. */
   tlsMode?: TlsMode;
   /** Absolute paths of PEM files on the server's machine; the files stay where they are. */
   tlsCa?: string;
@@ -49,8 +49,47 @@ export interface TlsSettings {
   tlsKey?: string;
 }
 
+/** How dangerous a Connection is, from the least to the most. */
+export const TIERS = ['local', 'test', 'staging', 'production'] as const;
+export type Tier = (typeof TIERS)[number];
+
+/** The colors a Connection may be given; without one, it has none. */
+export const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'violet'] as const;
+export type Color = (typeof COLORS)[number];
+
+/** When a person must confirm their own write, from the weakest to the strongest. */
+export const CONFIRM_WRITES = ['never', 'outside-transactions', 'always'] as const;
+export type ConfirmWrites = (typeof CONFIRM_WRITES)[number];
+
+export interface SafetySettings {
+  /** Left out, it is `local`. This and the next two follow `TIER_DEFAULTS` when left out. */
+  tier?: Tier;
+  color?: Color;
+  readOnly?: boolean;
+  confirmWrites?: ConfirmWrites;
+}
+
+/** What each Tier starts with: the one place that says so. */
+export const TIER_DEFAULTS: Record<Tier, { color: Color; readOnly: boolean; confirmWrites: ConfirmWrites; tlsMode: TlsMode }> = {
+  local: { color: 'green', readOnly: false, confirmWrites: 'never', tlsMode: 'prefer' },
+  test: { color: 'blue', readOnly: false, confirmWrites: 'never', tlsMode: 'prefer' },
+  staging: { color: 'orange', readOnly: false, confirmWrites: 'always', tlsMode: 'verify-full' },
+  production: { color: 'red', readOnly: true, confirmWrites: 'always', tlsMode: 'verify-full' },
+};
+
+/** How safe a Connection is in effect: what it says, and its Tier's default for what it leaves out. */
+export function safetyOf({ tier = 'local', readOnly, confirmWrites, tlsMode }: SafetySettings & TlsSettings) {
+  const defaults = TIER_DEFAULTS[tier];
+  return {
+    tier,
+    readOnly: readOnly ?? defaults.readOnly,
+    confirmWrites: confirmWrites ?? defaults.confirmWrites,
+    tlsMode: tlsMode ?? defaults.tlsMode,
+  };
+}
+
 /** What the user decides about a Connection. It never carries a password. */
-export type ConnectionInput = { name: string } & (
+export type ConnectionInput = SafetySettings & { name: string } & (
   | (TlsSettings & {
       engine: (typeof SERVER_ENGINES)[number];
       host: string;

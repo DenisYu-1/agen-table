@@ -94,7 +94,7 @@ describe('Personal connections', () => {
 
   const old = '2020-01-01T00:00:00.000Z';
   /** As a later version of this schema, or a person, might leave it: with fields this one does not know. */
-  const hand = { id: 'hand/written', updatedAt: old, ...mysql, tier: 'production', ssh: { host: 'bastion' } };
+  const hand = { id: 'hand/written', updatedAt: old, ...mysql, group: 'billing', ssh: { host: 'bastion' } };
   const writeHand = () => write(JSON.stringify({ version: 1, connections: [hand], note: 'mine' }));
 
   it('edits a connection, keeping its id and what it does not know about', async () => {
@@ -103,7 +103,7 @@ describe('Personal connections', () => {
     // Another Engine: what only a server has goes.
     const { status, body } = await api.update(hand.id, sqlite);
     expect(status).toBe(200);
-    expect(body).toEqual({ ...sqlite, id: hand.id, updatedAt: expect.any(String), tier: 'production', ssh: hand.ssh });
+    expect(body).toEqual({ ...sqlite, id: hand.id, updatedAt: expect.any(String), group: 'billing', ssh: hand.ssh });
     expect(body.updatedAt > old).toBe(true);
     expect(onDisk()).toEqual({ version: 1, connections: [body], note: 'mine' });
   });
@@ -214,6 +214,31 @@ describe('Personal connections', () => {
       status: 400,
       body: { message: expect.stringContaining('tlsMode') },
     });
+  });
+
+  it.each([mysql, sqlite])('keeps the Tier, color and safety settings of a $engine connection', async (target) => {
+    const api = await launch();
+    const safety = { tier: 'production', color: 'violet', readOnly: false, confirmWrites: 'outside-transactions' };
+    const { body: created } = await api.create({ ...target, ...safety });
+    expect(created).toMatchObject(safety);
+    expect(onDisk().connections[0]).toMatchObject(safety);
+
+    // An edit replaces them as a whole.
+    const { body: edited } = await api.update(created.id, { ...target, tier: 'test' });
+    expect(edited).toEqual({ ...target, tier: 'test', id: created.id, updatedAt: expect.any(String) });
+  });
+
+  it.each([
+    [{ tier: 'prod' }, 'tier'],
+    [{ color: 'url(x)' }, 'color'],
+    [{ readOnly: 'false' }, 'readOnly'],
+    [{ confirmWrites: 'sometimes' }, 'confirmWrites'],
+  ])('refuses to save, or to read from a file, %j', async (safety, problem) => {
+    const api = await launch();
+    const refused = { body: { message: expect.stringContaining(problem) } };
+    expect(await api.create({ ...mysql, ...safety })).toMatchObject({ status: 400, ...refused });
+    write(holding({ ...hand, ...safety }));
+    expect(await api.list()).toMatchObject({ status: 409, ...refused });
   });
 
   it('writes only the fields of the Engine, trimmed, and never a password', async () => {
