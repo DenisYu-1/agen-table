@@ -37,6 +37,7 @@ export interface ToRun {
 export interface SqlEditorHandle {
   /** The selection, or without one the statement under the cursor; none if there is no statement in it. */
   toRun(): ToRun | undefined;
+  /** The whole text, selected or not. */
   text(): string;
   /** Puts the cursor there, and shows it. */
   goTo(position: number): void;
