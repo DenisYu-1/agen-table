@@ -54,6 +54,8 @@ export const API_PATHS = {
   consoles: '/api/consoles',
   /** `POST` a `ConsoleRunRequest`, which answers a `ConsoleRunResult`. */
   consoleRun: '/api/consoles/run',
+  /** The open Console tabs, to be there again after a restart. `GET` and `PUT` carry `OpenConsoles`. */
+  consoleTabs: '/api/consoles/tabs',
   /**
    * `GET` answers a `SavedQueryList`; `GET <this>?name=<name>&project=<path>` one `SavedQuery`; `POST` a
    * `SaveQueryRequest`, which answers a `SaveQueryResult`.
@@ -717,4 +719,20 @@ export interface SaveQueryResult {
   file: string;
   /** Nothing was written: there is a query of that name already. */
   exists?: boolean;
+}
+
+/** What is kept of one open Console tab. Its session is not. */
+export interface OpenConsole {
+  connection: ConnectionRef;
+  title: string;
+  text: string;
+  /** The Saved query it was opened from. */
+  saved?: SavedQueryRef;
+}
+
+export interface OpenConsoles {
+  /** In the order they are shown. */
+  tabs: OpenConsole[];
+  /** The index of the one that shows. */
+  active?: number;
 }
