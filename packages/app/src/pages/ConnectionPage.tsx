@@ -16,7 +16,7 @@ import {
   type TlsMode,
 } from '@agentable/shared';
 import type { ParsedConnectionUrl } from '@agentable/shared/connectionUrl';
-import { X } from 'lucide-react';
+import { FolderOpen, X } from 'lucide-react';
 import { useEffect, useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
 import { connectionPath, errorText, recordTest, type FetchJson } from '../api.ts';
 import { AccessSection, TierFields, TierTag, withTier, withUrlTls, type Safety } from '../components/Safety.tsx';
@@ -325,7 +325,7 @@ function Details({
               <h2 className="h m-0 text-[22px]">Server</h2>
               <div className="frow">
                 {engine === 'sqlite' ? (
-                  <Field label="File" mono required {...bind('file')} />
+                  <Field label="File" mono required {...bindFile('file')} />
                 ) : (
                   <>
                     <Field label="Host" mono required {...bind('host')} />
@@ -619,8 +619,14 @@ function Field({ label, mono, help, onBrowse, ...input }: FieldProps) {
       {onBrowse ? (
         <div className="flex gap-2">
           {box}
-          <button type="button" className="btn" aria-label={`Browse for ${label}`} onClick={onBrowse}>
-            Browse…
+          <button
+            type="button"
+            className="ib"
+            aria-label={`Browse for ${label}`}
+            title="Browse…"
+            onClick={onBrowse}
+          >
+            <FolderOpen size={14} strokeWidth={1.5} aria-hidden />
           </button>
         </div>
       ) : (
