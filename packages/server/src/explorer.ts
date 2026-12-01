@@ -182,7 +182,6 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
     async (req): Promise<SchemaObjects[ObjectKind]> => {
       const { schema, kind } = req.query;
       return introspected(refIn(req.query), JSON.stringify([kind, schema]), (session) => {
-        // Called on the session, so that a Session may be an object with methods of its own.
         if (!session[kind]) throw httpError(404, `This Engine has no ${kind}`);
         return session[kind](schema);
       });
