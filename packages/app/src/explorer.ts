@@ -7,8 +7,11 @@ import {
   type ConnectResult,
   type ExplorerConnection,
   type ExplorerState,
+  type ObjectKind,
   type SchemaInfo,
+  type SchemaObjects,
   type TableInfo,
+  type TableStructure,
 } from '@agentable/shared';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errorText, explorerPath, type FetchJson } from './api.ts';
@@ -20,12 +23,44 @@ export interface Listing<T> {
   error?: string;
 }
 
+/** What can be read through a session. */
+interface Read extends SchemaObjects {
+  schemas: SchemaInfo[];
+  tables: TableInfo[];
+  table: TableStructure;
+}
+
+/** One thing to read: the schemas, something of one schema, or what one table is made of. */
+export type Wanted = [kind: keyof Read, schema?: string, table?: string];
+
 export type Live = ExplorerConnection & {
   /** Tells one session of a Connection from the next: an answer about an earlier one is out of date. */
   serial: number;
-  schemas?: Listing<SchemaInfo[]>;
-  tables: Record<string, Listing<TableInfo[]>>;
+  /** What was asked for, by `listingId`. */
+  listings: Record<string, Listing<unknown>>;
 };
+
+const listingId = ([kind, schema, table]: Wanted) => JSON.stringify([kind, schema, table]);
+
+/** What was read, if it was asked for. */
+export const listingOf = <Kind extends keyof Read>(live: Live, kind: Kind, schema?: string, table?: string) =>
+  live.listings[listingId([kind, schema, table])] as Listing<Read[Kind]> | undefined;
+
+/** The kinds of object a schema may hold beside tables, as far as the Engine has them. */
+export const objectKinds = ({ capabilities }: ExplorerConnection): ObjectKind[] => [
+  'views',
+  ...(capabilities.routines ? (['routines'] as const) : []),
+  ...(capabilities.events ? (['events'] as const) : []),
+  ...(capabilities.grants ? (['users'] as const) : []),
+];
+
+function pathOf({ id, project }: ExplorerConnection, [kind, schema, table]: Wanted) {
+  const ref = { id, project };
+  if (kind === 'schemas') return explorerPath(API_PATHS.explorerSchemas, ref);
+  if (kind === 'tables') return explorerPath(API_PATHS.explorerTables, ref, { schema: schema! });
+  if (kind === 'table') return explorerPath(API_PATHS.explorerTable, ref, { schema: schema!, table: table! });
+  return explorerPath(API_PATHS.explorerObjects, ref, { schema: schema!, kind });
+}
 
 /** Connecting that is not done: on its way, waiting for the user, or failed. */
 export interface Attempt {
@@ -43,7 +78,7 @@ export interface Attempt {
 export const nodeId = (...path: string[]) => JSON.stringify(path);
 
 let serials = 0;
-const fresh = (connected: ExplorerConnection): Live => ({ ...connected, serial: ++serials, tables: {} });
+const fresh = (connected: ExplorerConnection): Live => ({ ...connected, serial: ++serials, listings: {} });
 
 const without = <T>(record: Record<string, T>, key: string) => {
   const rest = { ...record };
@@ -143,39 +178,28 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
     fetchJson(path, { method: 'DELETE' }).catch((reason) => setProblem(errorText(reason)));
   };
 
-  /** Opens or closes a node. What failed to be read under it is asked for again. */
-  const setNodeOpen = (key: string, id: string, open: boolean, schema?: string) => {
+  /** Opens or closes a node. What failed to be read of `under` is asked for again. */
+  const setNodeOpen = (key: string, id: string, open: boolean, under: Wanted[] = []) => {
     setOpened((current) => ({ ...current, [id]: open }));
     setConnected((current) => {
       const live = current[key];
-      if (!live) return current;
-      if (schema !== undefined && live.tables[schema]?.error !== undefined) {
-        return { ...current, [key]: { ...live, tables: without(live.tables, schema) } };
-      }
-      if (schema === undefined && live.schemas?.error !== undefined) {
-        return { ...current, [key]: { ...live, schemas: undefined } };
-      }
-      return current;
+      const failed = under.map(listingId).filter((wanted) => live?.listings[wanted]?.error !== undefined);
+      if (!live || !failed.length) return current;
+      return { ...current, [key]: { ...live, listings: failed.reduce(without, live.listings) } };
     });
   };
 
   // Reads what is open on screen and was not read yet.
   useEffect(() => {
-    /** The schemas of a session, or with `schema` that one's tables. */
-    const read = ({ id, project, serial }: Live, key: string, schema?: string) => {
+    const read = (live: Live, key: string, wanted: Wanted) => {
       const put = (listing: Listing<unknown>) =>
         setConnected((current) => {
-          const live = current[key];
-          if (live?.serial !== serial) return current;
-          const next =
-            schema === undefined
-              ? { ...live, schemas: listing as Listing<SchemaInfo[]> }
-              : { ...live, tables: { ...live.tables, [schema]: listing as Listing<TableInfo[]> } };
-          return { ...current, [key]: next };
+          const now = current[key];
+          if (now?.serial !== live.serial) return current;
+          return { ...current, [key]: { ...now, listings: { ...now.listings, [listingId(wanted)]: listing } } };
         });
       put({});
-      const path = schema === undefined ? API_PATHS.explorerSchemas : API_PATHS.explorerTables;
-      fetchJson(explorerPath(path, { id, project }, schema === undefined ? {} : { schema })).then(
+      fetchJson(pathOf(live, wanted)).then(
         (value) => put({ value }),
         (reason) => {
           put({ error: errorText(reason) });
@@ -184,14 +208,30 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
         },
       );
     };
+    const openNow = (id: string, byDefault: boolean) => opened[id] ?? byDefault;
+    /** What the tree shows of a session as it is open now. */
+    const wantedOf = (live: Live, key: string): Wanted[] => {
+      if (!openNow(nodeId(key), true)) return [];
+      const schemas = listingOf(live, 'schemas')?.value ?? [];
+      const ofSchemas = schemas.flatMap((schema): Wanted[] => {
+        const { name } = schema;
+        if (!openNow(nodeId(key, name), schema.isDefault === true || schemas.length === 1)) return [];
+        const found = openNow(nodeId(key, name, 'tables'), true) ? listingOf(live, 'tables', name)?.value : [];
+        return [
+          ['tables', name],
+          // Read with the schema, for their folders to say how many there are.
+          ...objectKinds(live).map((kind): Wanted => [kind, name]),
+          ...(found ?? [])
+            .filter((table) => openNow(nodeId(key, name, 'tables', table.name), false))
+            .map((table): Wanted => ['table', name, table.name]),
+        ];
+      });
+      return [['schemas'], ...ofSchemas];
+    };
     if (!shown) return;
     for (const [key, live] of Object.entries(connected)) {
-      if (!(opened[nodeId(key)] ?? true)) continue;
-      if (!live.schemas) read(live, key);
-      const schemas = live.schemas?.value ?? [];
-      for (const schema of schemas) {
-        const open = opened[nodeId(key, schema.name)] ?? (schema.isDefault === true || schemas.length === 1);
-        if (open && !live.tables[schema.name]) read(live, key, schema.name);
+      for (const wanted of wantedOf(live, key)) {
+        if (!live.listings[listingId(wanted)]) read(live, key, wanted);
       }
     }
   }, [fetchJson, shown, sync, connected, opened]);

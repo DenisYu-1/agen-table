@@ -8,6 +8,7 @@ import {
   type SslOptions,
 } from 'mysql2/promise';
 import { byName, hex, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { mysqlObjects } from './mysqlObjects.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /**
@@ -156,6 +157,7 @@ export const mysql: Driver<ServerTarget> = {
             )
           ).map(({ name }) => ({ name: String(name) })),
         ),
+      ...mysqlObjects(listed),
       // A goodbye would wait behind a question still running, or one the server never answered.
       async close() {
         if (!broken && !lost && !waiting.size) return connection.end();

@@ -3,6 +3,7 @@ import { Worker } from 'node:worker_threads';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
 import { byName, hex, oneAtATime, type Driver, type FileTarget } from './driver.ts';
 import { checkFile } from './file.ts';
+import { sqliteObjects } from './sqliteObjects.ts';
 
 /**
  * What the worker runs: `node:sqlite` is synchronous, so it must not run on the server's thread. Source text,
@@ -133,6 +134,7 @@ export const sqlite: Driver<FileTarget> = {
             [schema],
           )) as { name: string }[],
         ),
+      ...sqliteObjects(query),
       async serverVersion() {
         return String(((await query('SELECT sqlite_version() AS version')) as { version: string }[])[0]!.version);
       },

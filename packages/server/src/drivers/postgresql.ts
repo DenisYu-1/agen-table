@@ -3,6 +3,7 @@ import type { ConnectionOptions } from 'node:tls';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
 import pg from 'pg';
 import { byName, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { postgresqlObjects } from './postgresqlObjects.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /** pg connects whatever stream it is given, as it would a socket; this one is connected already. */
@@ -126,6 +127,7 @@ export const postgresql: Driver<ServerTarget> = {
             [schema],
           ),
         ),
+      ...postgresqlObjects(listed),
       close: () => client.end(),
     };
   },

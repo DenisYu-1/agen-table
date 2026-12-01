@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
@@ -206,4 +207,128 @@ test('the tree is as it was left, and what changed meanwhile is not connected', 
   await button(page, 'Workbench').click();
   await expect(button(page, 'Connect Store')).toBeVisible();
   await expect(item(page, TABLE)).toBeHidden();
+});
+
+/** A table with one of everything it can have, a view of it, and what else the Engine holds. */
+async function furnish(engine: Engine, databases: WorkerDatabases) {
+  const sql = (statement: string) => databases.query(engine, statement);
+  const mysqlLike = engine === 'mysql' || engine === 'mariadb';
+  await sql('CREATE TABLE IF NOT EXISTS wbo_parents (id INTEGER NOT NULL PRIMARY KEY)');
+  await sql(`CREATE TABLE IF NOT EXISTS wbo_items (id INTEGER NOT NULL PRIMARY KEY, parent_id INTEGER,
+    code VARCHAR(20), CONSTRAINT wbo_code UNIQUE (code),
+    CONSTRAINT wbo_parent FOREIGN KEY (parent_id) REFERENCES wbo_parents (id),
+    CONSTRAINT wbo_positive CHECK (id > 0))`);
+  const views = await sql(
+    engine === 'sqlite'
+      ? `SELECT name FROM sqlite_schema WHERE name = 'wbo_view'`
+      : `SELECT table_name FROM information_schema.views WHERE table_name = 'wbo_view'
+          AND table_schema = '${engine === 'postgresql' ? 'public' : databases.name}'`,
+  );
+  if (views.length) return;
+  await sql('CREATE INDEX wbo_by_parent ON wbo_items (parent_id, code)');
+  if (engine === 'postgresql') {
+    await sql(`CREATE FUNCTION wbo_keep() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NEW; END'`);
+    await sql('CREATE TRIGGER wbo_audit AFTER UPDATE ON wbo_items FOR EACH ROW EXECUTE FUNCTION wbo_keep()');
+  } else {
+    const body = mysqlLike ? 'SET @seen = 1' : 'BEGIN SELECT 1; END';
+    await sql(`CREATE TRIGGER wbo_audit AFTER UPDATE ON wbo_items FOR EACH ROW ${body}`);
+  }
+  if (mysqlLike) {
+    await sql('CREATE FUNCTION wbo_total(p INT) RETURNS INT DETERMINISTIC RETURN p');
+    await sql('CREATE EVENT wbo_tidy ON SCHEDULE EVERY 1 DAY DISABLE DO DELETE FROM wbo_items');
+  }
+  // Last: it says that the rest is there.
+  await sql('CREATE VIEW wbo_view AS SELECT id FROM wbo_items');
+}
+
+for (const engine of ENGINES) {
+  test(`${NAMES[engine]}: a table's structure, and what else the schema holds`, async ({
+    page,
+    request,
+    server,
+    databases,
+  }) => {
+    await furnish(engine, databases);
+    await save(request, server, { name: 'Shop', ...connectionTo(engine, databases) });
+    await openWorkbench(page, server);
+    await button(page, 'Connect Shop').click();
+    if (engine !== 'sqlite') await answer(page, /^Password for /, databases[engine].password);
+
+    const mysqlLike = engine === 'mysql' || engine === 'mariadb';
+    const described = (name: string, meta: string | RegExp) =>
+      expect(item(page, name)).toHaveAccessibleDescription(meta);
+
+    await item(page, 'wbo_items').dblclick();
+    await expect(item(page, 'columns')).toHaveAttribute('aria-expanded', 'true');
+    await described('code', /varchar\(20\) · null|character varying\(20\) · null/i);
+    for (const folder of ['keys', 'foreign keys', 'indexes', 'checks', 'triggers']) {
+      await expect(item(page, folder)).toHaveAttribute('aria-expanded', 'false');
+      await item(page, folder).dblclick();
+    }
+    await described(engine === 'postgresql' ? 'wbo_items_pkey' : 'PRIMARY', 'PRIMARY (id)');
+    await expect(
+      tree(page).getByRole('treeitem').filter({ hasText: '(parent_id) → wbo_parents.id' }),
+    ).toBeVisible();
+    await described('wbo_by_parent', /\(parent_id, code\)$/);
+    await described('wbo_positive', /id.*> ?0/);
+    await described('wbo_audit', 'AFTER UPDATE');
+    await item(page, 'wbo_items').dblclick();
+    await expect(item(page, 'columns')).toBeHidden();
+
+    await item(page, 'views').dblclick();
+    await expect(item(page, 'wbo_view')).toBeVisible();
+
+    // Only what the Engine has.
+    const has = {
+      routines: engine !== 'sqlite',
+      events: mysqlLike,
+      'users & grants': engine !== 'sqlite',
+    };
+    for (const [folder, there] of Object.entries(has)) {
+      await expect(item(page, folder)).toHaveCount(there ? 1 : 0);
+    }
+    if (engine === 'postgresql') {
+      await item(page, 'routines').dblclick();
+      await described('wbo_keep', 'function () → trigger');
+    }
+    if (mysqlLike) {
+      await item(page, 'routines').dblclick();
+      await described('wbo_total', /^function \(p int(\(11\))?\) → int(\(11\))?$/);
+      await item(page, 'events').dblclick();
+      await described('wbo_tidy', 'EVERY 1 DAY');
+    }
+    if (engine !== 'sqlite') {
+      await item(page, 'users & grants').dblclick();
+      await expect(item(page, mysqlLike ? 'root@%' : 'postgres')).toBeVisible();
+    }
+  });
+}
+
+test('what may not be listed is said in place, and the rest of the tree works', async ({
+  page,
+  request,
+  server,
+  databases,
+}) => {
+  // Users belong to the server, which every run shares.
+  const user = `wb_${randomBytes(6).toString('hex')}`;
+  const password = 'Agentable-1';
+  await databases.query('mariadb', `CREATE USER '${user}'@'%' IDENTIFIED BY '${password}'`);
+  try {
+    await databases.query('mariadb', `GRANT SELECT ON ${databases.name}.* TO '${user}'@'%'`);
+    await save(request, server, { name: 'Shop', ...connectionTo('mariadb', databases), user });
+    await openWorkbench(page, server);
+    await button(page, 'Connect Shop').click();
+    await answer(page, /^Password for /, password);
+
+    await expect(item(page, 'users & grants')).toHaveAccessibleDescription('not listed');
+    await expect(page.getByRole('alert')).toHaveCount(0);
+    await item(page, 'users & grants').dblclick();
+    await expect(page.getByRole('alert').filter({ hasText: 'SELECT command denied' })).toBeVisible();
+    await item(page, TABLE).dblclick();
+    await expect(item(page, 'columns')).toBeVisible();
+    await expect(item(page, 'id')).toBeVisible();
+  } finally {
+    await databases.query('mariadb', `DROP USER IF EXISTS '${user}'@'%'`);
+  }
 });

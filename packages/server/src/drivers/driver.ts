@@ -2,10 +2,15 @@ import type { Duplex } from 'node:stream';
 import type {
   Capabilities,
   ConnectionInput,
+  EventInfo,
+  RoutineInfo,
   SchemaInfo,
   StatementResult,
   TableInfo,
+  TableStructure,
+  UserInfo,
   Value,
+  ViewInfo,
 } from '@agentable/shared';
 
 export type { Capabilities };
@@ -31,6 +36,19 @@ export interface Session {
   schemas(): Promise<SchemaInfo[]>;
   /** The tables of a schema, by name; none for a schema that is not there. Views are not tables. */
   tables(schema: string): Promise<TableInfo[]>;
+  /** The views of a schema, by name, materialized ones among them. */
+  views(schema: string): Promise<ViewInfo[]>;
+  /** The functions and procedures of a schema, by name. Left out if the Engine has none. */
+  routines?(schema: string): Promise<RoutineInfo[]>;
+  /** The scheduled events of a schema, by name. Left out if the Engine has none. Fails without the right to. */
+  events?(schema: string): Promise<EventInfo[]>;
+  /**
+   * Every user or role, by name, with what it may do in the schema. Left out if the Engine has none. Fails
+   * without the right to list them.
+   */
+  users?(schema: string): Promise<UserInfo[]>;
+  /** What a table is made of; all empty for a table that is not there. */
+  table(schema: string, table: string): Promise<TableStructure>;
   /** What still waits for an answer then fails. */
   close(): Promise<void>;
 }
@@ -79,6 +97,23 @@ export const schemasFrom = (rows: unknown[]): SchemaInfo[] =>
 
 /** Bytes as a `Value`. */
 export const hex = (bytes: Uint8Array): Value => ({ hex: Buffer.from(bytes).toString('hex') });
+
+/** A table's structure in one order on every Engine: columns as they are, the primary key first, names after. */
+export const inOrder = (structure: TableStructure): TableStructure => ({
+  columns: structure.columns,
+  keys: byName(structure.keys).sort((a, b) => Number(b.primary ?? false) - Number(a.primary ?? false)),
+  foreignKeys: byName(structure.foreignKeys),
+  indexes: byName(structure.indexes),
+  checks: byName(structure.checks),
+  triggers: byName(structure.triggers),
+});
+
+/** Rows by the name `of` gives them, each name's rows in their order. */
+export function grouped<Row>(rows: Row[], of: (row: Row) => string): [string, Row[]][] {
+  const found = new Map<string, Row[]>();
+  for (const row of rows) found.set(of(row), [...(found.get(of(row)) ?? []), row]);
+  return [...found];
+}
 
 export type ServerTarget = Exclude<ConnectionInput, { engine: 'sqlite' }>;
 export type FileTarget = Extract<ConnectionInput, { engine: 'sqlite' }>;
