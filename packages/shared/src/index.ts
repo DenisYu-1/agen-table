@@ -15,6 +15,8 @@ export const API_PATHS = {
    * saves nothing; `POST` an `ImportRequest` saves what was accepted and answers a `PasswordOutcome`.
    */
   importEnv: '/api/import/env',
+  /** The same for that Project's PhpStorm data sources. */
+  importPhpStorm: '/api/import/phpstorm',
   /** `POST` a `TestConnectionRequest`. */
   testConnection: '/api/test-connection',
   /** `GET` the `HomeState`; `PUT` a `HomeChange`, which answers the new one. */

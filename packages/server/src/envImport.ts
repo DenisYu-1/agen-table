@@ -2,14 +2,12 @@
  * The Connections that a Project's `.env` files and test configuration describe. The files are untrusted: they
  * are read as data, nothing in them is run, and nothing is taken from this process's environment.
  */
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import type { ConnectionInput, ImportSkipped, Tier } from '@agentable/shared';
 import { DEFAULT_PORTS, parseConnectionUrl } from '@agentable/shared/connectionUrl';
 import { inputOf, mapPaths } from './connections.ts';
-import { sameDatabase, type Found, type Scan } from './importing.ts';
-import { readText } from './jsonFile.ts';
-import { within } from './projects.ts';
+import { projectReader, sameDatabase, type Found, type Scan } from './importing.ts';
 
 /** Each file overrides those before it. */
 const APP_FILES = ['.env', '.env.local'];
@@ -157,24 +155,8 @@ function fromParts(project: string, variables: Variables, besideUrl: boolean): D
 
 export function scanEnv(project: string): Scan {
   const scan: Scan = { found: [], skipped: [], problems: [] };
-  const root = realpathSync(project);
+  const read = projectReader(project, scan.problems);
 
-  /** The assignments of a file of the Project's, or undefined when it is not there or not to be read. */
-  const read = (name: string, parse: (text: string) => Assignment[]): Assignment[] | undefined => {
-    try {
-      const path = realpathSync(join(root, name));
-      // A link in a pulled repository must not bring in what another folder holds.
-      if (within(root, path) === undefined) {
-        scan.problems.push(`${name} is a link out of the Project and was not read.`);
-        return undefined;
-      }
-      const text = readText(path);
-      return text === undefined ? undefined : parse(text);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') scan.problems.push((error as Error).message);
-      return undefined;
-    }
-  };
   const files = (names: string[]) =>
     names.flatMap((name) => {
       const assignments = read(name, dotenv);

@@ -79,3 +79,26 @@ test('lists what cannot be imported, and why', async ({ page, server }) => {
   await expect(dialog.getByRole('list', { name: 'Skipped' })).toContainText('The engine sqlsrv is not supported.');
   await expect(dialog.getByRole('button', { name: 'Add connections' })).toBeDisabled();
 });
+
+test('reviews the PhpStorm data sources of a Project', async ({ page, server }) => {
+  const path = join(server.homeDir, 'ide');
+  rmSync(path, { recursive: true, force: true });
+  mkdirSync(join(path, '.idea'), { recursive: true });
+  writeFileSync(
+    join(path, '.idea', 'dataSources.xml'),
+    '<project><data-source name="live" uuid="1"><jdbc-url>jdbc:mysql://db.example/shop</jdbc-url></data-source>' +
+      '<data-source name="cache" uuid="2"><jdbc-url>jdbc:redis://localhost</jdbc-url></data-source></project>',
+  );
+
+  await page.goto(server.url);
+  await button(page, 'Open project folder…').click();
+  await page.getByRole('textbox', { name: 'Folder' }).fill(path);
+  await page.keyboard.press('Enter');
+  await button(page, 'Import from PhpStorm in ide').click();
+
+  const dialog = page.getByRole('dialog', { name: 'Import from ide' });
+  await expect(dialog).toContainText('Passwords are not read from the IDE.');
+  await expect(dialog.getByRole('list', { name: 'Skipped' })).toContainText('The engine redis is not supported.');
+  await dialog.getByRole('button', { name: 'Add 1 connection' }).click();
+  await expect(list(page, 'Saved connections')).toContainText('db.example:3306/shop');
+});

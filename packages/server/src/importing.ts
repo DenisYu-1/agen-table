@@ -1,5 +1,7 @@
 /** Offering Connections found in a Project's files for review, whatever kind of file they came from. */
 import { createHash } from 'node:crypto';
+import { realpathSync } from 'node:fs';
+import { join } from 'node:path';
 import type {
   Connection,
   ConnectionInput,
@@ -10,7 +12,8 @@ import type {
 } from '@agentable/shared';
 import type { FastifyInstance } from 'fastify';
 import type { connectionsFile } from './connections.ts';
-import { httpError } from './jsonFile.ts';
+import { httpError, readText } from './jsonFile.ts';
+import { within } from './projects.ts';
 
 /** A Connection as a Project's files describe it, with paths on this machine. */
 export interface Found {
@@ -27,6 +30,26 @@ export interface Scan {
   skipped: ImportSkipped[];
   /** Files that could not be read. */
   problems: string[];
+}
+
+/** Reads the Project's own files: undefined for one that is not there or not to be read, told in `problems`. */
+export function projectReader(project: string, problems: string[]) {
+  const root = realpathSync(project);
+  return <T>(name: string, parse: (text: string) => T): T | undefined => {
+    try {
+      const path = realpathSync(join(root, name));
+      // A link in a pulled repository must not bring in what another folder holds.
+      if (within(root, path) === undefined) {
+        problems.push(`${name} is a link out of the Project and was not read.`);
+        return undefined;
+      }
+      const text = readText(path);
+      return text === undefined ? undefined : parse(text);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') problems.push((error as Error).message);
+      return undefined;
+    }
+  };
 }
 
 const target = (connection: ConnectionInput) =>

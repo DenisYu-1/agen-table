@@ -1,5 +1,5 @@
 import { API_PATHS, type ProjectConnections } from '@agentable/shared';
-import { Download, Folder, FolderOpen, Monitor, X } from 'lucide-react';
+import { DatabaseZap, Download, Folder, FolderOpen, Monitor, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { projectName, type PickPath } from '../paths.ts';
@@ -21,11 +21,29 @@ interface Props {
   onProblem: (problem: string) => void;
 }
 
+/** The kinds of file a Project's connections can be imported from. */
+const IMPORTS = [
+  {
+    source: API_PATHS.importEnv,
+    Icon: Download,
+    label: (project: string) => `Import from ${project}`,
+    title: 'Import from .env and test configuration…',
+    about: 'Read from .env and the test configuration.',
+  },
+  {
+    source: API_PATHS.importPhpStorm,
+    Icon: DatabaseZap,
+    label: (project: string) => `Import from PhpStorm in ${project}`,
+    title: 'Import PhpStorm data sources…',
+    about: 'Read from the PhpStorm data sources in .idea. Passwords are not read from the IDE.',
+  },
+];
+
 /** The opened Projects, in the design's Groups aside. */
 export function ProjectsNav({ fetchJson, pickFolder, projects, selected, onSelect, personal, onChange, onProblem }: Props) {
   const [typing, setTyping] = useState(false);
-  /** The Project whose files are being reviewed for import. */
-  const [importing, setImporting] = useState<string>();
+  /** The Project whose files are being reviewed for import, and which of them. */
+  const [importing, setImporting] = useState<{ path: string; from: (typeof IMPORTS)[number] }>();
 
   const open = (path: string) =>
     fetchJson(API_PATHS.projects, { method: 'POST', body: { path } }).then(onChange);
@@ -68,18 +86,21 @@ export function ProjectsNav({ fetchJson, pickFolder, projects, selected, onSelec
               onClick={() => onSelect(path)}
               icon={<Folder size={14} strokeWidth={1.5} aria-hidden />}
             />
-            <button
-              type="button"
-              className="ib"
-              onClick={() => {
-                onProblem('');
-                setImporting(path);
-              }}
-              aria-label={`Import from ${projectName(path)}`}
-              title="Import from .env and test configuration…"
-            >
-              <Download size={13} strokeWidth={1.5} aria-hidden />
-            </button>
+            {IMPORTS.map((from) => (
+              <button
+                key={from.source}
+                type="button"
+                className="ib"
+                onClick={() => {
+                  onProblem('');
+                  setImporting({ path, from });
+                }}
+                aria-label={from.label(projectName(path))}
+                title={from.title}
+              >
+                <from.Icon size={13} strokeWidth={1.5} aria-hidden />
+              </button>
+            ))}
             <button
               type="button"
               className="ib"
@@ -104,9 +125,9 @@ export function ProjectsNav({ fetchJson, pickFolder, projects, selected, onSelec
       {importing !== undefined && (
         <ImportReview
           fetchJson={fetchJson}
-          source={API_PATHS.importEnv}
-          project={importing}
-          about="Read from .env and the test configuration."
+          source={importing.from.source}
+          project={importing.path}
+          about={importing.from.about}
           onClose={() => setImporting(undefined)}
           onSaved={({ passwordProblem }) => {
             setImporting(undefined);

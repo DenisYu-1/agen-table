@@ -2,6 +2,7 @@ node_modules/
 dist/
 dist-electron/
 .idea/
+!packages/server/test/fixtures/**/.idea/
 test-results/
 playwright-report/
 *.log

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="SshConfigs">
+    <configs>
+      <sshConfig authType="KEY_PAIR" host="bastion.example" id="aaaaaaaa" keyPath="$USER_HOME$/.ssh/id_ed25519" port="2222" username="jump" />
+    </configs>
+  </component>
+</project>
