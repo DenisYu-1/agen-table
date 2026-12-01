@@ -10,6 +10,8 @@ const FIELD_NAMES: Record<KeyFile['field'], string> = {
 
 interface Props {
   filesToAllow: FilesToAllow;
+  /** What names them. */
+  what?: string;
   /** What the files would be used to connect to. */
   server: string;
   onAllow: () => void;
@@ -17,7 +19,13 @@ interface Props {
 }
 
 /** Shows the key and certificate files a Project file names, and leaves it to the user whether they are used. */
-export function FilesDialog({ filesToAllow: { files }, server, onAllow, onCancel }: Props) {
+export function FilesDialog({
+  filesToAllow: { files },
+  what = 'This Project connection',
+  server,
+  onAllow,
+  onCancel,
+}: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => dialog.current?.showModal(), []);
@@ -34,7 +42,7 @@ export function FilesDialog({ filesToAllow: { files }, server, onAllow, onCancel
           Use these files?
         </h2>
         <p id={`${id}-why`} className="m-0">
-          This Project connection names files on this machine, to connect to {server}. Nothing has been read or sent.
+          {what} names files on this machine, to connect to {server}. Nothing has been read or sent.
           Allow them only if you expect them.
         </p>
         <dl className="m-0 flex flex-col gap-1">

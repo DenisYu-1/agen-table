@@ -16,6 +16,7 @@ import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
 import { ConnectionDetails } from '../components/ConnectionDetails.tsx';
 import { ConnectionList, type ItemActions } from '../components/ConnectionList.tsx';
+import { CrossCheck } from '../components/CrossCheck.tsx';
 import { FilterButton } from '../components/FilterButton.tsx';
 import { FirstRun } from '../components/FirstRun.tsx';
 import { ProjectsNav } from '../components/ProjectsNav.tsx';
@@ -326,6 +327,7 @@ export function HomePage(props: Props) {
                 {list && subtitle}
               </span>
             </div>
+            <CrossCheck fetchJson={fetchJson} connections={list} onChanged={() => void read()} />
             <div role="group" aria-label="Layout" className="seg">
               {(['cards', 'list'] as const).map((option) => (
                 <button key={option} type="button" aria-pressed={layout === option} onClick={() => chooseLayout(option)}>

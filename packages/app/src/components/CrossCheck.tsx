@@ -1,0 +1,241 @@
+import {
+  API_PATHS,
+  type CrossCheck as Result,
+  type CrossCheckChoice,
+  type CrossCheckOutcome,
+  type CrossCheckRequest,
+  type Difference,
+  type FilesToAllow,
+} from '@agentable/shared';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { errorText, type FetchJson } from '../api.ts';
+import { projectName } from '../paths.ts';
+import { FilesDialog } from './FilesDialog.tsx';
+
+interface Props {
+  fetchJson: FetchJson;
+  /** The Connections the page shows: when they are read anew, they are compared anew. */
+  connections: unknown;
+  /** A choice was carried out. */
+  onChanged: () => void;
+}
+
+/** Says how the Connections differ from other installs' Stores, and takes a choice for each difference. */
+export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
+  const [result, setResult] = useState<Result>();
+  const [open, setOpen] = useState(false);
+  const [error, setError] = useState('');
+
+  const check = useCallback(
+    () =>
+      fetchJson(API_PATHS.crossCheck).then(
+        (result) => setResult(result as Result),
+        (reason) => setError(errorText(reason)),
+      ),
+    [fetchJson],
+  );
+  useEffect(() => {
+    if (connections) void check();
+  }, [check, connections]);
+
+  const count = result?.differences.length ?? 0;
+  const stores = [...new Set(result?.differences.map(({ store }) => store))].join(', ');
+
+  return (
+    <>
+      <span aria-live="polite" className="help">
+        {count
+          ? `${count} difference${count === 1 ? '' : 's'} with ${stores}`
+          : !!result?.notices.length && 'Not everything could be compared'}
+      </span>
+      <button
+        type="button"
+        className="btn"
+        onClick={() => {
+          setError('');
+          setOpen(true);
+          void check();
+        }}
+      >
+        Cross-check
+      </button>
+      {open && (
+        <CrossCheckDialog
+          fetchJson={fetchJson}
+          result={result}
+          error={error}
+          onError={setError}
+          // Reading the Connections anew compares them anew.
+          onDone={onChanged}
+          onClose={() => setOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+function CrossCheckDialog({
+  fetchJson,
+  result,
+  error,
+  onError,
+  onDone,
+  onClose,
+}: {
+  fetchJson: FetchJson;
+  result?: Result;
+  error: string;
+  onError: (error: string) => void;
+  onDone: () => void;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  const [busy, setBusy] = useState(false);
+  /** A copy that waits for its files to be allowed. */
+  const [asking, setAsking] = useState<{ difference: Difference; filesToAllow: FilesToAllow }>();
+  useEffect(() => dialog.current?.showModal(), []);
+
+  const choose = (difference: Difference, choice: CrossCheckChoice, allowFiles?: string) => {
+    onError('');
+    setBusy(true);
+    setAsking(undefined);
+    const body: CrossCheckRequest = { key: difference.key, choice, allowFiles };
+    fetchJson(API_PATHS.crossCheck, { method: 'POST', body })
+      .then((outcome) => {
+        const { filesToAllow, passwordProblem } = outcome as CrossCheckOutcome;
+        if (filesToAllow) return setAsking({ difference, filesToAllow });
+        onError(passwordProblem ?? '');
+        onDone();
+      })
+      .catch((reason) => {
+        onError(errorText(reason));
+        onDone();
+      })
+      .finally(() => setBusy(false));
+  };
+
+  const wanted = asking?.difference.there?.connection;
+
+  return (
+    <dialog
+      ref={dialog}
+      className="dialog wide"
+      aria-labelledby={title}
+      // The files dialog inside closes too, and its event comes by here.
+      onClose={(event) => event.target === dialog.current && onClose()}
+    >
+      <div className="flex flex-col gap-3 wrap-anywhere">
+        <h2 id={title} className="h m-0 text-[20px]">
+          Cross-check
+        </h2>
+        <p className="help m-0">Compared with the other Stores on this machine. Nothing changes until you choose.</p>
+        {result?.notices.map((notice) => (
+          <p key={notice} role="alert" className="banner-warn m-0">
+            {notice}
+          </p>
+        ))}
+        {error && (
+          <p role="alert" className="banner-danger m-0">
+            {error}
+          </p>
+        )}
+        {!result && !error && <p className="help m-0">Comparing…</p>}
+        {result && !result.differences.length && <p className="m-0">No differences.</p>}
+        {!!result?.differences.length && (
+          <ul aria-label="Differences" className="m-0 flex list-none flex-col gap-2 p-0">
+            {result.differences.map((difference) => (
+              <Row key={difference.key} difference={difference} busy={busy} onChoose={choose} />
+            ))}
+          </ul>
+        )}
+        <div className="flex justify-end">
+          <button type="button" className="btn" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+      {asking && wanted && wanted.engine !== 'sqlite' && (
+        <FilesDialog
+          filesToAllow={asking.filesToAllow}
+          what={`This connection from ${asking.difference.store}`}
+          server={`${wanted.host}:${wanted.port}`}
+          onAllow={() => choose(asking.difference, 'here', asking.filesToAllow.approval)}
+          onCancel={() => setAsking(undefined)}
+        />
+      )}
+    </dialog>
+  );
+}
+
+/** What each choice is called depends on which side has the Connection, and whether the other had it. */
+function choicesFor({ here, there, deleted, store }: Difference): [CrossCheckChoice, string][] {
+  const copyHere: [CrossCheckChoice, string] = ['here', 'Copy here'];
+  const copyThere: [CrossCheckChoice, string] = ['there', `Copy to ${store}`];
+  if (here && there) return [copyHere, copyThere];
+  if (there) return deleted ? [copyHere, ['there', `Delete in ${store}`]] : [copyHere];
+  return deleted ? [['here', 'Delete here'], copyThere] : [copyThere];
+}
+
+function Row({
+  difference,
+  busy,
+  onChoose,
+}: {
+  difference: Difference;
+  busy: boolean;
+  onChoose: (difference: Difference, choice: CrossCheckChoice) => void;
+}) {
+  const { store, project, here, there, deleted } = difference;
+  const mine = new Map<string, unknown>(Object.entries(here?.connection ?? {}));
+  const theirs = new Map<string, unknown>(Object.entries(there?.connection ?? {}));
+  const name = (here ?? there)!.connection.name;
+  const fields = [...new Set([...mine.keys(), ...theirs.keys()])].filter(
+    (field) => !(here && there) || mine.get(field) !== theirs.get(field),
+  );
+  const said = (value: unknown) => (value === undefined ? 'not set' : String(value));
+  const what = deleted
+    ? deleted === 'here'
+      ? 'Deleted here'
+      : `Deleted in ${store}`
+    : here && there
+      ? `Differs from ${store}`
+      : here
+        ? `Not in ${store}`
+        : `Only in ${store}`;
+
+  return (
+    <li aria-label={name} className="card flex-col gap-1.5 p-2.5">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate font-semibold">{name}</span>
+        <span className="tag">{what}</span>
+      </div>
+      <span className="help">{project === undefined ? 'This machine' : `Project ${projectName(project)}`}</span>
+      <div className="help flex flex-col font-mono">
+        {fields.map((field) => (
+          <span key={field}>
+            {here && there
+              ? `${field}: ${said(mine.get(field))} here, ${said(theirs.get(field))} in ${store}`
+              : `${field}: ${said((here ? mine : theirs).get(field))}`}
+          </span>
+        ))}
+      </div>
+      <div className="flex flex-wrap justify-end gap-2">
+        {choicesFor(difference).map(([choice, label]) => (
+          <button
+            key={choice}
+            type="button"
+            className={label.startsWith('Delete') ? 'btn btn-danger' : 'btn'}
+            disabled={busy}
+            onClick={() => onChoose(difference, choice)}
+          >
+            {label}
+          </button>
+        ))}
+        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChoose(difference, 'keep')}>
+          Keep different
+        </button>
+      </div>
+    </li>
+  );
+}

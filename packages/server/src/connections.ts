@@ -231,6 +231,22 @@ export function connectionsFile(path: string, paths = AS_THEY_ARE, folderMode?: 
       delete rest.password;
       return add(data, edited(rest, accepted));
     },
+    /**
+     * Takes in what another Store's Connection says, under `id`. What this file holds beyond that stays, and
+     * nothing else of the other's comes along.
+     */
+    put(id: string, input: ConnectionInput, updatedAt: string) {
+      const accepted = accept(input);
+      const data = stored();
+      const current = data.connections.find((connection) => connection.id === id);
+      const next = { ...edited(current ?? { id }, accepted), updatedAt };
+      save(
+        data,
+        current
+          ? data.connections.map((connection) => (connection === current ? next : connection))
+          : [...data.connections, next],
+      );
+    },
     create(input: unknown) {
       return add(stored(), { id: randomUUID(), ...stamp(), ...accept(input) });
     },

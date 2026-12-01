@@ -26,6 +26,8 @@ export const API_PATHS = {
   sample: '/api/sample',
   /** `GET` the `HomeState`; `PUT` a `HomeChange`, which answers the new one. */
   home: '/api/home',
+  /** `GET` a `CrossCheck`; `POST` a `CrossCheckRequest`, which answers a `CrossCheckOutcome`. */
+  crossCheck: '/api/cross-check',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -364,6 +366,48 @@ export interface HomeChange {
   tested?: true;
   /** With `tested`. */
   serverVersion?: string;
+}
+
+/** One side of a difference. */
+export interface DifferenceSide {
+  /** Only what the user decides about it, with paths on this machine. */
+  connection: ConnectionInput;
+  updatedAt: string;
+}
+
+/** A Connection that is not the same in this install's Store and another's. */
+export interface Difference {
+  /** Names it in a `CrossCheckRequest`. Another one once either side changes. */
+  key: string;
+  /** What the other Store is called. */
+  store: string;
+  /** The Project it is a Project connection of; left out, it is a Personal connection. */
+  project?: string;
+  here?: DifferenceSide;
+  there?: DifferenceSide;
+  /** It was seen in both Stores, and this one no longer has it. */
+  deleted?: 'here' | 'there';
+}
+
+export interface CrossCheck {
+  differences: Difference[];
+  /** What could not be compared, and why. */
+  notices: string[];
+}
+
+/** `here`: this Store is made like the other. `there`: the other is made like this one. */
+export type CrossCheckChoice = 'here' | 'there' | 'keep';
+
+export interface CrossCheckRequest {
+  key: string;
+  choice: CrossCheckChoice;
+  /** The `approval` of a `filesToAllow` the user has just agreed to. */
+  allowFiles?: string;
+}
+
+export interface CrossCheckOutcome extends PasswordOutcome {
+  /** Nothing was written: the user has to see these files and allow them. */
+  filesToAllow?: FilesToAllow;
 }
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */
