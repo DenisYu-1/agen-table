@@ -1,6 +1,6 @@
 # 16: Go to (Cmd/Ctrl+K)
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/workbench/spec.md` (stories 22). Design board: "Workbench · console, grid, assistant".
 
@@ -8,6 +8,6 @@ Spec: `.scratch/workbench/spec.md` (stories 22). Design board: "Workbench · con
 
 **Blocked by:** 03, 14.
 
-- [ ] Search covers tables of connected Connections, saved queries and Connections
-- [ ] Choosing a table selects it in the explorer, a saved query opens in a Console, a Connection becomes current
-- [ ] Fully usable from the keyboard
+- [x] Search covers tables of connected Connections, saved queries and Connections
+- [x] Choosing a table selects it in the explorer, a saved query opens in a Console, a Connection becomes current
+- [x] Fully usable from the keyboard

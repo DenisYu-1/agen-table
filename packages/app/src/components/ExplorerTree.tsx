@@ -26,7 +26,7 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { FetchJson } from '../api.ts';
 import { ENGINE_INFO } from '../engines.ts';
 import { listingOf, nodeId, objectKinds, type Explorer, type Wanted } from '../explorer.ts';
@@ -466,6 +466,14 @@ export function ExplorerTree({ explorer, fetchJson }: { explorer: Explorer; fetc
   const tabbed = [reached, selected].find((id) => objects.some((row) => row.id === id)) ?? objects[0]?.id;
   const elements = useRef(new Map<string, HTMLElement>());
   const detailed = objects.find((row) => row.id === selected);
+  const { toFocus, focused } = explorer;
+  useEffect(() => {
+    const element = toFocus === undefined ? undefined : elements.current.get(toFocus);
+    if (!element) return;
+    element.focus();
+    element.scrollIntoView({ block: 'nearest' });
+    focused();
+  });
 
   const onKey = (event: KeyboardEvent, row: Row) => {
     // Keys on the row's button are the button's.

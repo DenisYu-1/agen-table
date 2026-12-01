@@ -128,6 +128,9 @@
 .agentable .search { display: flex; align-items: center; gap: 7px; height: 28px; padding: 0 9px; border: 1px solid var(--color-divider); border-radius: 6px; color: var(--color-neutral-600); background: transparent; }
 .agentable .search input { flex: 1; min-width: 0; border: 0; outline: 0; padding: 0; background: transparent; font: inherit; font-size: 12.5px; color: var(--color-text); }
 .agentable .search:focus-within { border-color: var(--color-accent); }
+/* One that only opens the search. */
+.agentable button.search { background: transparent; font: inherit; font-size: 12.5px; cursor: pointer; }
+.agentable button.search:hover { border-color: var(--color-accent-400); }
 .agentable .kbd { font-family: var(--font-mono); font-size: 10.5px; color: var(--color-neutral-700); border: 1px solid var(--color-divider); padding: 0 5px; border-radius: 4px; line-height: 16px; }
 
 .agentable .seg { display: inline-flex; padding: 2px; gap: 2px; border: 1px solid var(--color-divider); border-radius: 6px; }
@@ -308,6 +311,12 @@
 .agentable .query:disabled { cursor: default; }
 .agentable .query .of { font-family: var(--font-mono); font-size: 10.5px; color: var(--color-neutral-600); }
 .agentable .query .of.failed { color: var(--color-danger); }
+/* Go to's matches. */
+.agentable .gotolist { height: min(360px, 50vh); overflow: auto; }
+.agentable .gotolist .mi { height: 28px; }
+.agentable .gotolist .mi[aria-selected='true'] { background: var(--color-accent-100); }
+.agentable .gotolist .of { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-family: var(--font-mono); font-size: 10.5px; color: var(--color-neutral-600); }
+
 /* What was just done, said in passing. */
 .agentable .toast { position: fixed; bottom: 36px; left: 50%; z-index: 50; transform: translateX(-50%); max-width: min(720px, 90%); margin: 0; padding: 7px 12px; border-radius: 6px; font-size: 12.5px; overflow-wrap: anywhere;
   background: var(--color-text); color: var(--color-bg); box-shadow: var(--shadow-lg); }

@@ -7,7 +7,7 @@ import {
   type SavedQueryRef,
   type TransactionState,
 } from '@agentable/shared';
-import { ChevronsDownUp, Database, History, RefreshCw, Settings, SquareTerminal, Star } from 'lucide-react';
+import { ChevronsDownUp, Database, History, RefreshCw, Search, Settings, SquareTerminal, Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { ConnectionSwitcher } from '../components/ConnectionSwitcher.tsx';
@@ -16,12 +16,13 @@ import { ConsoleTabs } from '../components/ConsoleTabs.tsx';
 import { ConsoleView } from '../components/ConsoleView.tsx';
 import { Dialog } from '../components/Dialog.tsx';
 import { ExplorerTree } from '../components/ExplorerTree.tsx';
+import { GoTo } from '../components/GoTo.tsx';
 import { HistoryList } from '../components/HistoryList.tsx';
 import { SavedQueryList } from '../components/SavedQueryList.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { useConsoles, type ConsoleTab } from '../consoles.ts';
 import { versionLabel } from '../engines.ts';
-import { nodeId, useExplorer } from '../explorer.ts';
+import { nodeId, tablesOf, useExplorer } from '../explorer.ts';
 import { readHistoryEntry, useHistory } from '../history.ts';
 import { keyOf, type Item } from '../home.ts';
 import { readSavedQuery, useSavedQueries } from '../savedQueries.ts';
@@ -54,11 +55,13 @@ interface Props {
 /** The design's workbench: the explorer beside what is being worked on. */
 export function WorkbenchPage(props: Props) {
   const { fetchJson, status, shown, request, onHome, onSettings, onToggleTheme, onNew } = props;
-  const explorer = useExplorer(fetchJson, shown);
+  /** Go to is open. */
+  const [searching, setSearching] = useState(false);
+  const explorer = useExplorer(fetchJson, shown, shown && searching);
   const { list, items, connected, attempts, select, problem } = explorer;
   const [chosen, setChosen] = useState<string>();
   const [panel, setPanel] = useState<(typeof PANELS)[number]['id'] | undefined>('explorer');
-  const queries = useSavedQueries(fetchJson, shown && panel === 'queries');
+  const queries = useSavedQueries(fetchJson, shown && (panel === 'queries' || searching));
   const history = useHistory(fetchJson, shown && panel === 'history');
   const panelTitle = PANELS.find(({ id }) => id === panel)?.title;
   const [openFailure, setOpenFailure] = useState<string>();
@@ -97,6 +100,8 @@ export function WorkbenchPage(props: Props) {
             ({ text }) => consoles.open({ id: current.connection.id, project: current.project?.path }, text, query),
             (error) => {
               setOpenFailure(errorText(error));
+              // Where it is said, if Go to was asked with that panel put away.
+              setPanel('queries');
               queries.reload();
             },
           );
@@ -171,20 +176,31 @@ export function WorkbenchPage(props: Props) {
     if (tab === consoles.active && next) showConsole(next);
     consoles.close(tab.id);
   };
-  const shortcut = useRef(newConsole);
+  const openGoTo = () => {
+    // What failed, or may have changed on disk, is read again.
+    explorer.retry();
+    queries.reload();
+    setSearching(true);
+  };
+  const shortcuts = useRef({ newConsole, openGoTo });
   useEffect(() => {
-    shortcut.current = newConsole;
+    shortcuts.current = { newConsole, openGoTo };
   });
   useEffect(() => {
     if (!shown) return;
     const onKey = (event: KeyboardEvent) => {
-      const { target, key, shiftKey, metaKey, ctrlKey } = event;
-      if (key.toLowerCase() !== 'l' || !shiftKey || !(metaKey || ctrlKey)) return;
+      const { target, key, shiftKey, altKey, metaKey, ctrlKey, defaultPrevented } = event;
+      if (!(metaKey || ctrlKey)) return;
+      const newOne = key.toLowerCase() === 'l' && shiftKey;
+      // The editor's own use of the keys comes first: on a Mac, Ctrl+K cuts the rest of the line.
+      const search = key.toLowerCase() === 'k' && !shiftKey && !altKey && !defaultPrevented;
+      if (!newOne && !search) return;
       // Keys pressed elsewhere on a host's page are the host's.
       if (target !== document.body && !(target as Element).closest?.('.agentable')) return;
       if ((target as Element).closest?.('dialog')) return;
       event.preventDefault();
-      shortcut.current?.();
+      if (newOne) shortcuts.current.newConsole?.();
+      else shortcuts.current.openGoTo();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -215,7 +231,13 @@ export function WorkbenchPage(props: Props) {
           onAll={onHome}
           onNew={() => onNew(list?.projects ?? [])}
         />
-        <span className="flex-1" />
+        <div className="flex min-w-0 flex-1 justify-center">
+          <button type="button" className="search w-full max-w-[420px]" aria-label="Go to" onClick={openGoTo}>
+            <Search size={14} strokeWidth={1.5} aria-hidden />
+            <span className="min-w-0 flex-1 truncate text-left">Go to table, saved query or connection</span>
+            <span className="kbd">⌘K</span>
+          </button>
+        </div>
         <ThemeButton onClick={onToggleTheme} />
         <button type="button" className="ib" onClick={onSettings} aria-label="Settings" title="Settings">
           <Settings size={15} strokeWidth={1.5} aria-hidden />
@@ -375,6 +397,22 @@ export function WorkbenchPage(props: Props) {
         <span className="flex-1" />
         <span className="font-mono">{status}</span>
       </footer>
+
+      {shown && searching && (
+        <GoTo
+          items={items}
+          found={tablesOf(items, connected)}
+          queries={queries.list}
+          queriesProblem={queries.failure}
+          onTable={(table) => {
+            setPanel('explorer');
+            explorer.reveal(table);
+          }}
+          onQuery={openSaved}
+          onConnection={switchTo}
+          onClose={() => setSearching(false)}
+        />
+      )}
 
       {shown && closing && (
         <Dialog aria-label={`Close ${closing.title}?`} onClose={() => setClosing(undefined)}>
