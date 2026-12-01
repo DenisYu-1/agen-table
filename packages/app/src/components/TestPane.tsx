@@ -8,13 +8,14 @@ import {
 import { Check, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
+import { FilesDialog } from './FilesDialog.tsx';
 import { HostKeyDialog } from './HostKeyDialog.tsx';
 import { PasswordDialog } from './PasswordDialog.tsx';
 
 /** What was typed or accepted for a test. */
 export type Answers = Pick<
   TestConnectionRequest,
-  'password' | 'sshSecret' | 'trustHostKey' | 'keep' | 'keepSshSecret'
+  'password' | 'sshSecret' | 'trustHostKey' | 'keep' | 'keepSshSecret' | 'allowFiles'
 >;
 
 /** The server's answer, but for the steps of a test that did not run. */
@@ -40,17 +41,18 @@ export function useConnectionTest(fetchJson: FetchJson) {
     dismissHostKey() {
       setTried((current) => current && { ...current, hostKey: undefined });
     },
-    run(target: ConnectionInput, answers: Answers, id?: string) {
+    /** `saved`: which saved Connection this is, and in which Project. */
+    run(target: ConnectionInput, answers: Answers, saved?: Pick<TestConnectionRequest, 'id' | 'project'>) {
       const mine = ++latest.current;
       const settle = (outcome: Omit<Tried, 'target' | 'answers'>) => {
         if (mine === latest.current) setTried({ target, answers, ...outcome });
       };
       setTried({ target, answers });
-      fetchJson(API_PATHS.testConnection, { method: 'POST', body: { connection: target, ...answers, id } }).then(
+      fetchJson(API_PATHS.testConnection, { method: 'POST', body: { connection: target, ...answers, ...saved } }).then(
         (result) => {
           const { steps, ...rest } = result as TestConnectionResult;
-          // A question about a secret comes with no steps: nothing was tried.
-          settle(rest.passwordNeeded || rest.sshSecretNeeded ? rest : { steps, ...rest });
+          // A question about a secret or a file comes with no steps: nothing was tried.
+          settle(rest.passwordNeeded || rest.sshSecretNeeded || rest.filesToAllow ? rest : { steps, ...rest });
         },
         (reason) => settle({ error: `Not tested: ${errorText(reason)}` }),
       );
@@ -85,7 +87,7 @@ export function TestPane({
   onTest: (answers?: Answers) => void;
 }) {
   const { tried } = test;
-  const asking = tried?.passwordNeeded ?? tried?.sshSecretNeeded;
+  const asking = tried?.passwordNeeded ?? tried?.sshSecretNeeded ?? tried?.filesToAllow;
   const running = tried !== undefined && !tried.steps && !tried.error && !asking;
   const answer = (more: Answers) => onTest({ ...tried!.answers, ...more });
   const server = tried && tried.target.engine !== 'sqlite' ? tried.target : undefined;
@@ -132,6 +134,16 @@ export function TestPane({
         <p role="alert" className="banner-danger m-0">
           {tried.error}
         </p>
+      )}
+      {tried?.filesToAllow && server && (
+        <FilesDialog
+          filesToAllow={tried.filesToAllow}
+          server={`${server.host}:${server.port}${
+            server.sshHost ? ` through ${server.sshUser}@${server.sshHost}:${server.sshPort}` : ''
+          }`}
+          onAllow={() => answer({ allowFiles: tried.filesToAllow!.approval })}
+          onCancel={test.reset}
+        />
       )}
       {tried?.passwordNeeded && server && (
         <PasswordDialog

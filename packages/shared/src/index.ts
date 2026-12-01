@@ -135,9 +135,10 @@ export type Connection = ConnectionInput & {
 };
 
 /**
- * What `POST` and `PUT` carry. The password goes to the keychain, bound to the host and port beside it (and
- * the SSH server, with a tunnel), and is never answered back. `sshSecret` is the key's passphrase or the SSH
- * password, as `sshAuth` says, bound to the SSH server. Left out or empty, what is saved stays.
+ * What `POST` and `PUT` carry. The password goes to the keychain, bound to the host, port, user and TLS mode
+ * beside it (and the SSH server, with a tunnel), and is never answered back. `sshSecret` is the key's
+ * passphrase or the SSH password, as `sshAuth` says, bound to the SSH server and user. Left out or empty,
+ * what is saved stays.
  */
 export type SaveConnectionRequest = ConnectionInput & {
   password?: string;
@@ -196,6 +197,8 @@ export interface TestConnectionRequest {
   password?: string;
   /** The saved Connection being tried, whose password may be used. */
   id?: string;
+  /** The opened Project that Connection is in; left out, it is a Personal one. */
+  project?: string;
   /**
    * The typed password answers a `passwordNeeded`: if it signs in and none is kept for `id`, it is kept in
    * the keychain.
@@ -210,6 +213,27 @@ export interface TestConnectionRequest {
   trustHostKey?: string;
   /** The same as `keep` for `sshSecret`, which is kept once the tunnel is open. */
   keepSshSecret?: boolean;
+  /** The `approval` of a `filesToAllow` the user has just agreed to. */
+  allowFiles?: string;
+}
+
+/** A key or certificate file a Connection names. */
+export interface KeyFile {
+  field: 'tlsCa' | 'tlsCert' | 'tlsKey' | 'sshKey';
+  /** The path on the server's machine. */
+  path: string;
+  /** The file it really is, when the path is or goes through a link. */
+  leadsTo?: string;
+}
+
+/**
+ * Files a Project's file names, which the user has not allowed for this Connection and server. Nothing was
+ * read or sent.
+ */
+export interface FilesToAllow {
+  files: KeyFile[];
+  /** Sent back as `allowFiles`, it allows exactly these. */
+  approval: string;
 }
 
 /** A host key the user has not accepted. Nothing was sent to the server that presented it. */
@@ -245,6 +269,8 @@ export interface TestConnectionResult {
   passwordNeeded?: string;
   /** The same for the SSH key's passphrase or the SSH password. */
   sshSecretNeeded?: string;
+  /** Nothing was tried: the user has to see these files and allow them. */
+  filesToAllow?: FilesToAllow;
   /** The tunnel stopped at this host key, for the user to decide. */
   hostKey?: SshHostKey;
   /** Why a secret that was to be kept was not. */

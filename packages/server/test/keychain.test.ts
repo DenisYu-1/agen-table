@@ -46,7 +46,7 @@ describe('the secrets of a handler given none', () => {
 
     const [[at, secret]] = [...keychain.entries] as [[string, Uint8Array]];
     expect(at).toBe(`agentable:somewhere ${id}:password`);
-    expect(JSON.parse(Buffer.from(secret).toString())).toEqual({ password: 'pässword', host: 'db', port: 3306 });
+    expect(JSON.parse(Buffer.from(secret).toString())).toEqual({ password: 'pässword', host: 'db', port: 3306, tlsMode: 'prefer' });
     // Linux would otherwise keep it in the kernel, and forget it at the next boot, without saying so.
     expect(keychain.options).toContainEqual({ linux: { store: 'secret-service' } });
 

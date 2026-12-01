@@ -1,18 +1,22 @@
-import type { ConnectionInput } from '@agentable/shared';
+import { safetyOf, TLS_MODES, type ConnectionInput, type TlsMode } from '@agentable/shared';
 import type { SecretStore } from './secrets.ts';
 
 /** The database password, and the SSH tunnel's own two secrets. Each has its own key. */
 export type SecretKind = 'password' | 'ssh-password' | 'ssh-passphrase';
 
 /**
- * Where a secret goes. It is bound to this, and sent nowhere else without being typed again. With a tunnel,
- * the database's host and port mean what the SSH server makes of them, so that server is part of it.
+ * Where a secret goes, and how. It is bound to this, and sent nowhere else without being typed again. With a
+ * tunnel, the database's host and port mean what the SSH server makes of them, so that server is part of it.
  */
 interface Endpoint {
   host: string;
   port: number;
   sshHost?: string;
   sshPort?: number;
+  /** Who it signs in. */
+  user?: string;
+  /** For the database password: how the way there is protected. A stricter one will do, a weaker one not. */
+  tlsMode?: TlsMode;
 }
 
 /** What is kept under a Connection's key: the secret and the endpoint it was saved for, as JSON. */
@@ -25,18 +29,42 @@ const NONE_KEPT: Record<SecretKind, string> = {
     'The private key is protected by a passphrase, and none is kept on this machine. It is kept once it works.',
 };
 
-const keyOf = (id: string, kind: SecretKind) => `${id}:${kind}`;
+/**
+ * The saved Connection a secret belongs to: its id, and the Project whose file it is in. The id alone is not
+ * enough: it is whatever a Project file says it is, so it could name another's.
+ */
+export interface Owner {
+  id: string;
+  project?: string;
+}
+
+// A Personal one ends in its kind, a Project's in `]`: neither can be made to look like the other.
+const keyOf = ({ id, project }: Owner, kind: SecretKind) =>
+  project === undefined ? `${id}:${kind}` : JSON.stringify([project, id, kind]);
 const why = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 function endpointOf(target: ConnectionInput, kind: SecretKind): Endpoint {
   if (target.engine === 'sqlite') throw new Error('a file has no password');
-  const { host, port, sshHost, sshPort } = target;
-  if (kind !== 'password') return { host: sshHost!, port: sshPort! };
-  return { host, port, ...(sshHost && { sshHost, sshPort }) };
+  const { host, port, user, sshHost, sshPort, sshUser } = target;
+  if (kind !== 'password') return { host: sshHost!, port: sshPort!, user: sshUser };
+  const { tlsMode } = safetyOf(target);
+  return { host, port, user, tlsMode, ...(sshHost && { sshHost, sshPort }) };
 }
 
-const said = ({ host, port, sshHost, sshPort }: Endpoint) =>
-  `${host}:${port}${sshHost ? ` through ${sshHost}:${sshPort}` : ''}`;
+const said = ({ host, port, sshHost, sshPort, user }: Endpoint) =>
+  `${host}:${port}${sshHost ? ` through ${sshHost}:${sshPort}` : ''}${user ? ` as ${user}` : ''}`;
+
+/** Why a secret kept for `kept` is not to be sent to `asked` without asking, if it is not. */
+function refusal(kept: Endpoint, asked: Endpoint): string | undefined {
+  if (said(kept) !== said(asked)) {
+    return `The password was saved for ${said(kept)}, so it is not sent to ${said(asked)}.`;
+  }
+  // The modes are listed from the weakest to the strictest.
+  if (TLS_MODES.indexOf(asked.tlsMode!) < TLS_MODES.indexOf(kept.tlsMode!)) {
+    return `The password was saved for TLS mode ${kept.tlsMode}, so it is not sent with ${asked.tlsMode}.`;
+  }
+  return undefined;
+}
 
 /** Which secret the Connection's tunnel signs in with, if it takes one. */
 export function sshSecretOf(connection: ConnectionInput): SecretKind | undefined {
@@ -69,7 +97,7 @@ export function passwordsIn(secrets: SecretStore) {
      * is kept, so the one they type may be.
      */
     async find(
-      id: string | undefined,
+      owner: Owner | undefined,
       target: ConnectionInput,
       kind: SecretKind = 'password',
     ): Promise<{ password?: string; needed?: string; missing?: true }> {
@@ -77,10 +105,10 @@ export function passwordsIn(secrets: SecretStore) {
       if (kind === 'password' ? target.askPassword : target.sshAskSecret) {
         return { needed: 'This connection asks for the password every time.' };
       }
-      if (id === undefined) return {};
+      if (owner === undefined) return {};
       let text;
       try {
-        text = await secrets.get(keyOf(id, kind));
+        text = await secrets.get(keyOf(owner, kind));
       } catch (error) {
         return { needed: `The system keychain cannot be used, so no password is kept (${why(error)}).` };
       }
@@ -88,28 +116,34 @@ export function passwordsIn(secrets: SecretStore) {
         return { needed: NONE_KEPT[kind], missing: true };
       }
       const kept = JSON.parse(text) as Kept;
-      const asked = endpointOf(target, kind);
-      if (said(kept) !== said(asked)) {
-        return { needed: `The password was saved for ${said(kept)}, so it is not sent to ${said(asked)}.` };
-      }
-      return { password: kept.password };
+      const needed = refusal(kept, endpointOf(target, kind));
+      return needed ? { needed } : { password: kept.password };
     },
-    save(id: string, target: ConnectionInput, password: string, kind: SecretKind = 'password') {
+    save(owner: Owner, target: ConnectionInput, password: string, kind: SecretKind = 'password') {
       const kept: Kept = { password, ...endpointOf(target, kind) };
       return attempt('The password was not saved, so you will be asked when you connect', () =>
-        secrets.set(keyOf(id, kind), JSON.stringify(kept)),
+        secrets.set(keyOf(owner, kind), JSON.stringify(kept)),
       );
     },
-    remove(id: string, kind: SecretKind = 'password') {
+    remove(owner: Owner, kind: SecretKind = 'password') {
       return attempt('A password saved earlier may still be in the system keychain', () =>
-        secrets.delete(keyOf(id, kind)),
+        secrets.delete(keyOf(owner, kind)),
       );
     },
     /** For a duplicate: the same secret, bound to the same endpoint. */
-    copy(from: string, to: string, kind: SecretKind = 'password') {
+    copy(from: Owner, to: Owner, kind: SecretKind = 'password') {
       return attempt('The password was not copied', async () => {
         const text = await secrets.get(keyOf(from, kind));
         if (text !== undefined) await secrets.set(keyOf(to, kind), text);
+      });
+    },
+    /** For a Connection stored somewhere else from now on. What was not copied stays where it was. */
+    move(from: Owner, to: Owner, kind: SecretKind = 'password') {
+      return attempt('The password was not moved', async () => {
+        const text = await secrets.get(keyOf(from, kind));
+        if (text === undefined) return;
+        await secrets.set(keyOf(to, kind), text);
+        await secrets.delete(keyOf(from, kind));
       });
     },
   };

@@ -18,9 +18,10 @@ import {
 } from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
+import { allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
 import { knownHostsFile } from './knownHosts.ts';
-import { passwordsIn, secretsKeptBy, sshSecretOf } from './passwords.ts';
+import { passwordsIn, secretsKeptBy, sshSecretOf, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
 import { needsPassphrase } from './ssh.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
@@ -172,28 +173,38 @@ export function createHandler(options: HandlerOptions): Handler {
     }
     return problem;
   };
-  /** After a Connection was written: its secrets follow what was decided. `before` is what it was. */
+  /** Whose secrets are meant. `project` has been through `fileOf`. */
+  const ownerOf = (id: string, project: unknown): Owner => ({ id, project: project as string | undefined });
+  /** After a Connection was written: its secrets follow what was decided. `before`: what and where it was. */
   const keep = async (
     saved: Connection,
+    project: unknown,
     { password, sshSecret }: ReturnType<typeof secretsIn>,
-    before?: Connection,
+    before?: { connection: Connection; project: unknown },
   ): Promise<SavedConnection> => {
+    const owner = ownerOf(saved.id, project);
     const kept = secretsKeptBy(saved);
+    const had = before ? secretsKeptBy(before.connection) : [];
+    const source = ownerOf(saved.id, before?.project);
+    const typedFor = (kind: SecretKind) => (kind === 'password' ? password : sshSecret);
+    const moved = before !== undefined && before.project !== project;
+    const stays = (kind: SecretKind) => moved && kept.includes(kind) && !typedFor(kind);
     const problem = await inTurn([
-      // What is no longer kept goes; a new one has nothing to remove.
-      ...(before ? secretsKeptBy(before) : [])
-        .filter((kind) => !kept.includes(kind))
-        .map((kind) => () => passwords.remove(saved.id, kind)),
+      // What is no longer kept where it was goes; a new one has nothing to remove.
+      ...had
+        .filter((kind) => (moved ? !stays(kind) : !kept.includes(kind)))
+        .map((kind) => () => passwords.remove(source, kind)),
+      ...had.filter(stays).map((kind) => () => passwords.move(source, owner, kind)),
       ...kept.flatMap((kind) => {
-        const secret = kind === 'password' ? password : sshSecret;
-        return secret ? [() => passwords.save(saved.id, saved, secret, kind)] : [];
+        const secret = typedFor(kind);
+        return secret ? [() => passwords.save(owner, saved, secret, kind)] : [];
       }),
     ]);
     return { ...saved, ...outcome(problem) };
   };
   app.post<Body>(API_PATHS.connections, withBody, async (req) => {
     const given = secretsIn(req.body);
-    return keep(fileOf(req.body.project).create(req.body), given);
+    return keep(fileOf(req.body.project).create(req.body), req.body.project, given);
   });
   app.put<One & Body>(one, withBody, async (req) => {
     const given = secretsIn(req.body);
@@ -201,23 +212,29 @@ export function createHandler(options: HandlerOptions): Handler {
     const { project: from } = req.query;
     const { project: to } = req.body;
     const source = fileOf(from);
-    const before = source.list().find((connection) => connection.id === id);
-    if (to === from) return keep(source.update(id, req.body), given, before);
+    const found = source.list().find((connection) => connection.id === id);
+    const before = found && { connection: found, project: from };
+    if (to === from) return keep(source.update(id, req.body), to, given, before);
     // Written where it goes first: a failure in between leaves two of it rather than none.
     const moved = fileOf(to).adopt(source.entry(id), req.body);
     source.remove(id);
-    return keep(moved, given, before);
+    return keep(moved, to, given, before);
   });
   app.delete<One>(one, async (req) => {
     const gone = fileOf(req.query.project).remove(req.params.id);
-    return outcome(await inTurn(secretsKeptBy(gone).map((kind) => () => passwords.remove(gone.id, kind))));
+    const owner = ownerOf(gone.id, req.query.project);
+    return outcome(await inTurn(secretsKeptBy(gone).map((kind) => () => passwords.remove(owner, kind))));
   });
   app.post<One>(`${one}/duplicate`, async (req): Promise<SavedConnection> => {
     const copy = fileOf(req.query.project).duplicate(req.params.id);
-    const copies = secretsKeptBy(copy).map((kind) => () => passwords.copy(req.params.id, copy.id, kind));
+    const { project } = req.query;
+    const copies = secretsKeptBy(copy).map(
+      (kind) => () => passwords.copy(ownerOf(req.params.id, project), ownerOf(copy.id, project), kind),
+    );
     return { ...copy, ...outcome(await inTurn(copies)) };
   });
   const knownHosts = knownHostsFile(join(dataDir, 'known-hosts.json'));
+  const allowedFiles = allowedFilesIn(join(dataDir, 'allowed-files.json'));
   // Aborted when the handler closes: no tunnel outlives it.
   const closing = new AbortController();
   // Each tunnel listens until it closes, and many may be open.
@@ -225,11 +242,15 @@ export function createHandler(options: HandlerOptions): Handler {
   app.addHook('onClose', async () => closing.abort(new Error('Agentable is closing')));
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
-    const { connection, id, keep: toKeep, keepSshSecret } = req.body;
+    const { connection, id, project, keep: toKeep, keepSshSecret } = req.body;
     const entered = secretsIn(req.body);
     let { password, sshSecret } = entered;
     const trustHostKey = typed(req.body, 'trustHostKey');
     if (id !== undefined && typeof id !== 'string') throw httpError(400, 'id must be text');
+    // Only a Connection that is where the request says it is has anything of its own. A Project must be open.
+    if (id !== undefined) fileOf(project).entry(id);
+    else if (project !== undefined) projects.file(project);
+    const owner = id === undefined ? undefined : ownerOf(id, project);
     let target;
     try {
       // A test needs no name.
@@ -237,8 +258,12 @@ export function createHandler(options: HandlerOptions): Handler {
     } catch (error) {
       throw httpError(400, (error as Error).message);
     }
+    // A Project file is somebody else's: ahead of anything that reads a file it names, or goes anywhere.
+    const allow = typed(req.body, 'allowFiles');
+    const filesToAllow = project === undefined ? undefined : allowedFiles.ask(project as string, id, target, allow);
+    if (filesToAllow) return { steps: [], filesToAllow };
     if (password === undefined && target.engine !== 'sqlite') {
-      const found = await passwords.find(id, target);
+      const found = await passwords.find(owner, target);
       if (found.needed) return { steps: [], passwordNeeded: found.needed };
       password = found.password;
     }
@@ -248,7 +273,7 @@ export function createHandler(options: HandlerOptions): Handler {
       kind === 'ssh-password' ||
       (kind === 'ssh-passphrase' && target.engine !== 'sqlite' && needsPassphrase(target.sshKey!));
     if (sshSecret === undefined && wanted) {
-      const found = await passwords.find(id, target, kind);
+      const found = await passwords.find(owner, target, kind);
       sshSecret = found.password;
       if (sshSecret === undefined) {
         const none =
@@ -260,7 +285,7 @@ export function createHandler(options: HandlerOptions): Handler {
     }
     const ssh = { secret: sshSecret, knownHosts, trustHostKey, signal: closing.signal };
     const result = await testConnection(target, { password, ssh });
-    if (id === undefined || target.engine === 'sqlite') return result;
+    if (owner === undefined || target.engine === 'sqlite') return result;
     const passed = (step: TestStepId) => result.steps.some((done) => done.id === step && done.status === 'ok');
     // Asked for once: what the user typed because none was kept is kept, if it turned out to be right.
     const problem = await inTurn(
@@ -269,8 +294,8 @@ export function createHandler(options: HandlerOptions): Handler {
         { asked: keepSshSecret, step: 'tunnel' as const, typed: entered.sshSecret, secret: kind },
       ].map(({ asked, step, typed, secret }) => async () => {
         if (asked !== true || typed === undefined || !secret || !passed(step)) return undefined;
-        if (!(await passwords.find(id, target, secret)).missing) return undefined;
-        return passwords.save(id, target, typed, secret);
+        if (!(await passwords.find(owner, target, secret)).missing) return undefined;
+        return passwords.save(owner, target, typed, secret);
       }),
     );
     return { ...result, ...outcome(problem) };

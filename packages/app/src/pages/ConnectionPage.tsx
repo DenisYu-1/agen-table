@@ -406,7 +406,7 @@ function Details({
         <TestPane
           test={test}
           onTest={(answers = { password: password || undefined, sshSecret: typedSshSecret() }) =>
-            test.run(input(), answers, connection?.id)
+            test.run(input(), answers, connection && { id: connection.id, project })
           }
         />
       </div>
