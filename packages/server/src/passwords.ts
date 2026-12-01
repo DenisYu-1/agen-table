@@ -25,11 +25,14 @@ export function passwordsIn(secrets: SecretStore) {
   };
 
   return {
-    /** The password to sign in with when none was typed, or why the user has to type it. */
+    /**
+     * The password to sign in with when none was typed, or why the user has to type it. `missing`: because none
+     * is kept, so the one they type may be.
+     */
     async find(
       id: string | undefined,
       { host, port, askPassword }: Endpoint & { askPassword?: boolean },
-    ): Promise<{ password?: string; needed?: string }> {
+    ): Promise<{ password?: string; needed?: string; missing?: true }> {
       if (askPassword) return { needed: 'This connection asks for the password every time.' };
       if (id === undefined) return {};
       let text;
@@ -38,7 +41,10 @@ export function passwordsIn(secrets: SecretStore) {
       } catch (error) {
         return { needed: `The system keychain cannot be used, so no password is kept (${why(error)}).` };
       }
-      if (text === undefined) return {};
+      if (text === undefined) {
+        const needed = 'No password is kept for this connection on this machine. It is kept once it signs in.';
+        return { needed, missing: true };
+      }
       const kept = JSON.parse(text) as Kept;
       if (kept.host !== host || kept.port !== port) {
         return { needed: `The password was saved for ${kept.host}:${kept.port}, so it is not sent to ${host}:${port}.` };

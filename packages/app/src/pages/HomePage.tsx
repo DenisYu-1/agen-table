@@ -4,13 +4,16 @@ import {
   type Connection,
   type ConnectionList,
   type PasswordOutcome,
+  type ProjectConnections,
 } from '@agentable/shared';
 import { Copy, Lock, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
+import { ProjectsNav } from '../components/ProjectsNav.tsx';
 import { TierTag } from '../components/Safety.tsx';
 import { Brand, SearchField, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
+import { projectName, type PickPath } from '../paths.ts';
 
 interface Props {
   fetchJson: FetchJson;
@@ -22,22 +25,25 @@ interface Props {
   onNotice: (notice?: string) => void;
   onToggleTheme: () => void;
   onSettings: () => void;
-  onNew: () => void;
-  onEdit: (connection: Connection) => void;
+  pickFolder?: PickPath;
+  onNew: (projects: ProjectConnections[]) => void;
+  /** `project`: the one it is in, if it is not a Personal connection. */
+  onEdit: (connection: Connection, project: string | undefined, projects: ProjectConnections[]) => void;
 }
 
-/** The design's home: groups and details still empty, the Connections between them. */
+/** The design's home: the Projects, the Connections by where they are stored, and details still empty. */
 export function HomePage(props: Props) {
-  const { fetchJson, status, error, notice, onNotice, onToggleTheme, onSettings, onNew, onEdit } = props;
-  const [connections, setConnections] = useState<Connection[]>();
+  const { fetchJson, pickFolder, status, error, notice, onNotice, onToggleTheme, onSettings, onNew, onEdit } = props;
+  const [list, setList] = useState<ConnectionList>();
+  const projects = list?.projects ?? [];
   /** Why the Connections could not be read or changed. */
   const [problem, setProblem] = useState('');
-  const [deleting, setDeleting] = useState<Connection>();
+  const [deleting, setDeleting] = useState<{ connection: Connection; project?: ProjectConnections }>();
 
   const read = useCallback(
     () =>
       fetchJson(API_PATHS.connections).then(
-        (list) => setConnections((list as ConnectionList).connections),
+        (list) => setList(list as ConnectionList),
         (reason) => setProblem(errorText(reason)),
       ),
     [fetchJson],
@@ -56,6 +62,56 @@ export function HomePage(props: Props) {
         setProblem(errorText(reason));
         void read();
       },
+    );
+  };
+
+  const cards = (label: string, connections: Connection[], project?: ProjectConnections) => {
+    // Under a heading of its group, a card's heading is one level below it.
+    const Name = projects.length ? 'h3' : 'h2';
+    return (
+      <ul aria-label={label} className="cards">
+        {connections.map((connection) => (
+          <li key={connection.id} className="card flex-col gap-2 p-3" data-color={connection.color}>
+            <div className="flex items-center gap-2">
+              <Name className="h m-0 min-w-0 flex-1 truncate text-[17px]">{connection.name}</Name>
+              <TierTag tier={safetyOf(connection).tier} />
+            </div>
+            <span className="help truncate font-mono" title={address(connection)}>
+              {ENGINE_INFO[connection.engine].name} · {address(connection)}
+            </span>
+            <div className="flex items-center justify-end gap-0.5">
+              {safetyOf(connection).readOnly && (
+                <span className="help mr-auto flex items-center gap-1">
+                  <Lock size={12} strokeWidth={1.5} aria-hidden />
+                  Read-only
+                </span>
+              )}
+              {(
+                [
+                  ['Edit', Pencil, () => onEdit(connection, project?.path, projects)],
+                  [
+                    'Duplicate',
+                    Copy,
+                    () => change(connectionPath(connection.id, project?.path, '/duplicate'), 'POST'),
+                  ],
+                  ['Delete', Trash2, () => setDeleting({ connection, project })],
+                ] as const
+              ).map(([action, Icon, onClick]) => (
+                <button
+                  key={action}
+                  type="button"
+                  className="ib"
+                  onClick={onClick}
+                  aria-label={`${action} ${connection.name}`}
+                  title={action}
+                >
+                  <Icon size={14} strokeWidth={1.5} aria-hidden />
+                </button>
+              ))}
+            </div>
+          </li>
+        ))}
+      </ul>
     );
   };
 
@@ -84,12 +140,25 @@ export function HomePage(props: Props) {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <aside aria-label="Groups" className="w-[236px] flex-none border-r border-divider" />
+        <aside aria-label="Groups" className="w-[236px] flex-none overflow-auto border-r border-divider">
+          <ProjectsNav
+            fetchJson={fetchJson}
+            pickFolder={pickFolder}
+            projects={projects}
+            onChange={() => void read()}
+            onProblem={setProblem}
+          />
+          {list?.projectsProblem && (
+            <p role="alert" className="banner-danger m-2">
+              {list.projectsProblem}
+            </p>
+          )}
+        </aside>
         {/* In a small panel the page scrolls rather than squeeze the Connections away. */}
         <main className="flex min-h-0 min-w-[300px] flex-1 flex-col">
           <div className="flex flex-none items-end gap-3 px-6 pt-4.5 pb-3.5">
             <h1 className="h m-0 flex-1 text-[28px]">Connections</h1>
-            <button type="button" className="btn btn-primary" onClick={onNew}>
+            <button type="button" className="btn btn-primary" onClick={() => onNew(projects)}>
               <Plus size={14} strokeWidth={1.75} aria-hidden />
               New connection
             </button>
@@ -107,47 +176,29 @@ export function HomePage(props: Props) {
                   {notice}
                 </p>
               )}
-              {connections?.length === 0 && <p className="help m-0">No connections yet.</p>}
-              {!!connections?.length && (
-                <ul aria-label="Saved connections" className="cards">
-                  {connections.map((connection) => (
-                    <li key={connection.id} className="card flex-col gap-2 p-3" data-color={connection.color}>
-                      <div className="flex items-center gap-2">
-                        <h2 className="h m-0 min-w-0 flex-1 truncate text-[17px]">{connection.name}</h2>
-                        <TierTag tier={safetyOf(connection).tier} />
-                      </div>
-                      <span className="help truncate font-mono" title={address(connection)}>
-                        {ENGINE_INFO[connection.engine].name} · {address(connection)}
-                      </span>
-                      <div className="flex items-center justify-end gap-0.5">
-                        {safetyOf(connection).readOnly && (
-                          <span className="help mr-auto flex items-center gap-1">
-                            <Lock size={12} strokeWidth={1.5} aria-hidden />
-                            Read-only
-                          </span>
-                        )}
-                        {(
-                          [
-                            ['Edit', Pencil, () => onEdit(connection)],
-                            ['Duplicate', Copy, () => change(`${connectionPath(connection.id)}/duplicate`, 'POST')],
-                            ['Delete', Trash2, () => setDeleting(connection)],
-                          ] as const
-                        ).map(([action, Icon, onClick]) => (
-                          <button
-                            key={action}
-                            type="button"
-                            className="ib"
-                            onClick={onClick}
-                            aria-label={`${action} ${connection.name}`}
-                            title={action}
-                          >
-                            <Icon size={14} strokeWidth={1.5} aria-hidden />
-                          </button>
-                        ))}
-                      </div>
-                    </li>
+              {list && !projects.length && !list.problem && !list.connections.length && (
+                <p className="help m-0">No connections yet.</p>
+              )}
+              {list && (
+                <div className="flex flex-col gap-5">
+                  <Group title={projects.length ? 'This machine' : undefined} problem={list.problem}>
+                    {!!list.connections.length && cards('Saved connections', list.connections)}
+                  </Group>
+                  {projects.map((project) => (
+                    <Group
+                      key={project.path}
+                      title={projectName(project.path)}
+                      path={project.path}
+                      problem={project.problem}
+                    >
+                      {project.connections.length ? (
+                        cards(`Connections in ${projectName(project.path)}`, project.connections, project)
+                      ) : (
+                        !project.problem && <p className="help m-0">No connections in this Project yet.</p>
+                      )}
+                    </Group>
                   ))}
-                </ul>
+                </div>
               )}
             </div>
             <aside aria-label="Connection details" className="w-[330px] flex-none border-l border-divider" />
@@ -163,15 +214,53 @@ export function HomePage(props: Props) {
 
       {deleting && (
         <ConfirmDelete
-          connection={deleting}
+          connection={deleting.connection}
+          file={deleting.project?.file}
           onCancel={() => setDeleting(undefined)}
           onDelete={() => {
             setDeleting(undefined);
-            change(connectionPath(deleting.id), 'DELETE');
+            change(connectionPath(deleting.connection.id, deleting.project?.path), 'DELETE');
           }}
         />
       )}
     </div>
+  );
+}
+
+/** The Connections stored in one place, and what is wrong with it. Without a title, the only place. */
+function Group({
+  title,
+  path,
+  problem,
+  children,
+}: {
+  title?: string;
+  path?: string;
+  problem?: string;
+  children: ReactNode;
+}) {
+  const id = useId();
+  return (
+    <section aria-labelledby={title ? id : undefined} className="flex flex-col gap-2 empty:hidden">
+      {title && (
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h2 id={id} className="h m-0 text-[20px]">
+            {title}
+          </h2>
+          {path && (
+            <span className="help min-w-0 truncate font-mono" title={path}>
+              {path}
+            </span>
+          )}
+        </div>
+      )}
+      {problem && (
+        <p role="alert" className="banner-danger m-0">
+          {problem}
+        </p>
+      )}
+      {children}
+    </section>
   );
 }
 
@@ -184,10 +273,13 @@ const address = (connection: Connection) =>
 /** A modal dialog of the browser's own: it holds the focus, and Esc cancels. */
 function ConfirmDelete({
   connection,
+  file,
   onCancel,
   onDelete,
 }: {
   connection: Connection;
+  /** The Project file it is in, which others share. */
+  file?: string;
   onCancel: () => void;
   onDelete: () => void;
 }) {
@@ -208,7 +300,9 @@ function ConfirmDelete({
       <div className="mt-2">
         <TierTag tier={safetyOf(connection).tier} />
       </div>
-      <p className="mt-2 mb-4">The connection is removed from Agentable. The database itself is not touched.</p>
+      <p className="mt-2 mb-4 wrap-anywhere">
+        The connection is removed from {file ?? 'Agentable'}. The database itself is not touched.
+      </p>
       <div className="flex justify-end gap-2">
         {/* First, so it has the focus when the dialog opens. */}
         <button type="button" className="btn" onClick={onCancel}>

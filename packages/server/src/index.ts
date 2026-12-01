@@ -9,6 +9,7 @@ import {
   type Connection,
   type ConnectionList,
   type PasswordOutcome,
+  type ProjectConnections,
   type SavedConnection,
   type Settings,
   type TestConnectionResult,
@@ -17,6 +18,7 @@ import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { connectionsFile, inputOf } from './connections.ts';
 import { passwordsIn } from './passwords.ts';
+import { projectsIn } from './projects.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
 import { httpError } from './jsonFile.ts';
 import { settingsFile } from './settings.ts';
@@ -111,14 +113,42 @@ export function createHandler(options: HandlerOptions): Handler {
     async (req) => settings.save({ theme: req.body.theme }),
   );
   const personal = connectionsFile(join(dataDir, 'connections.json'));
+  const projects = projectsIn(dataDir, homeDir, store.projectFolder);
   // The body is checked by the file's own schema, which the files read from disk go through as well.
   const withBody = { schema: { body: { type: 'object' } } };
   const one = `${API_PATHS.connections}/:id`;
-  type One = { Params: { id: string } };
-  app.get(API_PATHS.connections, async (): Promise<ConnectionList> => ({ connections: personal.list() }));
+  type One = { Params: { id: string }; Querystring: { project?: string } };
+  /** The file a request means: a Project's, or with none named the Personal one. */
+  const fileOf = (project: unknown) => (project === undefined ? personal : projects.file(project));
+  /** What is wrong with one file is reported beside the rest, not instead of it. */
+  const read = <T>(list: () => T[]): { found: T[]; problem?: string } => {
+    try {
+      return { found: list() };
+    } catch (error) {
+      return { found: [], problem: (error as Error).message };
+    }
+  };
+  app.get(API_PATHS.connections, async (): Promise<ConnectionList> => {
+    const mine = read(personal.list);
+    const opened = read(projects.list);
+    return {
+      connections: mine.found,
+      ...(mine.problem && { problem: mine.problem }),
+      projects: opened.found.map((path): ProjectConnections => {
+        const { found, problem } = read(() => projects.file(path).list());
+        return { path, file: projects.fileOf(path), connections: found, ...(problem && { problem }) };
+      }),
+      ...(opened.problem && { projectsProblem: opened.problem }),
+    };
+  });
   const passwords = passwordsIn(secrets ?? keychainSecrets(`agentable:${store.id}`));
   const outcome = (problem: string | undefined): PasswordOutcome => (problem ? { passwordProblem: problem } : {});
   type Body = { Body: Record<string, unknown> };
+  app.post<Body>(API_PATHS.projects, withBody, async (req) => ({ path: projects.open(req.body.path) }));
+  app.delete<{ Querystring: { path?: string } }>(API_PATHS.projects, async (req) => {
+    projects.close(req.query.path);
+    return {};
+  });
   /** The password a body carries, apart from the Connection: it never goes into a file. */
   const typed = ({ password }: Record<string, unknown>): string | undefined => {
     if (password !== undefined && typeof password !== 'string') throw httpError(400, 'password must be text');
@@ -136,26 +166,35 @@ export function createHandler(options: HandlerOptions): Handler {
   };
   app.post<Body>(API_PATHS.connections, withBody, async (req) => {
     const password = typed(req.body);
-    return keep(personal.create(req.body), password, true);
+    return keep(fileOf(req.body.project).create(req.body), password, true);
   });
   app.put<One & Body>(one, withBody, async (req) => {
     const password = typed(req.body);
-    return keep(personal.update(req.params.id, req.body), password);
+    const { id } = req.params;
+    const { project: from } = req.query;
+    const { project: to } = req.body;
+    if (to === from) return keep(fileOf(from).update(id, req.body), password);
+    // Written where it goes first: a failure in between leaves two of it rather than none.
+    const source = fileOf(from);
+    const moved = fileOf(to).adopt(source.entry(id), req.body);
+    source.remove(id);
+    return keep(moved, password);
   });
   /** Whether a password may be kept for it. */
   const keeps = (connection: Connection) => connection.engine !== 'sqlite' && !connection.askPassword;
   app.delete<One>(one, async (req) => {
-    const gone = personal.remove(req.params.id);
+    const gone = fileOf(req.query.project).remove(req.params.id);
     return outcome(keeps(gone) ? await passwords.remove(gone.id) : undefined);
   });
   app.post<One>(`${one}/duplicate`, async (req): Promise<SavedConnection> => {
-    const copy = personal.duplicate(req.params.id);
+    const copy = fileOf(req.query.project).duplicate(req.params.id);
     return { ...copy, ...outcome(keeps(copy) ? await passwords.copy(req.params.id, copy.id) : undefined) };
   });
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
-    const { connection, id } = req.body;
-    let password = typed(req.body);
+    const { connection, id, keep: toKeep } = req.body;
+    const entered = typed(req.body);
+    let password = entered;
     if (id !== undefined && typeof id !== 'string') throw httpError(400, 'id must be text');
     let target;
     try {
@@ -169,7 +208,14 @@ export function createHandler(options: HandlerOptions): Handler {
       if (found.needed) return { steps: [], passwordNeeded: found.needed };
       password = found.password;
     }
-    return testConnection(target, password);
+    const result = await testConnection(target, password);
+    // Asked for once: what the user typed because none was kept is kept, if it turned out to be right.
+    const signedIn = result.steps.some((step) => step.id === 'signIn' && step.status === 'ok');
+    if (toKeep !== true || !signedIn || id === undefined || entered === undefined || target.engine === 'sqlite') {
+      return result;
+    }
+    if (!(await passwords.find(id, target)).missing) return result;
+    return { ...result, ...outcome(await passwords.save(id, target, entered)) };
   });
   const ready = app.ready();
   // A failure to start is answered request by request; before the first one it must not end the process.
