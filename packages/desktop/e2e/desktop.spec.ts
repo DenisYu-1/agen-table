@@ -108,6 +108,11 @@ test("the policy blocks nothing of the app's own", async ({ page }) => {
   await editor.fill('SELECT 1 AS one');
   await editor.press('ControlOrMeta+Enter');
   await expect(page.getByRole('table', { name: 'Result' })).toContainText('one');
+  // SQLite runs in a process of its own, here Electron's, and reads a result page by page.
+  await editor.fill('WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 600) SELECT n FROM c');
+  await editor.press('ControlOrMeta+Enter');
+  await page.getByRole('button', { name: 'Load more rows' }).click();
+  await expect(page.getByRole('status', { name: 'Run status' })).toHaveText(/^600 rows · /);
   await expect(editor).toHaveCSS('white-space', 'pre');
   expect(await editor.evaluate((element) => getComputedStyle(element).fontFamily)).toContain('JetBrains Mono');
   await page.evaluate(() => Promise.all([...document.fonts].map((font) => font.load())));

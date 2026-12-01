@@ -13,12 +13,14 @@
     "fastify": "^5.12.8",
     "mysql2": "^3.24.6",
     "pg": "^8.23.1",
+    "pg-cursor": "^2.22.1",
     "sax": "^1.6.1",
     "ssh2": "^1.17.0"
   },
   "devDependencies": {
     "@types/node": "^24.19.4",
     "@types/pg": "^8.23.1",
+    "@types/pg-cursor": "^2.7.2",
     "@types/sax": "^1.2.7",
     "@types/ssh2": "^1.15.6"
   }

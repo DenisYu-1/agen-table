@@ -1,6 +1,6 @@
 # 07: Paged results and cancel
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/workbench/spec.md` (stories 9, 10). Design board: "Workbench · console, grid, assistant".
 
@@ -8,8 +8,25 @@ Spec: `.scratch/workbench/spec.md` (stories 9, 10). Design board: "Workbench · 
 
 **Blocked by:** 05.
 
-- [ ] Results are loaded in pages; the server does not read the whole result into memory first
-- [ ] Row count says when more rows are still unread
-- [ ] Cancel stops the query in the database, not only in the UI, and the Console stays usable
-- [ ] SQLite risk, check first: `node:sqlite` is synchronous in a worker, and ending the worker may not interrupt a long single step and loses an open transaction. Record what is possible before building
-- [ ] Driver contract tests cover paging and cancel on every Engine; e2e per Engine: cancel
+- [x] Results are loaded in pages; the server does not read the whole result into memory first
+- [x] Row count says when more rows are still unread
+- [x] Cancel stops the query in the database, not only in the UI, and the Console stays usable
+- [x] SQLite risk, check first: `node:sqlite` is synchronous in a worker, and ending the worker may not interrupt a long single step and loses an open transaction. Record what is possible before building
+- [x] Driver contract tests cover paging and cancel on every Engine; e2e per Engine: cancel
+
+## What SQLite allows (probed before building, Node 26.12)
+
+- `node:sqlite` has no `interrupt()` and no progress handler.
+- `worker.terminate()` does not interrupt a step: it returned only when the step ended (9 s in the probe).
+- A child process is killed at once, also inside a step, and starts in about 100 ms.
+- A loop over `iterate()` can look for a cancel between rows. An open iterator keeps other connections from
+  writing (`database is locked`) until `return()`.
+
+So: ADR 0004.
+
+## Notes
+
+- Only the last statement of a run can be read on. Earlier results show their first 500 rows.
+- Only statements classified as reading are paged; a write that returns rows is read whole.
+- An unread result is dropped after 5 minutes, or when another Console of the Connection runs a write.
+- Not verified: the SQLite iterator on the minimum Node (22.16); run on Node 26 and Electron's Node only.

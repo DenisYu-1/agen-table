@@ -2,8 +2,10 @@ import type { Duplex } from 'node:stream';
 import type { ConnectionOptions } from 'node:tls';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
 import pg from 'pg';
+import Cursor from 'pg-cursor';
 import { byName, faultAt, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { postgresqlObjects } from './postgresqlObjects.ts';
+import { cancellable, stopBeforeClosing, unreadResult, type Source } from './reading.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /** pg connects whatever stream it is given, as it would a socket; this one is connected already. */
@@ -24,18 +26,21 @@ const AS_WRITTEN = { getTypeParser: () => (text: string) => text };
 
 type Row = (string | null)[];
 
+const columnsOf = (fields: pg.FieldDef[]) =>
+  fields.map(({ name, dataTypeID }) => ({ name, ...(NUMBERS.has(dataTypeID) && { numeric: true as const }) }));
+
+const valuesOf = (fields: pg.FieldDef[], rows: Row[]) =>
+  rows.map((row) =>
+    row.map((value, at): Value => {
+      // `\x…` unless the session says to write bytes the old way.
+      if (fields[at]!.dataTypeID !== BYTEA || !value?.startsWith('\\x')) return value;
+      return { hex: value.slice(2) };
+    }),
+  );
+
 function resultOf({ fields, rows, rowCount }: pg.QueryArrayResult<Row>): StatementResult {
   if (!fields.length) return rowCount === null ? {} : { affected: rowCount };
-  return {
-    columns: fields.map(({ name, dataTypeID }) => ({ name, ...(NUMBERS.has(dataTypeID) && { numeric: true }) })),
-    rows: rows.map((row) =>
-      row.map((value, at): Value => {
-        // `\x…` unless the session says to write bytes the old way.
-        if (fields[at]!.dataTypeID !== BYTEA || !value?.startsWith('\\x')) return value;
-        return { hex: value.slice(2) };
-      }),
-    ),
-  };
+  return { columns: columnsOf(fields), rows: valuesOf(fields, rows) };
 }
 
 /** `position` counts characters from 1, which a string index does not for all of them. */
@@ -70,7 +75,7 @@ export const postgresql: Driver<ServerTarget> = {
         query_timeout: queryTimeoutMs,
       });
       // A connection lost later fails the next question; without a listener it would end the process.
-      client.on('error', () => (lost = true));
+      client.on('error', () => {});
       try {
         await client.connect();
       } catch (error) {
@@ -82,9 +87,14 @@ export const postgresql: Driver<ServerTarget> = {
     // pg gives this refusal no code.
     const declined = (error: unknown) => (error as Error).message === 'The server does not support SSL connections';
     const client = await withTls(target, declined, open);
-    // An attempt given up for another one may have left its mark.
-    lost = false;
-    client.on('end', () => (lost = true));
+    let ended = () => {};
+    const gone = new Promise<void>((resolve) => (ended = resolve));
+    const losing = () => {
+      lost = true;
+      ended();
+    };
+    client.on('error', losing);
+    client.on('end', losing);
     const { readOnly } = safetyOf(target);
     if (readOnly) {
       try {
@@ -95,33 +105,96 @@ export const postgresql: Driver<ServerTarget> = {
       }
     }
     const inTurn = oneAtATime();
-    /** One statement of the user's, kept from writing on a Read-only connection. */
-    const statement = <T>(ask: () => Promise<T>): Promise<T> =>
+    const pages = unreadResult();
+    /** Asked over a connection of its own: this one is busy with what is to be stopped. */
+    const work = cancellable(async () => {
+      const other = await withTls(target, declined, open);
+      try {
+        await other.query('SELECT pg_cancel_backend($1)', [(client as unknown as { processID: number }).processID]);
+      } finally {
+        await other.end();
+      }
+    });
+    /** A cursor holds the connection until it is closed: nothing else may be asked before. */
+    const turn = <T>(ask: () => Promise<T>) =>
       inTurn(async () => {
-        // Rolled back afterwards, so that nothing a statement set or wrote outlives it.
-        if (readOnly) await client.query('BEGIN TRANSACTION READ ONLY');
-        try {
-          return await ask();
-        } finally {
-          if (readOnly) await client.query('ROLLBACK').catch(() => {});
-        }
+        await pages.release();
+        return ask();
       });
-    const listed = (sql: string, values: string[] = []) => inTurn(async () => (await client.query(sql, values)).rows);
+    // Rolled back afterwards, so that nothing a statement set or wrote outlives it.
+    const begin = async () => void (readOnly && (await client.query('BEGIN TRANSACTION READ ONLY')));
+    const rollBack = async () => void (readOnly && (await client.query('ROLLBACK').catch(() => {})));
+    /** One statement of the user's, kept from writing on a Read-only connection. */
+    const statement = async <T>(ask: () => Promise<T>, check = () => {}): Promise<T> => {
+      await begin();
+      try {
+        check();
+        return await ask();
+      } finally {
+        await rollBack();
+      }
+    };
+    /** The first page of a statement, read through a cursor which the result then keeps open. */
+    const paged = async (sql: string, size: number, check: () => void): Promise<StatementResult> => {
+      await begin();
+      try {
+        check();
+      } catch (error) {
+        await rollBack();
+        throw error;
+      }
+      const cursor = client.query(new Cursor<Row>(sql, [], { rowMode: 'array', types: AS_WRITTEN }));
+      let last: pg.QueryArrayResult<Row> | undefined;
+      let failed = false;
+      const source: Source = {
+        read: (rows) =>
+          new Promise((resolve, reject) => {
+            cursor.read(rows, (error, found, result) => {
+              if (error) {
+                failed = true;
+                return reject(placed(error, sql) as Error);
+              }
+              // A cursor that was read to its end answers no result.
+              if (!result) return resolve([]);
+              last = result as unknown as pg.QueryArrayResult<Row>;
+              resolve(valuesOf(last.fields, found));
+            });
+          }),
+        async close() {
+          // After an error pg has closed it, and would never answer; so would a connection that is gone.
+          if (!failed && !lost) await Promise.race([cursor.close(), gone]);
+          await rollBack();
+        },
+      };
+      const { rows, more } = await pages.first(source, size);
+      const { fields, rowCount } = last!;
+      if (!fields.length) return rowCount === null ? {} : { affected: rowCount };
+      return { columns: columnsOf(fields), rows, ...(more && { more }) };
+    };
+    const listed = (sql: string, values: string[] = []) => turn(async () => (await client.query(sql, values)).rows);
     return {
       tls: tlsVersion(client),
-      serverVersion: async () => String((await client.query('SHOW server_version')).rows[0].server_version),
+      serverVersion: () => turn(async () => String((await client.query('SHOW server_version')).rows[0].server_version)),
       // The extended protocol takes one statement only; the simple one would run `a; b`.
       query: (sql) =>
-        statement(async () => (await client.query({ text: sql, queryMode: 'extended' } as pg.QueryConfig)).rows),
-      run: (sql) =>
-        statement(async () => {
-          const config = { text: sql, queryMode: 'extended', rowMode: 'array' as const, types: AS_WRITTEN };
-          try {
-            return resultOf(await client.query<Row>(config));
-          } catch (error) {
-            throw placed(error, sql);
-          }
+        turn(() =>
+          statement(async () => (await client.query({ text: sql, queryMode: 'extended' } as pg.QueryConfig)).rows),
+        ),
+      run: (sql, page) =>
+        work.work(turn, async (check) => {
+          if (page !== undefined) return paged(sql, page, check);
+          return statement(async () => {
+            const config = { text: sql, queryMode: 'extended', rowMode: 'array' as const, types: AS_WRITTEN };
+            try {
+              return resultOf(await client.query<Row>(config));
+            } catch (error) {
+              throw placed(error, sql);
+            }
+          }, check);
         }),
+      more: (rows) => work.work(inTurn, () => pages.more(rows)),
+      release: () => inTurn(pages.release),
+      cancel: work.cancel,
       lost: () => lost,
       schemas: async () =>
         schemasFrom(
@@ -140,7 +213,10 @@ export const postgresql: Driver<ServerTarget> = {
           ),
         ),
       ...postgresqlObjects(listed),
-      close: () => client.end(),
+      async close() {
+        await stopBeforeClosing(work);
+        await client.end();
+      },
     };
   },
 };
