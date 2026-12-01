@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { setMaxListeners } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import {
   API_PATHS,
   LAYOUTS,
@@ -28,14 +28,14 @@ import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
 import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
-import { passwordsIn, secretsKeptBy, sshSecretOf, type Owner, type SecretKind } from './passwords.ts';
+import { boundAlike, passwordsIn, secretsKeptBy, sshSecretOf, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
 import { openSample } from './sample.ts';
 import { needsPassphrase } from './ssh.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
 import { httpError } from './jsonFile.ts';
 import { settingsFile } from './settings.ts';
-import { isFolderName, KEYCHAIN_PREFIX, storesFile } from './stores.ts';
+import { isFolderName, KEYCHAIN_PREFIX, realPath, storesFile } from './stores.ts';
 import { testConnection } from './testConnection.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
@@ -51,7 +51,10 @@ export interface HandlerOptions {
   homeDir: string;
   /** Who this install is among the Stores on this machine. */
   store: StoreIdentity;
-  /** Where passwords are kept. Left out, the OS keychain, under the service `agentable:<store.id>`. */
+  /**
+   * Where passwords are kept. Left out, the OS keychain, under the service `agentable:<store.id>`. Given, other
+   * installs are told that no password of this Store is in the system keychain, so none is copied by them.
+   */
   secrets?: SecretStore;
   /**
    * The secrets of a keychain service: another Store's, for the Cross-check, and this one's without
@@ -176,14 +179,16 @@ export function createHandler(options: HandlerOptions): Handler {
       ...(opened.problem && { projectsProblem: opened.problem }),
     };
   });
+  const service = `${KEYCHAIN_PREFIX}${store.id}`;
   const own = {
     id: store.id,
     label: store.label,
-    dataDir: resolve(dataDir),
+    dataDir: realPath(dataDir),
     projectFolder: store.projectFolder,
-    keychainService: `${KEYCHAIN_PREFIX}${store.id}`,
+    // Named even when there is none, so that one recorded earlier goes.
+    keychainService: secrets ? undefined : service,
   };
-  const ownSecrets = secrets ?? keychain(own.keychainService);
+  const ownSecrets = secrets ?? keychain(service);
   const passwords = passwordsIn(ownSecrets);
   const stores = storesFile(homeDir);
   try {
@@ -220,7 +225,7 @@ export function createHandler(options: HandlerOptions): Handler {
   /** Whose secrets are meant. `project` has been through `fileOf`. */
   const ownerOf = (id: string, project: unknown): Owner => ({ id, project: project as string | undefined });
   /** After a Connection was written: its secrets follow what was decided. `before`: what and where it was. */
-  const keep = async (
+  const keepSecrets = async (
     saved: Connection,
     project: unknown,
     { password, sshSecret }: ReturnType<typeof secretsIn>,
@@ -246,13 +251,13 @@ export function createHandler(options: HandlerOptions): Handler {
     ]);
     return { ...saved, ...outcome(problem) };
   };
-  const places = { personal, projectFile: projects.file, keep };
+  const places = { personal, projectFile: projects.file, keepSecrets };
   importRoutes(app, API_PATHS.importEnv, scanEnv, places);
   importRoutes(app, API_PATHS.importPhpStorm, (project) => scanPhpStorm(project, homeDir), places);
   app.post(API_PATHS.sample, async (): Promise<SavedConnection> => openSample(dataDir, personal));
   app.post<Body>(API_PATHS.connections, withBody, async (req) => {
     const given = secretsIn(req.body);
-    return keep(fileOf(req.body.project).create(req.body), req.body.project, given);
+    return keepSecrets(fileOf(req.body.project).create(req.body), req.body.project, given);
   });
   app.put<One & Body>(one, withBody, async (req) => {
     const given = secretsIn(req.body);
@@ -262,12 +267,12 @@ export function createHandler(options: HandlerOptions): Handler {
     const source = fileOf(from);
     const found = source.list().find((connection) => connection.id === id);
     const before = found && { connection: found, project: from };
-    if (to === from) return keep(source.update(id, req.body), to, given, before);
+    if (to === from) return keepSecrets(source.update(id, req.body), to, given, before);
     // Written where it goes first: a failure in between leaves two of it rather than none.
     const moved = fileOf(to).adopt(source.entry(id), req.body);
     source.remove(id);
     home.moved({ id, project: from }, to as string | undefined);
-    return keep(moved, to, given, before);
+    return keepSecrets(moved, to, given, before);
   });
   app.delete<One>(one, async (req) => {
     const gone = fileOf(req.query.project).remove(req.params.id);
@@ -308,8 +313,8 @@ export function createHandler(options: HandlerOptions): Handler {
     const trustHostKey = typed(req.body, 'trustHostKey');
     if (id !== undefined && typeof id !== 'string') throw httpError(400, 'id must be text');
     // Only a Connection that is where the request says it is has anything of its own. A Project must be open.
-    if (id !== undefined) fileOf(project).entry(id);
-    else if (project !== undefined) projects.file(project);
+    const saved = id === undefined ? undefined : inputOf(fileOf(project).entry(id));
+    if (id === undefined && project !== undefined) projects.file(project);
     const owner = id === undefined ? undefined : ownerOf(id, project);
     let target;
     try {
@@ -323,8 +328,11 @@ export function createHandler(options: HandlerOptions): Handler {
     const filesToAllow = project === undefined ? undefined : allowedFiles.ask(project as string, id, target, allow);
     if (filesToAllow) return { steps: [], filesToAllow };
     if (password === undefined && target.engine !== 'sqlite') {
-      const found = await passwords.find(owner, target);
-      if (found.needed) return { steps: [], passwordNeeded: found.needed };
+      const found = await passwords.find(owner, target, 'password', typed(req.body, 'sendSaved'));
+      if (found.needed) {
+        const { needed: passwordNeeded, approval: passwordApproval } = found;
+        return { steps: [], passwordNeeded, ...(passwordApproval && { passwordApproval }) };
+      }
       password = found.password;
     }
     const kind = sshSecretOf(target);
@@ -333,29 +341,32 @@ export function createHandler(options: HandlerOptions): Handler {
       kind === 'ssh-password' ||
       (kind === 'ssh-passphrase' && target.engine !== 'sqlite' && needsPassphrase(target.sshKey!));
     if (sshSecret === undefined && wanted) {
-      const found = await passwords.find(owner, target, kind);
+      const found = await passwords.find(owner, target, kind, typed(req.body, 'sendSavedSshSecret'));
       sshSecret = found.password;
       if (sshSecret === undefined) {
         const none =
           kind === 'ssh-password'
             ? 'No SSH password is saved.'
             : 'The private key is protected by a passphrase, and none is saved.';
-        return { steps: [], sshSecretNeeded: found.needed ?? none };
+        const { approval: sshSecretApproval } = found;
+        return { steps: [], sshSecretNeeded: found.needed ?? none, ...(sshSecretApproval && { sshSecretApproval }) };
       }
     }
     const ssh = { secret: sshSecret, knownHosts, trustHostKey, signal: closing.signal };
     const result = await testConnection(target, { password, ssh });
     if (owner === undefined || target.engine === 'sqlite') return result;
     const passed = (step: TestStepId) => result.steps.some((done) => done.id === step && done.status === 'ok');
-    // Asked for once: what the user typed because none was kept is kept, if it turned out to be right.
+    // Asked for once: what the user answered with is kept, if it turned out to be right. One kept for elsewhere
+    // is replaced only where the Connection is saved: what is merely being tried out must not take its place.
     const problem = await inTurn(
       [
-        { asked: toKeep, step: 'signIn' as const, typed: entered.password, secret: 'password' as const },
-        { asked: keepSshSecret, step: 'tunnel' as const, typed: entered.sshSecret, secret: kind },
-      ].map(({ asked, step, typed, secret }) => async () => {
-        if (asked !== true || typed === undefined || !secret || !passed(step)) return undefined;
-        if (!(await passwords.find(owner, target, secret)).missing) return undefined;
-        return passwords.save(owner, target, typed, secret);
+        { asked: toKeep, step: 'signIn' as const, sent: password, secret: 'password' as const },
+        { asked: keepSshSecret, step: 'tunnel' as const, sent: sshSecret, secret: kind },
+      ].map(({ asked, step, sent, secret }) => async () => {
+        if (asked !== true || sent === undefined || !secret || !passed(step)) return undefined;
+        const { missing, approval } = await passwords.find(owner, target, secret);
+        if (!missing && !(approval && boundAlike(saved!, target, secret))) return undefined;
+        return passwords.save(owner, target, sent, secret);
       }),
     );
     return { ...result, ...outcome(problem) };

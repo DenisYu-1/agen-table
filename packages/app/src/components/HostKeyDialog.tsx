@@ -1,5 +1,6 @@
 import type { SshHostKey } from '@agentable/shared';
-import { useEffect, useId, useRef } from 'react';
+import { useId } from 'react';
+import { Dialog } from './Dialog.tsx';
 
 interface Props {
   hostKey: SshHostKey;
@@ -9,17 +10,9 @@ interface Props {
 
 /** Shows an SSH host key the user has not accepted, and leaves it to them. */
 export function HostKeyDialog({ hostKey: { host, port, type, fingerprint, previous }, onTrust, onCancel }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
-  useEffect(() => dialog.current?.showModal(), []);
   return (
-    <dialog
-      ref={dialog}
-      className="dialog"
-      aria-labelledby={`${id}-title`}
-      aria-describedby={`${id}-why`}
-      onClose={onCancel}
-    >
+    <Dialog aria-labelledby={`${id}-title`} aria-describedby={`${id}-why`} onClose={onCancel}>
       <div className="flex flex-col gap-3 wrap-anywhere">
         <h2 id={`${id}-title`} className="h m-0 text-[20px]">
           {previous ? 'The SSH host key has changed' : 'Unknown SSH host key'}
@@ -51,6 +44,6 @@ export function HostKeyDialog({ hostKey: { host, port, type, fingerprint, previo
           </button>
         </div>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

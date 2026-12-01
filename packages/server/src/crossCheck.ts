@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import {
   CONFIRM_WRITES,
+  isBelow,
+  KEY_FILE_FIELDS,
   safetyOf,
   TIERS,
   TLS_MODES,
@@ -15,13 +17,14 @@ import {
   type CrossCheckSettings,
   type Difference,
   type SafetySettings,
+  type SshSettings,
   type TlsSettings,
   type Engine,
 } from '@agentable/shared';
 import type { FastifyInstance } from 'fastify';
-import type { allowedFilesIn } from './allowedFiles.ts';
+import { toAllow, type allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
-import { httpError, newerVersionError, readText, writeJson } from './jsonFile.ts';
+import { httpError, versionedFile } from './jsonFile.ts';
 import { passwordsIn, secretsKeptBy, type SecretKind } from './passwords.ts';
 import type { projectsIn } from './projects.ts';
 import type { SecretStore } from './secrets.ts';
@@ -65,28 +68,12 @@ function guardedOf(connection: Connection | undefined): Guarded | undefined {
   return connection && { engine: connection.engine, ...safetyOf(inputOf(connection)) };
 }
 
-function memoryFile(path: string) {
-  return {
-    read(): Memory {
-      const text = readText(path);
-      if (text === undefined) return { version: VERSION, seen: [], kept: {} };
-      let data: Partial<Memory> | null = null;
-      try {
-        data = JSON.parse(text) as Partial<Memory> | null;
-      } catch {
-        // Reported below.
-      }
-      if (typeof data?.version !== 'number' || !Array.isArray(data.seen) || typeof data.kept !== 'object') {
-        throw httpError(409, `${path} is not valid and was left as it is`);
-      }
-      return data as Memory;
-    },
-    save(memory: Memory) {
-      if (memory.version > VERSION) throw newerVersionError(path);
-      writeJson(path, memory);
-    },
-  };
-}
+const memoryFile = (path: string) =>
+  versionedFile<Memory>(
+    path,
+    () => ({ version: VERSION, seen: [], kept: {} }),
+    ({ seen, kept }) => Array.isArray(seen) && typeof kept === 'object',
+  );
 
 const hashOf = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('base64url');
 
@@ -101,14 +88,18 @@ function contentOf(connection: Connection): string {
 /** Whether a Connection that is like `from` is less safe once it is like `to`. */
 function loosens(from: Guarded, to: Guarded): boolean {
   const [was, is] = [safetyOf(from), safetyOf(to)];
-  // Each list is from the weakest to the strongest.
-  const lower = <T>(order: readonly T[], one: T, other: T) => order.indexOf(one) < order.indexOf(other);
   return (
     (was.readOnly && !is.readOnly) ||
-    lower(CONFIRM_WRITES, is.confirmWrites, was.confirmWrites) ||
-    lower(TIERS, is.tier, was.tier) ||
-    (from.engine !== 'sqlite' && to.engine !== 'sqlite' && lower(TLS_MODES, is.tlsMode, was.tlsMode))
+    isBelow(CONFIRM_WRITES, is.confirmWrites, was.confirmWrites) ||
+    isBelow(TIERS, is.tier, was.tier) ||
+    (from.engine !== 'sqlite' && to.engine !== 'sqlite' && isBelow(TLS_MODES, is.tlsMode, was.tlsMode))
   );
+}
+
+/** The key and certificate files it names, field by field. */
+function keyFilesOf(connection: ConnectionInput | undefined): (string | undefined)[] {
+  const named: TlsSettings & SshSettings = connection && connection.engine !== 'sqlite' ? connection : {};
+  return KEY_FILE_FIELDS.map((field) => named[field]);
 }
 
 /** Where a Connection's passwords would go, and as whom. */
@@ -153,6 +144,15 @@ const seenKey = (store: string, project: string | undefined, id: string) => JSON
 export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps) {
   const { own, dataDir, stores, personal, projects, secrets, keychain, allowedFiles, inTurn } = deps;
   const memory = memoryFile(join(dataDir, 'cross-check.json'));
+
+  /** Another Store's passwords. For one that does not keep them in the keychain, every use says so. */
+  function secretsOf({ label, keychainService }: StoreEntry): SecretStore {
+    if (keychainService !== undefined) return keychain(keychainService);
+    const none = async () => {
+      throw new Error(`${label} does not keep its passwords in the system keychain`);
+    };
+    return { get: none, set: none, delete: none };
+  }
 
   function compare(): { items: Item[]; notices: string[] } {
     const notices = new Set<string>();
@@ -225,7 +225,7 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
       }
     }
     if (seen.size > remembered.seen.length) {
-      attempt('', () => memory.save({ ...remembered, seen: [...seen] }));
+      attempt('', () => memory.write({ ...remembered, seen: [...seen] }));
     }
     return { items, notices: [...notices] };
   }
@@ -235,8 +235,7 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
     const { store, files, difference } = item;
     const { project } = difference;
     const [source, target] = choice === 'here' ? [item.theirs, item.mine] : [item.mine, item.theirs];
-    const [from, into] =
-      choice === 'here' ? [keychain(store.keychainService), secrets] : [secrets, keychain(store.keychainService)];
+    const [from, into] = choice === 'here' ? [secretsOf(store), secrets] : [secrets, secretsOf(store)];
     if (!source && !difference.deleted) {
       throw httpError(400, 'It was never in both Stores, so it is not deleted');
     }
@@ -247,6 +246,13 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
       // test of a Project connection has, so it does not ask a second time.
       const filesToAllow = allowedFiles.ask(project ?? `store:${store.id}`, id, wanted, allowFiles);
       if (filesToAllow) return { filesToAllow };
+    }
+    const there = keyFilesOf(target && inputOf(target));
+    if (choice === 'there' && keyFilesOf(wanted).some((path, index) => path && path !== there[index])) {
+      // Other files than the other Store has are shown before they are written into it. Not remembered: each
+      // time is asked about.
+      const filesToAllow = toAllow(JSON.stringify(['there', store.id, project]), id, wanted!);
+      if (filesToAllow && filesToAllow.approval !== allowFiles) return { filesToAllow };
     }
     if (source) files[choice].put(id, wanted!, source.updatedAt);
     else files[choice].remove(id);
@@ -263,7 +269,7 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
     if (source) {
       const remembered = memory.read();
       const seen = new Set([...remembered.seen, ...[id, source.id].map((one) => seenKey(store.id, project, one))]);
-      memory.save({ ...remembered, seen: [...seen] });
+      memory.write({ ...remembered, seen: [...seen] });
     }
     return passwordProblem ? { passwordProblem } : {};
   }
@@ -275,7 +281,8 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
     if (!newer) return undefined;
     const [source, target] = newer > 0 ? [theirs, mine] : [mine, theirs];
     const [from, to] = [inputOf(target), inputOf(source)];
-    if (loosens(from, to) || goesTo(from) !== goesTo(to)) return undefined;
+    const otherFiles = JSON.stringify(keyFilesOf(from)) !== JSON.stringify(keyFilesOf(to));
+    if (loosens(from, to) || goesTo(from) !== goesTo(to) || otherFiles) return undefined;
     return newer > 0 ? 'here' : 'there';
   }
 
@@ -317,14 +324,14 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
 
   const settings = { type: 'object', required: ['takeNewest'], properties: { takeNewest: { type: 'boolean' } } };
   app.put<{ Body: CrossCheckSettings }>(path, { schema: { body: settings } }, async (req) => {
-    memory.save({ ...memory.read(), takeNewest: req.body.takeNewest });
+    memory.write({ ...memory.read(), takeNewest: req.body.takeNewest });
     return {};
   });
 
   const text = { type: 'string' };
   app.delete(path, async () => {
     // What was seen in both stays: it is no choice, and without it a deletion would pass for an addition.
-    memory.save({ ...memory.read(), takeNewest: false, kept: {}, never: {} });
+    memory.write({ ...memory.read(), takeNewest: false, kept: {}, never: {} });
     return {};
   });
 
@@ -342,7 +349,7 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
     if (choice === 'here' || choice === 'there') return apply(item, choice, allowFiles);
     const remembered = memory.read();
     const sides = { here: guardedOf(item.mine), there: guardedOf(item.theirs) };
-    memory.save(
+    memory.write(
       choice === 'keep'
         ? { ...remembered, kept: { ...remembered.kept, [item.about]: item.hashes } }
         : { ...remembered, never: { ...remembered.never, [item.about]: sides } },

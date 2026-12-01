@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useId, useState } from 'react';
+import { Dialog } from './Dialog.tsx';
 
 interface Props {
   title: string;
@@ -7,23 +8,17 @@ interface Props {
   /** What is typed, when it is not simply a password. */
   label?: string;
   onSubmit: (password: string) => void;
+  /** A saved one may be sent after all: what the button says, and what it does. */
+  saved?: { label: string; onUse: () => void };
   onCancel: () => void;
 }
 
 /** Asks for a password and keeps none of it. No form of its own, so it may be rendered inside one. */
-export function PasswordDialog({ title, why, label = 'Password', onSubmit, onCancel }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
+export function PasswordDialog({ title, why, label = 'Password', onSubmit, saved, onCancel }: Props) {
   const [password, setPassword] = useState('');
   const id = useId();
-  useEffect(() => dialog.current?.showModal(), []);
   return (
-    <dialog
-      ref={dialog}
-      className="dialog"
-      aria-labelledby={`${id}-title`}
-      aria-describedby={`${id}-why`}
-      onClose={onCancel}
-    >
+    <Dialog aria-labelledby={`${id}-title`} aria-describedby={`${id}-why`} onClose={onCancel}>
       <div className="flex flex-col gap-3">
         <h2 id={`${id}-title`} className="h m-0 text-[20px] wrap-anywhere">
           {title}
@@ -49,15 +44,20 @@ export function PasswordDialog({ title, why, label = 'Password', onSubmit, onCan
             onSubmit(password);
           }}
         />
-        <div className="flex justify-end gap-2">
+        <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className="btn" onClick={onCancel}>
             Cancel
           </button>
+          {saved && (
+            <button type="button" className="btn" onClick={saved.onUse}>
+              {saved.label}
+            </button>
+          )}
           <button type="button" className="btn btn-primary" onClick={() => onSubmit(password)}>
             Connect
           </button>
         </div>
       </div>
-    </dialog>
+    </Dialog>
   );
 }

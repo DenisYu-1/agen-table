@@ -3,9 +3,11 @@ import {
   COLORS,
   CONFIRM_WRITES,
   ENGINES,
+  KEY_FILE_FIELDS,
   SERVER_ENGINES,
   SSH_AUTHS,
   TIERS,
+  TLS_FILE_FIELDS,
   TLS_MODES,
   type Connection,
   type ConnectionInput,
@@ -16,13 +18,12 @@ import { httpError, newerVersionError, readText, writeJson } from './jsonFile.ts
 const VERSION = 1;
 
 /** The fields that hold a path on a machine. */
-export const PATH_FIELDS = ['file', 'tlsCa', 'tlsCert', 'tlsKey', 'sshKey'] as const;
+const PATH_FIELDS = ['file', ...KEY_FILE_FIELDS] as const;
 
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
-const TLS_PATHS = ['tlsCa', 'tlsCert', 'tlsKey'] as const;
 const SSH_FIELDS = ['sshHost', 'sshPort', 'sshUser', 'sshAuth', 'sshKey', 'sshAskSecret'];
 const SAFETY_FIELDS = ['tier', 'color', 'readOnly', 'confirmWrites'];
-const SERVER_FIELDS = ['host', 'port', 'user', 'database', 'askPassword', 'tlsMode', ...TLS_PATHS, ...SSH_FIELDS];
+const SERVER_FIELDS = ['host', 'port', 'user', 'database', 'askPassword', 'tlsMode', ...TLS_FILE_FIELDS, ...SSH_FIELDS];
 const INPUT_FIELDS = ['name', 'engine', 'file', ...SERVER_FIELDS, ...SAFETY_FIELDS];
 
 type Fields = Record<string, unknown>;
@@ -104,7 +105,7 @@ export function inputOf(value: unknown): ConnectionInput {
   const { askPassword = false } = value;
   if (typeof askPassword !== 'boolean') throw new Error('askPassword must be true or false');
   const tlsMode = choice('tlsMode', TLS_MODES);
-  const paths = TLS_PATHS.map((field) => [field, optional(field)] as const).filter(([, path]) => path);
+  const paths = TLS_FILE_FIELDS.map((field) => [field, optional(field)] as const).filter(([, path]) => path);
   return {
     name,
     engine: engine as Exclude<typeof engine, 'sqlite'>,
@@ -156,6 +157,13 @@ export function mapPaths<T extends object>(connection: T, map: (path: string) =>
     if (typeof path === 'string' && path.trim()) mapped[field] = map(path.trim());
   }
   return mapped as T;
+}
+
+/** No file of Connections is to gain a password, even one that somebody wrote into another by hand. */
+function withoutPassword<T extends object>(entry: T): T {
+  const rest: T & { password?: unknown } = { ...entry };
+  delete rest.password;
+  return rest;
 }
 
 /**
@@ -226,10 +234,7 @@ export function connectionsFile(path: string, paths = AS_THEY_ARE, folderMode?: 
       if (data.connections.some(({ id }) => id === entry.id)) {
         throw httpError(409, `${path} already has this connection, so it was not moved`);
       }
-      // No file of Connections is to gain a password, even one that somebody wrote into another by hand.
-      const rest: Connection & { password?: unknown } = { ...entry };
-      delete rest.password;
-      return add(data, edited(rest, accepted));
+      return add(data, edited(withoutPassword(entry), accepted));
     },
     /**
      * Takes in what another Store's Connection says, under `id`. What this file holds beyond that stays, and
@@ -267,7 +272,8 @@ export function connectionsFile(path: string, paths = AS_THEY_ARE, folderMode?: 
     duplicate(id: string) {
       const data = stored();
       const original = find(data, id);
-      return add(data, { ...original, id: randomUUID(), ...stamp(), name: `${original.name} copy` });
+      const copy = { ...withoutPassword(original), id: randomUUID(), ...stamp(), name: `${original.name} copy` };
+      return add(data, copy);
     },
   };
 }

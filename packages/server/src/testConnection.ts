@@ -12,7 +12,7 @@ const TIMEOUT_MS = 10_000;
 /** A step and what runs it; the text it returns is what it found. */
 type Run = [TestStepId, () => Promise<string | undefined>];
 
-async function within<T>(promise: Promise<T>, ms: number): Promise<T> {
+async function inTime<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   const late = new Promise<never>((_, reject) => (timer = setTimeout(reject, ms)));
   try {
@@ -98,7 +98,7 @@ export async function testConnection(
     const started = Date.now();
     try {
       // The Drivers give up by themselves; this is for what has no timeout of its own, such as a DNS lookup.
-      const detail = await within(run(), TIMEOUT_MS + 1000);
+      const detail = await inTime(run(), TIMEOUT_MS + 1000);
       steps.push({ id, status: 'ok', ...(detail !== undefined && { detail }) });
     } catch (error) {
       failed = true;
@@ -111,7 +111,7 @@ export async function testConnection(
   }
   // Not waited for: the result does not depend on how the goodbye goes. The goodbye goes through the tunnel,
   // so that closes after it, or after a moment if the server never answers.
-  void within(Promise.resolve(session?.close()), 2000)
+  void inTime(Promise.resolve(session?.close()), 2000)
     .catch(() => {})
     .finally(() => tunnel?.close());
   return { steps, ...(hostKey && { hostKey }) };

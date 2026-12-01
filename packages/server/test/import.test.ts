@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -61,6 +61,25 @@ describe('importing a Project’s .env and test configuration', () => {
   const list = async () => (await send('GET', API_PATHS.connections)).body;
   const personalFile = () => join(dataDir, 'connections.json');
   const projectFile = () => join(project, '.test', 'datasources.json');
+
+  it('shows the key files a connection names, and where their links really go', async () => {
+    const real = join(realpathSync(root), 'elsewhere.pem');
+    writeFileSync(real, 'not read');
+    const link = join(project, 'ca.pem');
+    symlinkSync(real, link);
+    writeFileSync(join(project, '.env'), 'DATABASE_URL=postgres://app@db.example/shop?sslrootcert=ca.pem\n');
+    writeFileSync(join(project, 'phpunit.xml'), '<php/>');
+    await open();
+
+    const [found] = await candidates();
+
+    expect(found!.files).toEqual([{ field: 'tlsCa', path: link, leadsTo: real }]);
+
+    // Pointed elsewhere since the review: it is not what was reviewed.
+    rmSync(link);
+    symlinkSync(join(root, 'shop', '.env'), link);
+    expect((await accept({ key: found!.key, inProject: false })).status).toBe(409);
+  });
 
   it('offers what the files describe, without the password, and saves nothing', async () => {
     await open();

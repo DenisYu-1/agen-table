@@ -26,6 +26,10 @@ test('the Cross-check: told on opening, files shown, copied here, then remembere
     port: 5432,
     // Never read here: only shown.
     tlsCa: '/nowhere/ca.pem',
+    sshHost: 'bastion.example',
+    sshPort: 22,
+    sshUser: 'deploy',
+    sshAuth: 'agent',
   };
   writeFileSync(join(theirs, 'connections.json'), JSON.stringify({ version: 1, connections: [shop] }));
 
@@ -41,6 +45,7 @@ test('the Cross-check: told on opening, files shown, copied here, then remembere
     await difference.getByRole('button', { name: 'Copy here' }).click();
     const files = page.getByRole('dialog', { name: 'Use these files?' });
     await expect(files).toContainText('/nowhere/ca.pem');
+    await expect(files).toContainText('db.example:5432 through deploy@bastion.example:22');
     await files.getByRole('button', { name: 'Use these files' }).click();
 
     await expect(dialog).toContainText('No differences.');

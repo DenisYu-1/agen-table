@@ -47,7 +47,7 @@ export function ConnectionList(props: Props) {
                 <span className="sr-only">Color</span>
               </th>
               <th>Name</th>
-              <th>Driver</th>
+              <th>Engine</th>
               <th>Host</th>
               <th>Tier</th>
               <th>Last tested</th>

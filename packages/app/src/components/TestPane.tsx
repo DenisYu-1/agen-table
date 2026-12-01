@@ -15,7 +15,14 @@ import { PasswordDialog } from './PasswordDialog.tsx';
 /** What was typed or accepted for a test. */
 export type Answers = Pick<
   TestConnectionRequest,
-  'password' | 'sshSecret' | 'trustHostKey' | 'keep' | 'keepSshSecret' | 'allowFiles'
+  | 'password'
+  | 'sshSecret'
+  | 'trustHostKey'
+  | 'keep'
+  | 'keepSshSecret'
+  | 'allowFiles'
+  | 'sendSaved'
+  | 'sendSavedSshSecret'
 >;
 
 /** The server's answer, but for the steps of a test that did not run. */
@@ -138,9 +145,7 @@ export function TestPane({
       {tried?.filesToAllow && server && (
         <FilesDialog
           filesToAllow={tried.filesToAllow}
-          server={`${server.host}:${server.port}${
-            server.sshHost ? ` through ${server.sshUser}@${server.sshHost}:${server.sshPort}` : ''
-          }`}
+          connection={server}
           onAllow={() => answer({ allowFiles: tried.filesToAllow!.approval })}
           onCancel={test.reset}
         />
@@ -154,6 +159,14 @@ export function TestPane({
           // Empty is an answer too: not every account has a password.
           // What was asked for is to be asked for once: the server keeps it, if none is kept yet.
           onSubmit={(password) => answer({ password, keep: true })}
+          saved={
+            tried.passwordApproval === undefined
+              ? undefined
+              : {
+                  label: 'Send the saved password',
+                  onUse: () => answer({ sendSaved: tried.passwordApproval, keep: true }),
+                }
+          }
           onCancel={test.reset}
         />
       )}
@@ -168,6 +181,14 @@ export function TestPane({
           label={server.sshAuth === 'key' ? 'Passphrase' : 'Password'}
           why={tried.sshSecretNeeded}
           onSubmit={(sshSecret) => answer({ sshSecret, keepSshSecret: true })}
+          saved={
+            tried.sshSecretApproval === undefined
+              ? undefined
+              : {
+                  label: server.sshAuth === 'key' ? 'Use the saved passphrase' : 'Send the saved password',
+                  onUse: () => answer({ sendSavedSshSecret: tried.sshSecretApproval, keepSshSecret: true }),
+                }
+          }
           onCancel={test.reset}
         />
       )}

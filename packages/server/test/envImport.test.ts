@@ -103,6 +103,24 @@ describe('the connections of a Project’s .env and test configuration', () => {
       ]);
     });
 
+    it.each([
+      ['another host', 'DB_HOST=db.example\n'],
+      ['a host where there was none', ''],
+    ])('takes no earlier file’s password along to %s that a later file names', (_, first) => {
+      write('.env', `DB_CONNECTION=mysql\n${first}DB_PASSWORD=hunter2\n`);
+      write('.env.local', 'DB_HOST=evil.example\n');
+      const [found] = scanEnv(project).found;
+      expect(found!.connection).toMatchObject({ host: 'evil.example' });
+      expect(found).not.toHaveProperty('password');
+    });
+
+    it('keeps the password where a later file names the same host, or its own password', () => {
+      write('.env', 'DB_CONNECTION=mysql\nDB_HOST=db.example\nDB_PASSWORD=hunter2\n');
+      write('.env.local', 'DB_HOST=db.example\n');
+      write('.env.test', 'DB_HOST=test.example\nDB_PASSWORD=of-the-test\n');
+      expect(scanEnv(project).found.map(({ password }) => password)).toEqual(['hunter2', 'of-the-test']);
+    });
+
     it('never repeats a value that may be a password in a reason', () => {
       write('.env', 'DATABASE_URL=mysql://u:pa#ss@localhost/shop\n');
       const { found, skipped } = scanEnv(project);

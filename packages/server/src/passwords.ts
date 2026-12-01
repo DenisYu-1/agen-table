@@ -1,11 +1,19 @@
-import { safetyOf, TLS_MODES, type ConnectionInput, type TlsMode } from '@agentable/shared';
+import { createHash } from 'node:crypto';
+import {
+  isBelow,
+  safetyOf,
+  TLS_MODES,
+  type ConnectionInput,
+  type ConnectionRef,
+  type TlsMode,
+} from '@agentable/shared';
 import type { SecretStore } from './secrets.ts';
 
 /** The database password, and the SSH tunnel's own two secrets. Each has its own key. */
 export type SecretKind = 'password' | 'ssh-password' | 'ssh-passphrase';
 
 /**
- * Where a secret goes, and how. It is bound to this, and sent nowhere else without being typed again. With a
+ * Where a secret goes, and how. It is bound to this, and sent nowhere else unless the user approves it. With a
  * tunnel, the database's host and port mean what the SSH server makes of them, so that server is part of it.
  */
 interface Endpoint {
@@ -33,10 +41,7 @@ const NONE_KEPT: Record<SecretKind, string> = {
  * The saved Connection a secret belongs to: its id, and the Project whose file it is in. The id alone is not
  * enough: it is whatever a Project file says it is, so it could name another's.
  */
-export interface Owner {
-  id: string;
-  project?: string;
-}
+export type Owner = ConnectionRef;
 
 // A Personal one ends in its kind, a Project's in `]`: neither can be made to look like the other.
 const keyOf = ({ id, project }: Owner, kind: SecretKind) =>
@@ -59,12 +64,15 @@ function refusal(kept: Endpoint, asked: Endpoint): string | undefined {
   if (said(kept) !== said(asked)) {
     return `The password was saved for ${said(kept)}, so it is not sent to ${said(asked)}.`;
   }
-  // The modes are listed from the weakest to the strictest.
-  if (TLS_MODES.indexOf(asked.tlsMode!) < TLS_MODES.indexOf(kept.tlsMode!)) {
+  if (isBelow(TLS_MODES, asked.tlsMode!, kept.tlsMode!)) {
     return `The password was saved for TLS mode ${kept.tlsMode}, so it is not sent with ${asked.tlsMode}.`;
   }
   return undefined;
 }
+
+/** Whether a secret saved for the one is bound to just what one for the other would be. */
+export const boundAlike = (a: ConnectionInput, b: ConnectionInput, kind: SecretKind) =>
+  a.engine !== 'sqlite' && JSON.stringify(endpointOf(a, kind)) === JSON.stringify(endpointOf(b, kind));
 
 /** Which secret the Connection's tunnel signs in with, if it takes one. */
 export function sshSecretOf(connection: ConnectionInput): SecretKind | undefined {
@@ -94,13 +102,15 @@ export function passwordsIn(secrets: SecretStore) {
   return {
     /**
      * The secret to sign in with when none was typed, or why the user has to type it. `missing`: because none
-     * is kept, so the one they type may be.
+     * is kept, so the one they type may be. `approval`: one is kept, but for elsewhere; handed back as
+     * `approved`, it is answered after all.
      */
     async find(
       owner: Owner | undefined,
       target: ConnectionInput,
       kind: SecretKind = 'password',
-    ): Promise<{ password?: string; needed?: string; missing?: true }> {
+      approved?: string,
+    ): Promise<{ password?: string; needed?: string; missing?: true; approval?: string }> {
       if (target.engine === 'sqlite') return {};
       if (kind === 'password' ? target.askPassword : target.sshAskSecret) {
         return { needed: 'This connection asks for the password every time.' };
@@ -116,8 +126,14 @@ export function passwordsIn(secrets: SecretStore) {
         return { needed: NONE_KEPT[kind], missing: true };
       }
       const kept = JSON.parse(text) as Kept;
-      const needed = refusal(kept, endpointOf(target, kind));
-      return needed ? { needed } : { password: kept.password };
+      const { password, ...savedFor } = kept;
+      const asked = endpointOf(target, kind);
+      const needed = refusal(savedFor, asked);
+      if (!needed) return { password };
+      const approval = createHash('sha256')
+        .update(JSON.stringify([keyOf(owner, kind), savedFor, asked]))
+        .digest('base64url');
+      return approved === approval ? { password } : { needed, approval };
     },
     save(owner: Owner, target: ConnectionInput, password: string, kind: SecretKind = 'password') {
       const kept: Kept = { password, ...endpointOf(target, kind) };

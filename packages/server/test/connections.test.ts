@@ -120,6 +120,16 @@ describe('Personal connections', () => {
     expect(onDisk()).toEqual({ version: 1, connections: [hand, copy], note: 'mine' });
   });
 
+  it('does not copy a password somebody wrote into the file by hand', async () => {
+    write(JSON.stringify({ version: 1, connections: [{ ...hand, password: 'hand-written' }] }));
+    const api = await launch();
+
+    const { body: copy } = await api.duplicate(hand.id);
+
+    expect(copy).not.toHaveProperty('password');
+    expect(onDisk().connections[1]).not.toHaveProperty('password');
+  });
+
   it('deletes a connection and leaves the others', async () => {
     const api = await launch();
     const first = (await api.create(mysql)).body;

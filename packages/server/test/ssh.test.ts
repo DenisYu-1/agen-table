@@ -207,6 +207,19 @@ describe('Test connection through an SSH tunnel', () => {
     expect(await send('POST', API_PATHS.testConnection, { connection: direct, id })).toMatchObject({ steps: [] });
   });
 
+  it('sends a saved SSH secret to another SSH server once the user approves, and from then on', async () => {
+    const connection = through(byPassword);
+    const { id } = await save(connection, { sshSecret: SSH.password });
+    const moved = { ...connection, sshHost: 'localhost' };
+    await send('PUT', `${API_PATHS.connections}/${id}`, { name: 'Shop', ...moved });
+    const asked = await test(moved, { id, ...trusted() });
+    expect(asked).toMatchObject({ steps: [], sshSecretApproval: expect.any(String) });
+
+    const approved = { id, sendSavedSshSecret: asked.sshSecretApproval, keepSshSecret: true, ...trusted() };
+    expect(outcome((await test(moved, approved)).steps)).toEqual(PASSED);
+    expect(outcome((await test(moved, { id })).steps)).toEqual(PASSED);
+  });
+
   /** A TCP relay on this machine: what is connected through it, and where it leads, can be seen and changed. */
   async function relayTo(port: number) {
     const open = new Set<Socket>();
@@ -228,10 +241,13 @@ describe('Test connection through an SSH tunnel', () => {
     return Object.assign(state, { at: (relay.address() as AddressInfo).port });
   }
 
-  /** An SSH server with a host key of its own, which notes any attempt to sign in. */
+  /**
+   * An SSH server with a host key of its own, which notes any attempt to sign in. Not an ed25519 key: ssh2 now
+   * and then makes one that it cannot read itself.
+   */
   async function impostor() {
     const attempts: string[] = [];
-    const server = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync('ed25519').private] }, (client) => {
+    const server = new ssh2.Server({ hostKeys: [ssh2.utils.generateKeyPairSync('ecdsa', { bits: 256 }).private] }, (client) => {
       client.on('authentication', (context) => {
         attempts.push(context.method);
         context.reject();
@@ -254,7 +270,7 @@ describe('Test connection through an SSH tunnel', () => {
     const changed = await test(connection, secret);
     expect(outcome(changed.steps)).toEqual(NO_TUNNEL);
     expect(changed.steps[1]!.detail).toContain('has changed');
-    expect(changed.hostKey).toMatchObject({ previous: keys.fingerprint, type: 'ssh-ed25519' });
+    expect(changed.hostKey).toMatchObject({ previous: keys.fingerprint, type: 'ecdsa-sha2-nistp256' });
     expect(changed.hostKey!.fingerprint).not.toBe(keys.fingerprint);
     // Accepting what was accepted before does not accept this one.
     expect((await test(connection, { ...secret, ...trusted() })).hostKey).toEqual(changed.hostKey);

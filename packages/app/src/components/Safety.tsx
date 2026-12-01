@@ -1,6 +1,7 @@
 import {
   COLORS,
   CONFIRM_WRITES,
+  isBelow,
   TIER_DEFAULTS,
   TIERS,
   TLS_MODES,
@@ -43,7 +44,7 @@ export interface Safety {
   tlsMode: TlsMode;
 }
 
-const stricter = <T,>(order: readonly T[], a: T, b: T) => (order.indexOf(a) > order.indexOf(b) ? a : b);
+const stricter = <T,>(order: readonly T[], a: T, b: T) => (isBelow(order, a, b) ? b : a);
 
 /**
  * The settings under another Tier. Those not in `decided` take its defaults. Those the user decided, now or

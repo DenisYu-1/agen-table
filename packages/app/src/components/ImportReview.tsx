@@ -1,8 +1,10 @@
 import type { ImportCandidate, ImportRequest, ImportScan, PasswordOutcome } from '@agentable/shared';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { ENGINE_INFO } from '../engines.ts';
 import { projectName } from '../paths.ts';
+import { Dialog } from './Dialog.tsx';
+import { FIELD_NAMES } from './FilesDialog.tsx';
 import { TierTag } from './Safety.tsx';
 
 interface Props {
@@ -19,14 +21,12 @@ interface Props {
 
 /** What was found in a Project's files. Nothing is saved until it is accepted here. */
 export function ImportReview({ fetchJson, source, project, about, onClose, onSaved }: Props) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const [scan, setScan] = useState<ImportScan>();
   const [error, setError] = useState('');
   const [skipped, setSkipped] = useState(new Set<string>());
   const [inProject, setInProject] = useState(new Set<string>());
   const [saving, setSaving] = useState(false);
-  useEffect(() => dialog.current?.showModal(), []);
   useEffect(() => {
     fetchJson(`${source}?${new URLSearchParams({ project })}`).then(
       (found) => setScan(found as ImportScan),
@@ -59,7 +59,7 @@ export function ImportReview({ fetchJson, source, project, about, onClose, onSav
   const name = projectName(project);
 
   return (
-    <dialog ref={dialog} className="dialog wide" aria-labelledby={title} onClose={onClose}>
+    <Dialog wide aria-labelledby={title} onClose={onClose}>
       <form
         className="flex flex-col gap-3"
         onSubmit={(event) => {
@@ -142,12 +142,12 @@ export function ImportReview({ fetchJson, source, project, about, onClose, onSav
           </button>
         </div>
       </form>
-    </dialog>
+    </Dialog>
   );
 }
 
 /** All of where it goes, and what would be read from this machine to get there: the files are not trusted. */
-function Details({ connection, source, hasPassword, note }: ImportCandidate) {
+function Details({ connection, files = [], source, hasPassword, note }: ImportCandidate) {
   const lines =
     connection.engine === 'sqlite'
       ? [connection.file]
@@ -156,11 +156,10 @@ function Details({ connection, source, hasPassword, note }: ImportCandidate) {
             (connection.database ? `/${connection.database}` : ''),
           connection.sshHost &&
             `SSH tunnel: ${connection.sshUser ?? ''}@${connection.sshHost}:${connection.sshPort ?? 22}`,
-          connection.sshKey && `SSH key: ${connection.sshKey}`,
           connection.tlsMode && `TLS: ${connection.tlsMode}`,
-          connection.tlsCa && `CA certificate: ${connection.tlsCa}`,
-          connection.tlsCert && `Client certificate: ${connection.tlsCert}`,
-          connection.tlsKey && `Client key: ${connection.tlsKey}`,
+          ...files.map(
+            ({ field, path, leadsTo }) => `${FIELD_NAMES[field]}: ${path}${leadsTo ? `, a link to ${leadsTo}` : ''}`,
+          ),
         ];
   return (
     <div className="help flex flex-col wrap-anywhere">

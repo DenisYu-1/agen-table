@@ -11,6 +11,7 @@ import {
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { projectName } from '../paths.ts';
+import { Dialog } from './Dialog.tsx';
 import { FilesDialog } from './FilesDialog.tsx';
 
 interface Props {
@@ -107,12 +108,14 @@ function CrossCheckDialog({
   onDone: () => void;
   onClose: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const title = useId();
   const [busy, setBusy] = useState(false);
   /** A copy that waits for its files to be allowed. */
-  const [asking, setAsking] = useState<{ difference: Difference; filesToAllow: FilesToAllow }>();
-  useEffect(() => dialog.current?.showModal(), []);
+  const [asking, setAsking] = useState<{
+    difference: Difference;
+    choice: CrossCheckChoice;
+    filesToAllow: FilesToAllow;
+  }>();
 
   const choose = (difference: Difference, choice: CrossCheckChoice, allowFiles?: string) => {
     onError('');
@@ -122,7 +125,7 @@ function CrossCheckDialog({
     fetchJson(API_PATHS.crossCheck, { method: 'POST', body })
       .then((outcome) => {
         const { filesToAllow, passwordProblem } = outcome as CrossCheckOutcome;
-        if (filesToAllow) return setAsking({ difference, filesToAllow });
+        if (filesToAllow) return setAsking({ difference, choice, filesToAllow });
         onError(passwordProblem ?? '');
         onDone();
       })
@@ -145,16 +148,10 @@ function CrossCheckDialog({
       });
   };
 
-  const wanted = asking?.difference.there?.connection;
+  const wanted = asking?.difference[asking.choice === 'here' ? 'there' : 'here']?.connection;
 
   return (
-    <dialog
-      ref={dialog}
-      className="dialog wide"
-      aria-labelledby={title}
-      // The files dialog inside closes too, and its event comes by here.
-      onClose={(event) => event.target === dialog.current && onClose()}
-    >
+    <Dialog wide aria-labelledby={title} onClose={onClose}>
       <div className="flex flex-col gap-3 wrap-anywhere">
         <h2 id={title} className="h m-0 text-[20px]">
           Cross-check
@@ -172,8 +169,8 @@ function CrossCheckDialog({
               Always take the newest
             </label>
             <span className="help">
-              You are still asked about additions and deletions, and about what would loosen safety or send a password
-              somewhere else.
+              You are still asked about additions and deletions, and about what would loosen safety, send a password
+              somewhere else or change key or certificate files.
             </span>
           </div>
         )}
@@ -215,13 +212,17 @@ function CrossCheckDialog({
       {asking && wanted && wanted.engine !== 'sqlite' && (
         <FilesDialog
           filesToAllow={asking.filesToAllow}
-          what={`This connection from ${asking.difference.store}`}
-          server={`${wanted.host}:${wanted.port}`}
-          onAllow={() => choose(asking.difference, 'here', asking.filesToAllow.approval)}
+          what={
+            asking.choice === 'here'
+              ? `This connection from ${asking.difference.store}`
+              : `The copy of this connection for ${asking.difference.store}`
+          }
+          connection={wanted}
+          onAllow={() => choose(asking.difference, asking.choice, asking.filesToAllow.approval)}
           onCancel={() => setAsking(undefined)}
         />
       )}
-    </dialog>
+    </Dialog>
   );
 }
 

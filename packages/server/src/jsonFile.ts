@@ -34,3 +34,37 @@ export function writeJson(path: string, data: unknown, folderMode = 0o700) {
   writeFileSync(`${path}.tmp`, `${JSON.stringify(data, null, 2)}\n`, { flag: 'wx' });
   renameSync(`${path}.tmp`, path);
 }
+
+/**
+ * A file of ours: `{ "version": <n>, ... }`. With no file there it is `empty`, whose version is the one this
+ * install writes. One that is not JSON or not `valid` throws and is left as it is, and so does writing over
+ * one of a newer version.
+ */
+export function versionedFile<T extends { version: number }>(
+  path: string,
+  empty: () => T,
+  valid: (data: Partial<T>) => boolean,
+) {
+  return {
+    read(): T {
+      const text = readText(path);
+      if (text === undefined) return empty();
+      let data: Partial<T> | null = null;
+      try {
+        data = JSON.parse(text) as Partial<T> | null;
+      } catch {
+        // Reported below.
+      }
+      if (typeof data?.version !== 'number' || !valid(data)) {
+        throw httpError(409, `${path} is not valid and was left as it is`);
+      }
+      return data as T;
+    },
+    /** `data`: what was read, changed. */
+    write(data: T, folderMode?: number) {
+      const { version } = empty();
+      if (data.version > version) throw newerVersionError(path);
+      writeJson(path, { ...data, version }, folderMode);
+    },
+  };
+}
