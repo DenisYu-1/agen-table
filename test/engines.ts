@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -25,6 +26,57 @@ export const SERVERS: Record<ServerEngine, Server> = {
 const LABELS: Record<ServerEngine, string> = { mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL' };
 
 type Row = Record<string, unknown>;
+
+/**
+ * The test engines' throwaway certificates (test/engines-tls.sh), copied into `dir`. The engines accept the
+ * client one for the user `agentable_cert`; their own is for 127.0.0.1 and was not issued by `otherCa`.
+ */
+export function testCertificates(dir: string) {
+  const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', stdio: 'pipe' });
+  const copy = (name: string) => {
+    try {
+      const container = docker('ps', '-q', '--filter', `publish=${SERVERS.postgresql.port}`).trim();
+      const file = join(dir, name);
+      writeFileSync(file, docker('exec', container, 'cat', `/etc/agentable-tls/${name}`), { mode: 0o600 });
+      return file;
+    } catch (cause) {
+      throw new Error('The test engines have no certificates. Run `pnpm engines:up` (needs Docker).', { cause });
+    }
+  };
+  return {
+    ca: copy('ca.crt'),
+    otherCa: copy('other-ca.crt'),
+    cert: copy('client.crt'),
+    key: copy('client.key'),
+  };
+}
+
+/**
+ * The SSH test server, also from compose.yaml. From there the engines are reached by their service names, on
+ * their own ports (`postgresql:5432`), here and in CI alike.
+ */
+export const SSH = { host: '127.0.0.1', port: 42222, user: 'agentable', password: 'agentable-ssh-password' };
+export const SSH_PASSPHRASE = 'agentable passphrase';
+
+/**
+ * The SSH test server's throwaway client keys (test/engines-ssh.sh), copied into `dir`: `plain` has no
+ * passphrase, `protected` has `SSH_PASSPHRASE`. `fingerprint` is the server's own, as `ssh-keygen` says it.
+ */
+export function sshKeys(dir: string) {
+  const docker = (...args: string[]) => execFileSync('docker', args, { encoding: 'utf8', stdio: 'pipe' });
+  try {
+    const container = docker('ps', '-q', '--filter', `publish=${SSH.port}`).trim();
+    const copy = (name: string) => {
+      const file = join(dir, name);
+      writeFileSync(file, docker('exec', container, 'cat', `/etc/agentable-ssh/${name}`), { mode: 0o600 });
+      return file;
+    };
+    const host = docker('exec', container, 'ssh-keygen', '-lf', '/config/ssh_host_keys/ssh_host_ed25519_key.pub');
+    return { plain: copy('plain'), protected: copy('protected'), fingerprint: host.split(' ')[1]! };
+  } catch (cause) {
+    throw new Error('The SSH test server is not ready. Run `pnpm engines:up` (needs Docker).', { cause });
+  }
+}
 
 export interface WorkerDatabases {
   /** `e2e_w<index>_<run>`, the database on each server. */

@@ -8,7 +8,14 @@ import { startDevServer, type DevServer } from '../scripts/devServer.ts';
 
 describe('dev server', () => {
   const dir = mkdtempSync(join(tmpdir(), 'agentable-dev-'));
-  const options = { dataDir: join(dir, 'data'), homeDir: dir, store: AGENTABLE_STORE, secrets: memorySecrets() };
+  const asked: string[] = [];
+  const options = {
+    dataDir: join(dir, 'data'),
+    homeDir: dir,
+    store: AGENTABLE_STORE,
+    secrets: memorySecrets(),
+    pick: async (kind: string) => (asked.push(kind), `/picked/${kind}`),
+  };
   let dev: DevServer;
   let url: URL;
   let token: string;
@@ -39,6 +46,24 @@ describe('dev server', () => {
   it('refuses the API without the token or from a foreign Origin', async () => {
     expect((await api({})).status).toBe(401);
     expect((await api({ [TOKEN_HEADER]: token, origin: 'https://evil.example' })).status).toBe(403);
+  });
+
+  const pick = (kind: string, headers: Record<string, string>) =>
+    fetch(new URL(`/dev/pick/${kind}`, url), { method: 'POST', headers });
+
+  it('opens the OS dialog for its own page, and gives the page the bridge to ask for it', async () => {
+    const res = await pick('folder', { [TOKEN_HEADER]: token, origin: url.origin });
+    expect(await res.json()).toEqual({ path: '/picked/folder' });
+    expect(await (await fetch(url)).text()).toContain('window.agentableDesktop');
+  });
+
+  it('opens no dialog without the token, from a foreign or missing Origin, or by GET', async () => {
+    asked.length = 0;
+    expect((await pick('file', { origin: url.origin })).status).toBe(403);
+    expect((await pick('file', { [TOKEN_HEADER]: token, origin: 'https://evil.example' })).status).toBe(403);
+    expect((await pick('file', { [TOKEN_HEADER]: token })).status).toBe(403);
+    await fetch(new URL('/dev/pick/file', url), { headers: { [TOKEN_HEADER]: token, origin: url.origin } });
+    expect(asked).toEqual([]);
   });
 
   it('makes a new random token on each launch', async () => {

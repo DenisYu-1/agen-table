@@ -2,7 +2,7 @@ import { mkdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { AGENTABLE_STORE } from '@agentable/shared';
-import { app, BrowserWindow, session, type WebContents } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, session, type OpenDialogOptions, type WebContents } from 'electron';
 import { startAppServer } from './appServer.ts';
 
 /** The window shows the app and nothing else: no leaving its Origin, no further windows. */
@@ -19,6 +19,22 @@ function confine(contents: WebContents, origin: string) {
 function refusePermissions() {
   session.defaultSession.setPermissionRequestHandler((_contents, _permission, allow) => allow(false));
   session.defaultSession.setPermissionCheckHandler(() => false);
+}
+
+/**
+ * The native pickers preload.ts offers the page. The page gets a path and nothing else: what is in the file is
+ * for the server to read.
+ */
+function offerPickers(window: BrowserWindow, origin: string) {
+  const pick = (channel: string, properties: OpenDialogOptions['properties']) =>
+    ipcMain.handle(channel, async (event) => {
+      if (!event.senderFrame || new URL(event.senderFrame.url).origin !== origin) throw new Error('refused');
+      const { canceled, filePaths } = await dialog.showOpenDialog(window, { properties });
+      return canceled ? undefined : filePaths[0];
+    });
+  // Keys and certificates are often kept in hidden folders.
+  pick('pick-file', ['openFile', 'showHiddenFiles']);
+  pick('pick-folder', ['openDirectory']);
 }
 
 async function main() {
@@ -49,9 +65,16 @@ async function main() {
     width: 1440,
     height: 900,
     // Electron's defaults, spelled out because the page's safety rests on them.
-    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true },
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      preload: join(__dirname, 'preload.cjs'),
+    },
   });
-  confine(window.webContents, new URL(server.url).origin);
+  const { origin } = new URL(server.url);
+  confine(window.webContents, origin);
+  offerPickers(window, origin);
   await window.loadURL(server.url);
 }
 

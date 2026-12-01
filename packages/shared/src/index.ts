@@ -3,6 +3,35 @@
 export const API_PATHS = {
   info: '/api/info',
   settings: '/api/settings',
+  /**
+   * `GET` and `POST`; one Connection is at `<this>/<id>`, copied by `POST <this>/<id>/duplicate`. The id is
+   * looked for in the Personal connections, or with `?project=<path>` in that Project's.
+   */
+  connections: '/api/connections',
+  /** `POST` an `OpenProjectRequest`; `DELETE <this>?path=<path>` forgets one, leaving its folder as it is. */
+  projects: '/api/projects',
+  /**
+   * `GET <this>?project=<path>` answers an `ImportScan` of that Project's `.env` and test configuration, and
+   * saves nothing; `POST` an `ImportRequest` saves what was accepted and answers a `PasswordOutcome`.
+   */
+  importEnv: '/api/import/env',
+  /** The same for that Project's PhpStorm data sources. */
+  importPhpStorm: '/api/import/phpstorm',
+  /** `POST` a `TestConnectionRequest`. */
+  testConnection: '/api/test-connection',
+  /**
+   * `POST` answers the Personal connection to the sample SQLite database in the data folder, a `SavedConnection`;
+   * the file and the Connection are made if they are not there.
+   */
+  sample: '/api/sample',
+  /** `GET` the `HomeState`; `PUT` a `HomeChange`, which answers the new one. */
+  home: '/api/home',
+  /**
+   * `GET` a `CrossCheck`, which first does what was remembered; `POST` a `CrossCheckRequest`, which answers a
+   * `CrossCheckOutcome`; `PUT` a `CrossCheckSettings`; `DELETE` forgets everything the user chose to have
+   * remembered.
+   */
+  crossCheck: '/api/cross-check',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -22,6 +51,406 @@ export type Theme = (typeof THEMES)[number];
 /** What `GET` and `PUT` on the settings path carry. */
 export interface Settings {
   theme: Theme;
+}
+
+/** The Engines reached over the network. SQLite, the other one, is a file. */
+export const SERVER_ENGINES = ['mysql', 'mariadb', 'postgresql'] as const;
+export const ENGINES = [...SERVER_ENGINES, 'sqlite'] as const;
+export type Engine = (typeof ENGINES)[number];
+
+/**
+ * How a server Connection uses TLS. `prefer` falls back to no encryption when the server offers none;
+ * the modes after it never do. Only the `verify` ones check the server's certificate.
+ */
+export const TLS_MODES = ['disable', 'prefer', 'require', 'verify-ca', 'verify-full'] as const;
+export type TlsMode = (typeof TLS_MODES)[number];
+
+/** The fields that name a TLS file. */
+export const TLS_FILE_FIELDS = ['tlsCa', 'tlsCert', 'tlsKey'] as const;
+/** All fields that name a key or certificate file. */
+export const KEY_FILE_FIELDS = [...TLS_FILE_FIELDS, 'sshKey'] as const;
+
+/** Whether `a` comes before `b` in `order`: of the lists here that run from the weakest to the strictest, weaker. */
+export const isBelow = <T>(order: readonly T[], a: T, b: T) => order.indexOf(a) < order.indexOf(b);
+
+export interface TlsSettings {
+  /** Left out, it is the Tier's: see `TIER_DEFAULTS`. */
+  tlsMode?: TlsMode;
+  /** Absolute paths of PEM files on the server's machine; the files stay where they are. */
+  tlsCa?: string;
+  tlsCert?: string;
+  tlsKey?: string;
+}
+
+/** How the SSH tunnel is signed in to: a key file, the running SSH agent, or a password. */
+export const SSH_AUTHS = ['key', 'agent', 'password'] as const;
+export type SshAuth = (typeof SSH_AUTHS)[number];
+
+/** The SSH tunnel of a server Connection. There is one when `sshHost` is there; the rest then belong to it. */
+export interface SshSettings {
+  sshHost?: string;
+  sshPort?: number;
+  sshUser?: string;
+  sshAuth?: SshAuth;
+  /** For `key`: the absolute path of the private key file on the server's machine; the file stays there. */
+  sshKey?: string;
+  /** The key's passphrase, or the SSH password, is asked for on each connect, and never stored. */
+  sshAskSecret?: true;
+}
+
+/** How dangerous a Connection is, from the least to the most. */
+export const TIERS = ['local', 'test', 'staging', 'production'] as const;
+export type Tier = (typeof TIERS)[number];
+
+/** The colors a Connection may be given; without one, it has none. */
+export const COLORS = ['red', 'orange', 'yellow', 'green', 'blue', 'violet'] as const;
+export type Color = (typeof COLORS)[number];
+
+/** When a person must confirm their own write, from the weakest to the strongest. */
+export const CONFIRM_WRITES = ['never', 'outside-transactions', 'always'] as const;
+export type ConfirmWrites = (typeof CONFIRM_WRITES)[number];
+
+export interface SafetySettings {
+  /** Left out, it is `local`. This and the next two follow `TIER_DEFAULTS` when left out. */
+  tier?: Tier;
+  color?: Color;
+  readOnly?: boolean;
+  confirmWrites?: ConfirmWrites;
+}
+
+/** What each Tier starts with: the one place that says so. */
+export const TIER_DEFAULTS: Record<Tier, { color: Color; readOnly: boolean; confirmWrites: ConfirmWrites; tlsMode: TlsMode }> = {
+  local: { color: 'green', readOnly: false, confirmWrites: 'never', tlsMode: 'prefer' },
+  test: { color: 'blue', readOnly: false, confirmWrites: 'never', tlsMode: 'prefer' },
+  staging: { color: 'orange', readOnly: false, confirmWrites: 'always', tlsMode: 'verify-full' },
+  production: { color: 'red', readOnly: true, confirmWrites: 'always', tlsMode: 'verify-full' },
+};
+
+/** How safe a Connection is in effect: what it says, and its Tier's default for what it leaves out. */
+export function safetyOf({ tier = 'local', readOnly, confirmWrites, tlsMode }: SafetySettings & TlsSettings) {
+  const defaults = TIER_DEFAULTS[tier];
+  return {
+    tier,
+    readOnly: readOnly ?? defaults.readOnly,
+    confirmWrites: confirmWrites ?? defaults.confirmWrites,
+    tlsMode: tlsMode ?? defaults.tlsMode,
+  };
+}
+
+/** What the user decides about a Connection. It never carries a password. */
+export type ConnectionInput = SafetySettings & { name: string } & (
+  | (TlsSettings & SshSettings & {
+      engine: (typeof SERVER_ENGINES)[number];
+      host: string;
+      port: number;
+      user?: string;
+      database?: string;
+      /** The password is asked for on each connect, and never stored. */
+      askPassword?: true;
+    })
+  | { engine: 'sqlite'; file: string }
+);
+
+/**
+ * A saved Connection, as it is in `connections.json`: `{ "version": 1, "connections": [...] }`. A Project's
+ * file has the same schema. What a file holds beyond these fields is kept.
+ */
+export type Connection = ConnectionInput & {
+  /** Stable and random. */
+  id: string;
+  /** When it was last changed, as an ISO 8601 time. */
+  updatedAt: string;
+};
+
+/**
+ * What `POST` and `PUT` carry. The password goes to the keychain, bound to the host, port, user and TLS mode
+ * beside it (and the SSH server, with a tunnel), and is never answered back. `sshSecret` is the key's
+ * passphrase or the SSH password, as `sshAuth` says, bound to the SSH server and user. Left out or empty,
+ * what is saved stays.
+ */
+export type SaveConnectionRequest = ConnectionInput & {
+  password?: string;
+  sshSecret?: string;
+  /**
+   * The opened Project to store it in; left out, it is a Personal connection. A `PUT` naming another place
+   * than the one it is in moves it there.
+   */
+  project?: string;
+};
+
+/** What a change to the Connections says about their passwords. */
+export interface PasswordOutcome {
+  /** Why the keychain was not changed, to be shown to the user. The Connection itself was. */
+  passwordProblem?: string;
+}
+
+/** What `POST`, `PUT` and duplicate answer; `DELETE` answers a `PasswordOutcome`. */
+export type SavedConnection = Connection & PasswordOutcome;
+
+/**
+ * An opened Project and its Project connections. Paths inside it, which its file holds relative to the
+ * Project (or to the home folder as `~/…`), are given here as paths on this machine.
+ */
+export interface ProjectConnections {
+  /** The Project's folder. */
+  path: string;
+  /** Where its connections are saved, whether or not the file is there yet. */
+  file: string;
+  connections: Connection[];
+  /** Why they cannot be shown: the folder is not there, or the file is broken. */
+  problem?: string;
+}
+
+/** What `GET` on the connections path answers. */
+export interface ConnectionList {
+  /** The Personal connections. */
+  connections: Connection[];
+  /** Why the Personal connections cannot be shown. */
+  problem?: string;
+  /** In the order they were opened. */
+  projects: ProjectConnections[];
+  /** Why the opened Projects cannot be told. */
+  projectsProblem?: string;
+}
+
+export interface OpenProjectRequest {
+  /** A full path on the server's machine; `~/` stands for the home folder. */
+  path: string;
+}
+
+/** A Connection found in a Project's files, offered for review. It never carries a password. */
+export interface ImportCandidate {
+  /** Names it in an `ImportRequest`. Another one once the files describe it differently. */
+  key: string;
+  /** The files that say so. */
+  source: string;
+  /** Paths in it are paths on the server's machine. */
+  connection: ConnectionInput;
+  /** The key and certificate files it names, and where those that are links really go. */
+  files?: KeyFile[];
+  /** The files hold its password, which goes to the keychain if it is accepted. */
+  hasPassword?: true;
+  /** A Personal connection, or one of the Project's, already goes there. */
+  added?: true;
+  /** What was found but is not taken over. */
+  note?: string;
+}
+
+/** What the files describe but cannot be a Connection, and why. */
+export interface ImportSkipped {
+  source: string;
+  reason: string;
+}
+
+export interface ImportScan {
+  candidates: ImportCandidate[];
+  skipped: ImportSkipped[];
+  /** Files that could not be read. */
+  problems: string[];
+}
+
+export interface ImportRequest {
+  /** The opened Project whose files were reviewed. */
+  project: string;
+  /** What is to be saved: in the Project, or else only on this machine. The rest is skipped. */
+  accept: { key: string; inProject: boolean }[];
+}
+
+/** What Test connection is asked to try. The name does not matter to it. */
+export interface TestConnectionRequest {
+  connection: ConnectionInput;
+  /** Typed for this test only: it is not stored. Left out, the saved one is used, if it may be. */
+  password?: string;
+  /** The saved Connection being tried, whose password may be used. */
+  id?: string;
+  /** The opened Project that Connection is in; left out, it is a Personal one. */
+  project?: string;
+  /**
+   * The password sent answers a `passwordNeeded`: if it signs in, it is kept in the keychain, where none is
+   * kept for `id`, or where the kept one is for another address and the Connection is saved with this one.
+   */
+  keep?: boolean;
+  /** The `passwordApproval` the user has just agreed to: the saved password is sent to where it says. */
+  sendSaved?: string;
+  /** The same for `sshSecret`, with an `sshSecretApproval`. */
+  sendSavedSshSecret?: string;
+  /** The SSH key's passphrase or the SSH password, typed for this test, like `password`. */
+  sshSecret?: string;
+  /**
+   * The fingerprint of an SSH host key the user has just accepted. If the SSH server presents exactly that
+   * key, it is remembered, in place of any other, and used.
+   */
+  trustHostKey?: string;
+  /** The same as `keep` for `sshSecret`, which is kept once the tunnel is open. */
+  keepSshSecret?: boolean;
+  /** The `approval` of a `filesToAllow` the user has just agreed to. */
+  allowFiles?: string;
+}
+
+/** A key or certificate file a Connection names. */
+export interface KeyFile {
+  field: (typeof KEY_FILE_FIELDS)[number];
+  /** The path on the server's machine. */
+  path: string;
+  /** The file it really is, when the path is or goes through a link. */
+  leadsTo?: string;
+}
+
+/**
+ * Files a Project's file names, which the user has not allowed for this Connection and server. Nothing was
+ * read or sent.
+ */
+export interface FilesToAllow {
+  files: KeyFile[];
+  /** Sent back as `allowFiles`, it allows exactly these. */
+  approval: string;
+}
+
+/** A host key the user has not accepted. Nothing was sent to the server that presented it. */
+export interface SshHostKey {
+  host: string;
+  port: number;
+  /** Such as `ssh-ed25519`. */
+  type: string;
+  /** As OpenSSH writes it: `SHA256:…`. */
+  fingerprint: string;
+  /** The fingerprint accepted before, when this is another key: the server changed, or is not that server. */
+  previous?: string;
+}
+
+/**
+ * `open` is SQLite's, whose file has nothing to resolve, reach or sign in to. `tunnel` is there with an SSH
+ * tunnel: `resolve` is then about the SSH server, and `reach` goes through it.
+ */
+export type TestStepId = 'resolve' | 'tunnel' | 'reach' | 'signIn' | 'open' | 'version';
+
+export interface TestStep {
+  id: TestStepId;
+  /** `skipped`: an earlier step failed, so this one did not run. */
+  status: 'ok' | 'failed' | 'skipped';
+  /** What was found, or why it failed. For `signIn`, the TLS version, or that there is no encryption. */
+  detail?: string;
+}
+
+/** The steps that apply to the Engine, in the order they run. */
+export interface TestConnectionResult {
+  steps: TestStep[];
+  /** Nothing was tried: the user has to type the password, and this says why. */
+  passwordNeeded?: string;
+  /** The same for the SSH key's passphrase or the SSH password. */
+  sshSecretNeeded?: string;
+  /**
+   * With `passwordNeeded`: a password is saved, for another address or a stricter TLS mode than asked for.
+   * Sent back as `sendSaved`, it is sent there after all.
+   */
+  passwordApproval?: string;
+  /** The same with `sshSecretNeeded`. */
+  sshSecretApproval?: string;
+  /** Nothing was tried: the user has to see these files and allow them. */
+  filesToAllow?: FilesToAllow;
+  /** The tunnel stopped at this host key, for the user to decide. */
+  hostKey?: SshHostKey;
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
+}
+
+/** One saved Connection: its id, and the Project it is in unless it is a Personal connection. */
+export interface ConnectionRef {
+  id: string;
+  project?: string;
+}
+
+/** How the home page shows the Connections. */
+export const LAYOUTS = ['cards', 'list'] as const;
+export type Layout = (typeof LAYOUTS)[number];
+
+/** What this install remembers of one Connection. It is never part of a Connections file. */
+export type HomeEntry = ConnectionRef & {
+  pinned?: true;
+  /** When it was last tested, as an ISO 8601 time. */
+  testedAt?: string;
+  /** What the server said it is, at that test. */
+  serverVersion?: string;
+};
+
+export interface HomeState {
+  layout: Layout;
+  connections: HomeEntry[];
+  /** Where Personal connections are saved. */
+  personalFile: string;
+  /** Where a Project's are, inside its folder. */
+  projectFile: string;
+}
+
+/** Another layout, or, with `connection`, what changed about that one. */
+export interface HomeChange {
+  layout?: Layout;
+  connection?: ConnectionRef;
+  pinned?: boolean;
+  /** It was tested just now. */
+  tested?: true;
+  /** With `tested`. */
+  serverVersion?: string;
+}
+
+/** One side of a difference. */
+export interface DifferenceSide {
+  /** Only what the user decides about it, with paths on this machine. */
+  connection: ConnectionInput;
+  updatedAt: string;
+}
+
+/** A Connection that is not the same in this install's Store and another's. */
+export interface Difference {
+  /** Names it in a `CrossCheckRequest`. Another one once either side changes. */
+  key: string;
+  /** What the other Store is called. */
+  store: string;
+  /** The Project it is a Project connection of; left out, it is a Personal connection. */
+  project?: string;
+  here?: DifferenceSide;
+  there?: DifferenceSide;
+  /** It was seen in both Stores, and this one no longer has it. */
+  deleted?: 'here' | 'there';
+}
+
+export interface CrossCheck {
+  differences: Difference[];
+  /** What could not be compared, and why. */
+  notices: string[];
+  /** Whether the user chose to always take the newest. */
+  takeNewest: boolean;
+  /** Whether there is a remembered choice to reset. */
+  remembered: boolean;
+  /** What was just done without asking, to be told to the user. */
+  taken: string[];
+}
+
+export interface CrossCheckSettings {
+  /**
+   * Of two Connections that differ, the one with the later `updatedAt` is copied over the other without asking.
+   * Never an addition or a deletion, nor what would loosen safety, send a password somewhere else or change
+   * which key or certificate files are used.
+   */
+  takeNewest: boolean;
+}
+
+/**
+ * `here`: this Store is made like the other. `there`: the other is made like this one. `keep`: both stay, until
+ * either changes. `never`: both stay, and this one is not asked about again unless either side gets less safe.
+ */
+export type CrossCheckChoice = 'here' | 'there' | 'keep' | 'never';
+
+export interface CrossCheckRequest {
+  key: string;
+  choice: CrossCheckChoice;
+  /** The `approval` of a `filesToAllow` the user has just agreed to. */
+  allowFiles?: string;
+}
+
+export interface CrossCheckOutcome extends PasswordOutcome {
+  /** Nothing was written: the user has to see these files and allow them. */
+  filesToAllow?: FilesToAllow;
 }
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */

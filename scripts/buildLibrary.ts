@@ -54,7 +54,12 @@ await vite({
   },
 });
 
-// The server half, with the shared contract and the version built in.
+// The server half, with the shared contract and the version built in. Its dependencies are installed with it.
+const serverDependencies: Record<string, string> = Object.fromEntries(
+  Object.entries<string>(manifest('packages/server/package.json').dependencies).filter(
+    ([name]) => name !== '@agentable/shared',
+  ),
+);
 await esbuild({
   entryPoints: [join(repo, 'packages/server/src/index.ts')],
   outfile: join(pkg, 'server.js'),
@@ -62,7 +67,7 @@ await esbuild({
   platform: 'node',
   format: 'esm',
   target: 'node22',
-  external: ['fastify'],
+  external: Object.keys(serverDependencies),
 });
 
 // Types. They keep their folders; only the workspace name, which a host does not have, is rewritten.
@@ -74,9 +79,12 @@ execFileSync(process.execPath, [tsc, '-p', join(repo, 'tsconfig.library.json'), 
 for (const name of readdirSync(types, { recursive: true, encoding: 'utf8' })) {
   if (!name.endsWith('.d.ts')) continue;
   const file = join(types, name);
-  const shared = relative(dirname(file), join(types, 'packages/shared/src/index.ts')).split(sep).join('/');
+  const shared = (module: string) => {
+    const path = relative(dirname(file), join(types, `packages/shared/src/${module}.ts`)).split(sep).join('/');
+    return `'${path.startsWith('.') ? path : `./${path}`}'`;
+  };
   const text = readFileSync(file, 'utf8')
-    .replaceAll("'@agentable/shared'", `'${shared.startsWith('.') ? shared : `./${shared}`}'`)
+    .replace(/'@agentable\/shared(?:\/(\w+))?'/g, (_, module: string | undefined) => shared(module ?? 'index'))
     // The stylesheet is the host's to import, as `agentable/style.css`.
     .replace(/^import '\.\/styles\.css';\n/m, '');
   writeFileSync(file, text);
@@ -98,7 +106,7 @@ writeFileSync(
         './style.css': './style.css',
       },
       dependencies: {
-        fastify: manifest('packages/server/package.json').dependencies.fastify,
+        ...serverDependencies,
         'lucide-react': manifest('packages/app/package.json').dependencies['lucide-react'],
       },
       peerDependencies: { react: '^19.0.0' },

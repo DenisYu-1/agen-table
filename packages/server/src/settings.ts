@@ -1,6 +1,6 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { THEMES, type Settings } from '@agentable/shared';
+import { newerVersionError, readText, writeJson } from './jsonFile.ts';
 
 const VERSION = 1;
 
@@ -10,13 +10,8 @@ export function settingsFile(dataDir: string) {
 
   /** The file's content. A missing or damaged file counts as empty; one that cannot be read throws. */
   const stored = (): Record<string, unknown> => {
-    let text: string;
-    try {
-      text = readFileSync(path, 'utf8');
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      throw error;
-    }
+    const text = readText(path);
+    if (text === undefined) return {};
     try {
       return { ...(JSON.parse(text) as object) };
     } catch {
@@ -32,18 +27,9 @@ export function settingsFile(dataDir: string) {
     read: (): Settings => toSettings(stored()),
     save(settings: Settings): Settings {
       const current = stored();
-      if (typeof current.version === 'number' && current.version > VERSION) {
-        // Fastify answers with the status code of the error it is thrown.
-        throw Object.assign(new Error(`${path} was written by a newer version of Agentable; not overwritten`), {
-          statusCode: 409,
-        });
-      }
+      if (typeof current.version === 'number' && current.version > VERSION) throw newerVersionError(path);
       const data = { ...current, ...settings, version: VERSION };
-      // Only its owner may look inside. A folder that already exists keeps its mode.
-      mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-      // Written aside and moved into place, so an interrupted write cannot leave half a file.
-      writeFileSync(`${path}.tmp`, `${JSON.stringify(data, null, 2)}\n`);
-      renameSync(`${path}.tmp`, path);
+      writeJson(path, data);
       return toSettings(data);
     },
   };

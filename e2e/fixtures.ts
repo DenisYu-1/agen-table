@@ -46,7 +46,15 @@ export const test = base.extend<object, { server: TestServer; databases: WorkerD
       mkdirSync(dataDir);
       mkdirSync(homeDir);
       const token = launchToken();
-      const handler = createHandler({ token, dataDir, homeDir, store: AGENTABLE_STORE, secrets: memorySecrets() });
+      const handler = createHandler({
+        token,
+        dataDir,
+        homeDir,
+        store: AGENTABLE_STORE,
+        secrets: memorySecrets(),
+        // Another Store's, for the Cross-check: never the user's own keychain.
+        keychain: () => memorySecrets(),
+      });
       const web = await preview({
         root: appRoot,
         preview: { host: '127.0.0.1', port: 0, open: false },

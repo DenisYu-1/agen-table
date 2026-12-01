@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
 import { API_PATHS } from '@agentable/shared';
 import { _electron, test as base, expect, type ElectronApplication, type Page } from '@playwright/test';
@@ -179,6 +180,78 @@ test('node:sqlite works inside the shipped Electron', async ({ desktop, homeDir 
     isPackaged: Boolean(packaged),
     name: 'kept',
   });
+});
+
+// Native, so not part of the bundle. Loaded only: nothing here may reach the user's keychain.
+test('the keyring library loads from where the main process looks for it', async ({ desktop }) => {
+  const loaded = await desktop.evaluate(({ app }) => {
+    const { createRequire } = process.getBuiltinModule('node:module');
+    const { join } = process.getBuiltinModule('node:path');
+    const library = createRequire(join(app.getAppPath(), 'dist/main.cjs'))('@napi-rs/keyring');
+    return typeof library.AsyncEntry;
+  });
+  expect(loaded).toBe('function');
+});
+
+// The main process is one bundled file: the SQLite Driver's worker has to start from inside it.
+test('tests a SQLite connection in a worker', async ({ page, homeDir }) => {
+  const file = join(homeDir, 'probe.sqlite');
+  new DatabaseSync(file).exec('CREATE TABLE t (id INTEGER)');
+
+  await page.getByRole('button', { name: 'New connection' }).click();
+  await page.getByRole('button', { name: /^SQLite/ }).click();
+  await page.getByRole('textbox', { name: 'File' }).fill(file);
+  await page.getByRole('button', { name: 'Test connection' }).click();
+
+  await expect(page.getByRole('complementary', { name: 'Connection test' }).getByRole('status')).toHaveText(
+    'The connection works.',
+  );
+});
+
+test('opens the sample database, made in the data folder, and tests it', async ({ page, homeDir }) => {
+  await page.getByRole('button', { name: /^Try the sample database/ }).click();
+  await page.getByRole('button', { name: 'Test connection' }).click();
+
+  await expect(page.getByRole('complementary', { name: 'Connection test' }).getByRole('status')).toHaveText(
+    'The connection works.',
+  );
+  expect(existsSync(join(homeDir, '.agentable', 'sample-shop.sqlite'))).toBe(true);
+});
+
+test("fills a certificate path from the system's file picker", async ({ desktop, page, homeDir }) => {
+  const file = join(homeDir, 'ca.pem');
+  // The dialog itself is the system's and cannot be driven: it answers what a user who chose the file would.
+  await desktop.evaluate(({ dialog }, chosen) => {
+    let asked = 0;
+    // The first time the user gives up.
+    dialog.showOpenDialog = async () => ({ canceled: asked++ === 0, filePaths: asked === 1 ? [] : [chosen] });
+  }, file);
+
+  await page.getByRole('button', { name: 'New connection' }).click();
+  await page.getByRole('button', { name: /^PostgreSQL/ }).click();
+  const input = page.getByRole('textbox', { name: 'CA certificate' });
+  await input.fill('typed.pem');
+  const browse = page.getByRole('button', { name: 'Browse for CA certificate' });
+  await browse.click();
+  await expect(input).toHaveValue('typed.pem');
+  await browse.click();
+  await expect(input).toHaveValue(file);
+});
+
+test("opens a Project chosen in the system's folder picker", async ({ desktop, page, homeDir }) => {
+  const project = join(homeDir, 'shop');
+  mkdirSync(project);
+  await desktop.evaluate(({ dialog }, chosen) => {
+    dialog.showOpenDialog = async (...args: unknown[]) => {
+      // Only a folder is asked for.
+      const { properties } = args.at(-1) as { properties: string[] };
+      return { canceled: !properties.includes('openDirectory'), filePaths: [chosen] };
+    };
+  }, project);
+
+  await page.getByRole('button', { name: 'Open project folder…' }).click();
+  await expect(page.getByRole('list', { name: 'Projects' }).getByRole('listitem')).toContainText('shop');
+  await expect(page.getByRole('heading', { name: 'shop' })).toBeVisible();
 });
 
 test('closing the window quits the app and stops the server', async ({ desktop, page }) => {
