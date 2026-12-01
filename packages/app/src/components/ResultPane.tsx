@@ -1,5 +1,5 @@
-import type { PlanNode, RunOutcome, Value } from '@agentable/shared';
-import { useState } from 'react';
+import type { PlanNode, ResultColumn, RunOutcome, Value } from '@agentable/shared';
+import { memo, useState } from 'react';
 import { PlanTree } from './PlanTree.tsx';
 
 /** A value longer than this is cut on screen: a cell shows one line of it anyway. */
@@ -13,7 +13,7 @@ export function summary(outcome: RunOutcome): string {
     'error' in outcome
       ? 'Failed'
       : 'rows' in outcome
-        ? counted(outcome.rows.length)
+        ? `${counted(outcome.rows.length)}${outcome.more ? ', more unread' : ''}`
         : outcome.affected === undefined
           ? 'Done'
           : `${counted(outcome.affected)} affected`;
@@ -26,6 +26,20 @@ function Cell({ value }: { value: Value }) {
   return text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text;
 }
 
+/** A row of a result. Memoized: the rows already shown are not drawn again as more arrive. */
+const Row = memo(function Row({ row, number, columns }: { row: Value[]; number: number; columns: ResultColumn[] }) {
+  return (
+    <tr>
+      <td className="rn">{number}</td>
+      {row.map((value, at) => (
+        <td key={at} className={columns[at]!.numeric ? 'num' : undefined}>
+          <Cell value={value} />
+        </td>
+      ))}
+    </tr>
+  );
+});
+
 /** One line of what ran. */
 export interface Message {
   text: string;
@@ -34,6 +48,14 @@ export interface Message {
 
 interface Props {
   running: boolean;
+  /** More rows of the last result are on their way. */
+  loading: boolean;
+  /** Reads the next rows of the last statement's result. */
+  onMore: () => void;
+  /** Why no more rows of it could be read. */
+  moreFailure?: string;
+  /** The run was cancelled. */
+  cancelled?: boolean;
   /** Of the last run, one for each statement that was run. */
   outcomes?: RunOutcome[];
   /** The statement of each outcome. */
@@ -60,16 +82,22 @@ function firstShown(outcomes: RunOutcome[]): number {
 const TABS = ['Result', 'Plan', 'Messages'] as const;
 
 /** The lower part of a Console: what the last run answered, and what has run. */
-export function ResultPane({ running, outcomes, statements, place, failure, warning, explained, messages }: Props) {
+export function ResultPane(props: Props) {
+  const { running, loading, onMore, moreFailure, cancelled } = props;
+  const { outcomes, statements, place, failure, warning, explained, messages } = props;
   // Each time something is sent, this starts afresh.
   const [tab, setTab] = useState<(typeof TABS)[number]>(explained ? 'Plan' : 'Result');
   const [picked, setPicked] = useState<number>();
   const shown = picked ?? firstShown(outcomes ?? []);
   const outcome = outcomes?.[shown];
+  const last = shown === (outcomes?.length ?? 0) - 1;
   const error =
     failure ?? (outcome && 'error' in outcome ? [place, outcome.error].filter(Boolean).join(': ') : undefined);
   const status = () => {
     if (running) return explained ? 'Explaining…' : 'Running…';
+    if (loading) return 'Loading…';
+    // What was stopped, or what the rest was left after.
+    if (cancelled && (!outcome || last)) return outcome ? `Cancelled · ${outcome.ms} ms` : 'Cancelled';
     if (outcome) return summary(outcome);
     if (explained?.plan) return `Plan · ${explained.ms} ms`;
     if (explained && failure !== undefined) return 'Failed';
@@ -151,18 +179,26 @@ export function ResultPane({ running, outcomes, statements, place, failure, warn
               </tr>
             </thead>
             <tbody>
-              {outcome.rows.map((row, number) => (
-                <tr key={number}>
-                  <td className="rn">{number + 1}</td>
-                  {row.map((value, at) => (
-                    <td key={at} className={outcome.columns[at]!.numeric ? 'num' : undefined}>
-                      <Cell value={value} />
-                    </td>
-                  ))}
-                </tr>
+              {outcome.rows.map((row, at) => (
+                <Row key={at} row={row} number={at + 1} columns={outcome.columns} />
               ))}
             </tbody>
           </table>
+        )}
+        {tab === 'Result' && error === undefined && outcome && 'rows' in outcome && outcome.more && (
+          <div className="flex items-center gap-2 p-2">
+            {!last ? (
+              <span className="help">More rows are unread. Run this statement alone to read the rest.</span>
+            ) : moreFailure === undefined ? (
+              <button type="button" className="btn btn-sm" onClick={onMore} disabled={loading}>
+                Load more rows
+              </button>
+            ) : (
+              <span role="alert" className="banner-warn">
+                {moreFailure}
+              </span>
+            )}
+          </div>
         )}
       </div>
     </section>

@@ -62,6 +62,13 @@ export const API_PATHS = {
    */
   consoleExplain: '/api/consoles/explain',
   /**
+   * `POST` `{ console }` for the next rows of the result that its last statement left unread, which answers a
+   * `ConsoleMoreResult`.
+   */
+  consoleMore: '/api/consoles/more',
+  /** `POST` `{ console }` stops what the Console runs, in the database too. */
+  consoleCancel: '/api/consoles/cancel',
+  /**
    * `GET` answers a `SavedQueryList`; `GET <this>?name=<name>&project=<path>` one `SavedQuery`; `POST` a
    * `SaveQueryRequest`, which answers a `SaveQueryResult`.
    */
@@ -674,8 +681,11 @@ export interface ResultColumn {
   numeric?: true;
 }
 
-/** What a statement answered: rows, or how many rows it affected, where the Engine says. */
-export type StatementResult = { columns: ResultColumn[]; rows: Value[][] } | { affected?: number };
+/**
+ * What a statement answered: rows, or how many rows it affected, where the Engine says. With `more`, these are
+ * the first rows only, and the rest is unread.
+ */
+export type StatementResult = { columns: ResultColumn[]; rows: Value[][]; more?: true } | { affected?: number };
 
 /**
  * One statement that was run: where it is in the SQL that was sent, what it answered or the database's
@@ -685,8 +695,11 @@ export type RunOutcome = { from: number; to: number; ms: number } & (StatementRe
 
 /**
  * SQL to run in a Console. `console` is the id its page gave it: the first run opens a session of its own for
- * the Connection, and later runs use it. Its statements are run in order until one fails. `delimiter` is what
- * ends them where the SQL begins, if `DELIMITER` set it to other than `;` before.
+ * the Connection, and later runs use it. Its statements are run in order until one fails or the run is
+ * cancelled. A statement that reads answers its first rows only, and `more` if there are others: those of the
+ * last statement can be read on, until something else is run in the Console, another Console of the Connection
+ * writes, or they are left alone for some minutes. `delimiter` is what ends statements where the SQL begins, if
+ * `DELIMITER` set it to other than `;` before.
  */
 export type ConsoleRunRequest = ConnectionRef & ConnectAnswers & { console: string; sql: string; delimiter?: string };
 
@@ -696,10 +709,19 @@ export interface ConsoleRunResult extends ConnectQuestions {
   serverVersion?: string;
   /** One for each statement that was run, in order; only the last can be an error. */
   outcomes?: RunOutcome[];
-  /** How many statements after a failed one were left. */
+  /** How many statements after a failed one, or after cancelling, were left. */
   notRun?: number;
+  /** It was cancelled: what had run by then stands. */
+  cancelled?: true;
   /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
+}
+
+/** The next rows of a result, and how long they took. With `more`, rows are still unread. */
+export interface ConsoleMoreResult {
+  rows: Value[][];
+  more?: true;
+  ms: number;
 }
 
 /** One step of a plan, with the steps it takes its rows from. */

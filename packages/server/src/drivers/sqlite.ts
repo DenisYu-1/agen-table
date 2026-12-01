@@ -1,26 +1,48 @@
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { Worker } from 'node:worker_threads';
+import { setTimeout as delay } from 'node:timers/promises';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
 import { byName, hex, oneAtATime, type Driver, type FileTarget } from './driver.ts';
 import { checkFile } from './file.ts';
+import { cancellable, unreadResult, type Source } from './reading.ts';
 import { explaining, sqlitePlan } from './plan.ts';
 import { sqliteObjects } from './sqliteObjects.ts';
 
 /**
- * What the worker runs: `node:sqlite` is synchronous, so it must not run on the server's thread. Source text,
- * because the server is also shipped as one bundled file; `getBuiltinModule` works whether Node takes the
- * text for CommonJS or for a module.
+ * What the child process runs: `node:sqlite` is synchronous, so it must not run in the server's process. A
+ * process rather than a thread, because nothing interrupts a long step of SQLite but ending what it runs in,
+ * and a thread does not end before the step does (ADR 0004). Source text, because the server is also shipped
+ * as one bundled file.
  */
-const WORKER = `
-const { parentPort, workerData } = process.getBuiltinModule('node:worker_threads');
+const CHILD = `
 const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-const database = new DatabaseSync(workerData.file, { readOnly: workerData.readOnly });
-// Opening reads nothing: this fails on a file that is not a database.
-database.prepare('PRAGMA schema_version').get();
+let database;
 const changed = () => database.prepare('SELECT total_changes() AS total').get().total;
 // What may follow the one statement: space, comments and semicolons. Written for a template literal.
 const nothing = /^(?:\\s|;|--[^\\n]*|\\/\\*[\\s\\S]*?(?:\\*\\/|$))*$/;
-function run(sql) {
+// The rows of a result that are not read yet.
+let unread;
+let cancelled = false;
+function release() {
+  unread?.return();
+  unread = undefined;
+}
+// Up to 'wanted' rows. Between rows it looks for a request to cancel.
+async function read(wanted) {
+  const rows = [];
+  let look = Date.now() + 50;
+  while (unread && rows.length < wanted) {
+    const { value, done } = unread.next();
+    if (done) unread = undefined;
+    else rows.push(value);
+    if (Date.now() < look) continue;
+    await new Promise(setImmediate);
+    if (cancelled) throw new Error('the query was cancelled');
+    look = Date.now() + 50;
+  }
+  return rows;
+}
+async function run(sql, wanted) {
   const statement = database.prepare(sql);
   // prepare() takes the first statement and says nothing about the rest.
   const first = statement.sourceSQL;
@@ -31,24 +53,48 @@ function run(sql) {
   const columns = statement.columns().map(({ name }) => name);
   if (columns.length) {
     statement.setReturnArrays(true);
-    return { columns, rows: statement.all() };
+    unread = statement.iterate();
+    return { columns, rows: await read(wanted ?? Infinity) };
   }
   const before = changed();
   const { changes } = statement.run();
   // 'changes' still counts an earlier write after a statement that writes no rows.
   return { affected: changed() === before ? 0 : Number(changes) };
 }
-parentPort.on('message', ({ sql, params, whole }) => {
+process.on('message', async (message) => {
+  const { open, sql, params, whole, page, more } = message;
+  if (message.cancel) {
+    cancelled = true;
+    return;
+  }
+  cancelled = false;
   try {
-    parentPort.postMessage(whole ? { ran: run(sql) } : { rows: database.prepare(sql).all(...params) });
+    if (open) {
+      database = new DatabaseSync(open.file, { readOnly: open.readOnly });
+      // Opening reads nothing: this fails on a file that is not a database.
+      database.prepare('PRAGMA schema_version').get();
+      process.send({});
+    } else if (more) process.send({ rows: await read(more) });
+    else {
+      release();
+      if (message.release) process.send({});
+      else if (whole) process.send({ ran: await run(sql, page) });
+      else process.send({ rows: database.prepare(sql).all(...params) });
+    }
   } catch (error) {
-    parentPort.postMessage({ error: error.message });
+    release();
+    process.send({ error: error.message });
   }
 });
-parentPort.postMessage('open');
 `;
 
-/** What the worker's `run` answers. */
+/** How long a statement has to stop by itself after it is cancelled, before the session is ended. */
+const STOP_MS = 500;
+const ENDED =
+  'the query was cancelled. SQLite could only stop it by ending the session: ' +
+  'its temporary tables and any open transaction are gone';
+
+/** What the child's `run` answers. */
 type Ran = { columns: string[]; rows: unknown[][] } | { affected: number };
 
 /** A value written so that its type shows: a real keeps its point. */
@@ -61,19 +107,16 @@ function valueOf(value: unknown): Value {
   return /[.e]/.test(written) ? written : `${written}.0`;
 }
 
-/** SQLite types values, not columns: a column holds numbers if all it holds here are. */
-function resultOf(ran: Ran): StatementResult {
-  if (!('columns' in ran)) return ran;
-  const { columns, rows } = ran;
+/** SQLite types values, not columns: a column holds numbers if all it holds in these rows are. */
+function columnsOf(names: string[], rows: unknown[][]) {
   const numeric = (at: number) => {
     const held = rows.map((row) => row[at]).filter((value) => value !== null);
     return held.length > 0 && held.every((value) => typeof value === 'number' || typeof value === 'bigint');
   };
-  return {
-    columns: columns.map((name, at) => ({ name, ...(numeric(at) && { numeric: true }) })),
-    rows: rows.map((row) => row.map(valueOf)),
-  };
+  return names.map((name, at) => ({ name, ...(numeric(at) && { numeric: true as const }) }));
 }
+
+const valuesOf = (rows: unknown[][]) => rows.map((row) => row.map(valueOf));
 
 export const sqlite: Driver<FileTarget> = {
   capabilities: {
@@ -90,45 +133,128 @@ export const sqlite: Driver<FileTarget> = {
     checkFile(file);
 
     const { readOnly } = safetyOf(target);
-    const worker = new Worker(WORKER, { eval: true, workerData: { file, readOnly } });
-    // An error between two questions would otherwise end the process.
-    worker.on('error', () => {});
+    const child = spawn(process.execPath, ['--no-warnings', '-e', CHILD], {
+      // Electron's own executable is Node only when told to be.
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      // Big integers and bytes come through as they are.
+      serialization: 'advanced',
+    });
     let lost = false;
-    worker.on('exit', () => (lost = true));
-    // A terminated worker says nothing more to what waits for it.
-    const closed = new AbortController();
-    /** The worker's next message; its error, closing, or silence for too long throws and ends it. */
+    /** Why the child is gone or about to be: what waits for it fails with this. */
+    const ended = new AbortController();
+    const end = (why: string) => {
+      lost = true;
+      ended.abort(new Error(why));
+      child.kill('SIGKILL');
+    };
+    /** Only then are the file's locks gone. */
+    const gone = new Promise<unknown>((resolve) => {
+      child.once('exit', resolve);
+      // One that never started does not exit.
+      child.on('error', () => child.pid === undefined && resolve(undefined));
+    });
+    child.on('error', (error) => end(error.message));
+    child.on('exit', () => end('the SQLite process ended'));
+    /** The child's next message; its error, ending, or silence for too long throws and ends it. */
     const answer = async (limitMs?: number): Promise<unknown> => {
-      const signals = [closed.signal, ...(limitMs === undefined ? [] : [AbortSignal.timeout(limitMs)])];
+      const signals = [ended.signal, ...(limitMs === undefined ? [] : [AbortSignal.timeout(limitMs)])];
       try {
-        const [message] = await once(worker, 'message', { signal: AbortSignal.any(signals) });
+        const [message] = await once(child, 'message', { signal: AbortSignal.any(signals) });
         return message;
       } catch (error) {
-        void worker.terminate();
-        throw closed.signal.aborted ? closed.signal.reason : error;
+        const why = (ended.signal.aborted ? ended.signal.reason : error) as Error;
+        end(why.message);
+        await gone;
+        throw why;
       }
     };
-    await answer(timeoutMs);
+    const send = (message: object) => {
+      // A failure to send shows as the child ending.
+      if (child.connected) child.send(message, () => {});
+    };
+    /** Sends the child one message, and answers what it says to it. */
+    const ask = async <T>(message: object, limitMs = queryTimeoutMs) => {
+      ended.signal.throwIfAborted();
+      const answered = answer(limitMs);
+      send(message);
+      const said = (await answered) as T & { error?: string };
+      if (said.error !== undefined) throw new Error(said.error);
+      return said;
+    };
+    try {
+      await ask({ open: { file, readOnly } }, timeoutMs);
+    } catch (error) {
+      end('the session was closed');
+      throw error;
+    }
+
     const inTurn = oneAtATime();
-    /** Sends the worker one message, and answers what it says to it. */
-    const ask = <T>(message: object) =>
+    const pages = unreadResult();
+    /** The statement, or the next rows of one, that the child is at. */
+    let answering: Promise<unknown> | undefined;
+    const askingFor = <T>(message: object) => {
+      const asked = ask<T>(message);
+      answering = asked;
+      return asked;
+    };
+    const work = cancellable(async () => {
+      send({ cancel: true });
+      const over = new AbortController();
+      // Between rows it stops by itself and the session is kept; inside a step only ending the process does.
+      const stopped = await Promise.race([
+        Promise.resolve(answering).then(
+          () => true,
+          () => true,
+        ),
+        delay(STOP_MS, false, { signal: over.signal }).catch(() => true),
+      ]);
+      over.abort();
+      if (!stopped) end(ENDED);
+    });
+    const turn = <T>(what: () => Promise<T>) =>
       inTurn(async () => {
-        const answered = answer(queryTimeoutMs);
-        worker.postMessage(message);
-        const said = (await answered) as T & { error?: string };
-        if (said.error !== undefined) throw new Error(said.error);
-        return said;
+        // Asking for anything else ends the reading, here as in the child.
+        await pages.release();
+        return what();
       });
-    const query = async (sql: string, params: string[] = []) => (await ask<{ rows: unknown[] }>({ sql, params })).rows;
+    const query = (sql: string, params: string[] = []) =>
+      turn(async () => (await ask<{ rows: unknown[] }>({ sql, params })).rows);
+
+    const run = async (sql: string, page?: number): Promise<StatementResult> => {
+      // One row more than the page, to know whether there is more.
+      const message = { sql, whole: true, page: page === undefined ? undefined : page + 1 };
+      const { ran } = await askingFor<{ ran: Ran }>(message);
+      if (!('columns' in ran)) return ran;
+      const columns = columnsOf(ran.columns, ran.rows);
+      if (page === undefined) return { columns, rows: valuesOf(ran.rows) };
+      let first: unknown[][] | undefined = ran.rows;
+      const source: Source = {
+        async read(rows) {
+          const got = first ?? (await askingFor<{ rows: unknown[][] }>({ more: rows })).rows;
+          first = undefined;
+          return valuesOf(got);
+        },
+        close: async () => void (lost || (await ask({ release: true }))),
+      };
+      const { rows, more } = await pages.first(source, page);
+      return { columns, rows, ...(more && { more }) };
+    };
+
     return {
       query: (sql) => query(sql),
-      run: async (sql) => resultOf((await ask<{ ran: Ran }>({ sql, whole: true })).ran),
+      run: (sql, page) => work.work(turn, () => run(sql, page)),
+      more: (rows) => work.work(inTurn, () => pages.more(rows)),
+      release: () => inTurn(pages.release),
+      cancel: work.cancel,
       // Only prepares the statement.
       explain: (sql) =>
-        explaining('sqlite', sql, 'EXPLAIN QUERY PLAN ', async (explain) => {
-          const { ran } = await ask<{ ran: { rows: unknown[][] } }>({ sql: explain, whole: true });
-          return sqlitePlan(ran.rows.map(([id, parent, , detail]) => ({ id, parent, detail })));
-        }),
+        explaining('sqlite', sql, 'EXPLAIN QUERY PLAN ', (explain) =>
+          work.work(turn, async () => {
+            const { ran } = await askingFor<{ ran: { rows: unknown[][] } }>({ sql: explain, whole: true });
+            return sqlitePlan(ran.rows.map(([id, parent, , detail]) => ({ id, parent, detail })));
+          }),
+        ),
       lost: () => lost,
       // The one database opened; another cannot be attached from here.
       schemas: async () => [{ name: 'main', isDefault: true }],
@@ -146,8 +272,9 @@ export const sqlite: Driver<FileTarget> = {
         return String(((await query('SELECT sqlite_version() AS version')) as { version: string }[])[0]!.version);
       },
       async close() {
-        closed.abort(new Error('the session was closed'));
-        await worker.terminate();
+        // Killed whatever it is doing: SQLite takes back what a write had not committed.
+        end('the session was closed');
+        await gone;
       },
     };
   },

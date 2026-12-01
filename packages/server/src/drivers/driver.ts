@@ -13,6 +13,7 @@ import type {
   Value,
   ViewInfo,
 } from '@agentable/shared';
+import type { Page } from './reading.ts';
 
 export type { Capabilities };
 
@@ -33,8 +34,21 @@ export interface Session {
    * Runs one statement as the user wrote it, and answers its values as the database writes them. What one
    * statement leaves in the session, the next one finds. Read-only is kept as by `query`. Where the database
    * says what part of the statement it refused, the error says so too: see `faultAt`.
+   *
+   * With `page`, answers at most that many rows without reading the rest from the database, which `more` then
+   * reads. Whatever else is asked of the session ends that reading. Only a statement that reads may be paged:
+   * one that writes would be done only as far as it was read.
    */
-  run(sql: string): Promise<StatementResult>;
+  run(sql: string, page?: number): Promise<StatementResult>;
+  /** The next rows of the result that `run` left unread. Fails when none is being read. */
+  more(rows: number): Promise<Page>;
+  /** Ends the reading of an unread result, freeing what it holds in the database. */
+  release(): Promise<void>;
+  /**
+   * Stops, in the database, the `run` or `more` that was asked for; it then fails, unless it was done already.
+   * Where that can only be done by ending the session, the session is `lost` afterwards.
+   */
+  cancel(): Promise<void>;
   /**
    * The plan of the one statement in `sql`, in this session, without running it. Whatever the database does
    * while it plans is not kept, and a transaction the session has open stays as it was. Fails for what cannot
@@ -60,7 +74,7 @@ export interface Session {
   users?(schema: string): Promise<UserInfo[]>;
   /** What a table is made of; all empty for a table that is not there. */
   table(schema: string, table: string): Promise<TableStructure>;
-  /** What still waits for an answer then fails. */
+  /** What still waits for an answer then fails. A statement that runs is stopped in the database first. */
   close(): Promise<void>;
 }
 

@@ -4,7 +4,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER, type ConsoleExplainResult, type ConsoleRunResult, type SavedConnection } from '@agentable/shared';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createWorkerDatabases, type WorkerDatabases } from '../../../test/engines.ts';
 import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
 
@@ -215,6 +215,142 @@ describe('Consoles', () => {
     const { status, body } = await run(id, 'one', `SELECT 1 AS one -- ${'x'.repeat(2_000_000)}`);
     expect(status).toBe(200);
     expect(body.outcomes?.[0]).toHaveProperty('rows');
+  });
+
+  /** The numbers from 1 to `count`, as rows. */
+  const counting = (count: number) =>
+    `WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < ${count}) SELECT n FROM c`;
+  /** Much work before the one row of its answer. */
+  const SLOW = `SELECT count(*) FROM (${counting(1_000_000_000)}) AS numbers`;
+  type More = { rows: string[][]; more?: true; ms: number; message?: string };
+  const more = (console: string) => call<More>(API_PATHS.consoleMore, 'POST', { console });
+  const cancel = (console: string) => call(API_PATHS.consoleCancel, 'POST', { console });
+  const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+  /** A run is under way by now: nothing says when its statement started. */
+  const underWay = () => wait(700);
+  const onServer = async (engine: 'mysql' | 'mariadb' | 'postgresql') => {
+    const { host, port, user, database, password } = databases[engine];
+    return { id: await create({ engine, host, port, user, database, tlsMode: 'prefer' }), password };
+  };
+
+  it('answers a huge result a page at a time', async () => {
+    const id = await lite();
+    const [first] = (await run(id, 'one', counting(1200))).body.outcomes!;
+    expect(first).toMatchObject({ more: true });
+    expect((first as { rows: string[][] }).rows).toHaveLength(500);
+    const second = (await more('one')).body;
+    expect(second).toMatchObject({ more: true, ms: expect.any(Number) });
+    expect(second.rows[0]).toEqual(['501']);
+    const last = (await more('one')).body;
+    expect(last.more).toBeUndefined();
+    expect(last.rows.at(-1)).toEqual(['1200']);
+    const none = await more('one');
+    expect(none.status).toBe(500);
+    expect(none.body.message).toMatch(/no longer being read/);
+    expect((await more('never')).body.message).toMatch(/no longer being read/);
+  });
+
+  it('keeps the rest of the last result only', async () => {
+    const id = await lite();
+    const { outcomes } = (await run(id, 'one', `${counting(600)}; SELECT 2`)).body;
+    // The first has more rows, which the second ended the reading of.
+    expect(outcomes).toMatchObject([{ more: true }, { rows: [['2']] }]);
+    expect((await more('one')).status).toBe(500);
+  });
+
+  it('reads all that a write answers: none of it may be left undone', async () => {
+    const id = await lite();
+    await mark(id, 'one');
+    const [written] = (await run(id, 'one', `INSERT INTO mine ${counting(700)} RETURNING id`)).body.outcomes!;
+    expect((written as { rows: string[][] }).rows).toHaveLength(700);
+    expect(written).not.toHaveProperty('more');
+  });
+
+  it('cancels the statement that runs, leaving the rest, and the Console stays usable', async () => {
+    const { id, password } = await onServer('postgresql');
+    await run(id, 'one', 'CREATE TEMP TABLE mine (id INTEGER)', { password });
+    const running = run(id, 'one', 'SELECT pg_sleep(60); SELECT 2; SELECT 3');
+    await underWay();
+    expect((await cancel('one')).status).toBe(200);
+    expect((await running).body).toMatchObject({
+      cancelled: true,
+      notRun: 2,
+      outcomes: [{ error: expect.stringMatching(/cancel/) }],
+    });
+    // The same session still.
+    expect(await marked(id, 'one')).toBe(true);
+  });
+
+  it('stops between statements, also when the one that runs ends well', async () => {
+    const { id, password } = await onServer('mysql');
+    await run(id, 'one', 'CREATE TEMPORARY TABLE mine (id INTEGER)', { password });
+    // MySQL answers a SLEEP that is stopped as if it had run out.
+    const running = run(id, 'one', 'SELECT SLEEP(60); INSERT INTO mine VALUES (1)');
+    await underWay();
+    await cancel('one');
+    expect((await running).body).toMatchObject({ cancelled: true, notRun: 1 });
+    expect((await run(id, 'one', 'SELECT * FROM mine')).body.outcomes).toMatchObject([{ rows: [] }]);
+  });
+
+  it('says that the session was ended where SQLite could not stop otherwise, and opens a new one', async () => {
+    const id = await lite();
+    await mark(id, 'one');
+    const running = run(id, 'one', SLOW);
+    await underWay();
+    await cancel('one');
+    expect((await running).body).toMatchObject({
+      cancelled: true,
+      outcomes: [{ error: expect.stringMatching(/ending the session/) }],
+    });
+    expect(await marked(id, 'one')).toBe(false);
+  });
+
+  it('runs nothing of what is cancelled while it is still connecting', async () => {
+    const id = await lite();
+    const running = run(id, 'one', 'DELETE FROM orders');
+    // Opening a SQLite session starts a process: it is not open this soon.
+    await wait(20);
+    await cancel('one');
+    expect((await running).body).toMatchObject({ cancelled: true, outcomes: [], notRun: 1 });
+    expect(await databases.query('sqlite', 'SELECT id FROM orders')).toHaveLength(2);
+    expect((await cancel('never')).status).toBe(200);
+  });
+
+  it('cancels what runs when its Console is closed', async () => {
+    const { id, password } = await onServer('mariadb');
+    await run(id, 'one', 'SELECT 1', { password });
+    const running = run(id, 'one', 'SELECT SLEEP(61.5)');
+    await underWay();
+    await close('one');
+    await running;
+    const asking = "SELECT id FROM information_schema.processlist WHERE info = 'SELECT SLEEP(61.5)'";
+    await expect.poll(() => databases.query('mariadb', asking)).toEqual([]);
+  });
+
+  it('ends the reading of a result before another Console writes to the same Connection', async () => {
+    const id = await lite();
+    await run(id, 'one', `SELECT c.n FROM orders, (${counting(600)}) AS c`);
+    // SQLite locks the file for as long as a result of it is being read.
+    const { body } = await run(id, 'two', 'INSERT INTO orders VALUES (3)');
+    expect(body.outcomes).toMatchObject([{ affected: 1 }]);
+    expect((await more('one')).body.message).toMatch(/no longer being read/);
+    await run(id, 'two', 'DELETE FROM orders WHERE id = 3');
+  });
+
+  it('ends the reading of a result that is left alone for long', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true });
+    onTestFinished(() => void vi.useRealTimers());
+    const id = await lite();
+    await run(id, 'one', counting(5000));
+    await vi.advanceTimersByTimeAsync(4 * 60_000);
+    expect((await more('one')).body.rows).toHaveLength(500);
+    await vi.advanceTimersByTimeAsync(5 * 60_000 + 1000);
+    expect((await more('one')).body.message).toMatch(/no longer being read/);
+  });
+
+  it('refuses to read on or to cancel without a Console', async () => {
+    expect((await call(API_PATHS.consoleMore, 'POST', {})).status).toBe(400);
+    expect((await call(API_PATHS.consoleCancel, 'POST', { console: 1 })).status).toBe(400);
   });
 
   const explain = (id: string, console: string, sql: string, more: object = {}) =>

@@ -3,13 +3,14 @@ import {
   safetyOf,
   type ConnectAnswers,
   type ConnectQuestions,
+  type ConsoleMoreResult,
   type ConsoleExplainResult,
   type ConsoleRunRequest,
   type ConsoleRunResult,
   type Engine,
   type RunOutcome,
 } from '@agentable/shared';
-import { Play } from 'lucide-react';
+import { Play, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import type { ConsoleTab } from '../consoles.ts';
@@ -41,6 +42,10 @@ type Sent = ToRun & { text: string; explain?: true };
 
 interface Run {
   running?: boolean;
+  /** More rows of the last result are being read. */
+  loading?: boolean;
+  moreFailure?: string;
+  cancelled?: boolean;
   /** What is being run, to be sent again with an answer. */
   sent?: Sent;
   outcomes?: RunOutcome[];
@@ -96,7 +101,7 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
   );
 
   /** What a run did, to be shown; it is listed on the way. */
-  const ran = (sent: Sent, outcomes: RunOutcome[], notRun = 0): Run => {
+  const ran = (sent: Sent, outcomes: RunOutcome[], notRun = 0, cancelled = false): Run => {
     const time = new Date().toLocaleTimeString('en-GB');
     const where = item && (databaseOf(item) || item.connection.name);
     const said: Message[] = [];
@@ -116,9 +121,10 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
       if (editor.current!.text() === sent.text) editor.current!.goTo(position);
       return statement;
     });
+    if (cancelled) said.push({ text: `[${time}] Cancelled` });
     if (notRun) said.push({ text: `[${time}] ${notRun} ${notRun === 1 ? 'statement' : 'statements'} not run` });
     setMessages((before) => [...before, ...said].slice(-MESSAGES));
-    return { outcomes, statements, place };
+    return { outcomes, statements, place, cancelled };
   };
 
   /** What explaining answered, to be shown. */
@@ -149,7 +155,8 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
       .then(
         (result) => {
           if (sent.explain) return setRun(planned(sent, result as ConsoleExplainResult));
-          const { serverVersion, outcomes, notRun, passwordProblem, ...questions } = result as ConsoleRunResult;
+          const { serverVersion, outcomes, notRun, cancelled, passwordProblem, ...questions } =
+            result as ConsoleRunResult;
           if (!outcomes) {
             setRun(Object.keys(questions).length ? { sent, questions } : {});
             return;
@@ -157,7 +164,7 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
           // Connected: what was given has served, and is not held on to.
           answers.current = {};
           if (serverVersion) onConnected(serverVersion);
-          setRun({ ...ran(sent, outcomes, notRun), warning: passwordProblem });
+          setRun({ ...ran(sent, outcomes, notRun, cancelled), warning: passwordProblem });
         },
         (reason) => {
           answers.current = {};
@@ -169,6 +176,33 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
   const runNow = (explain?: true) => {
     const toRun = editor.current!.toRun();
     if (toRun) send({ ...toRun, text: editor.current!.text(), explain });
+  };
+  /** The next rows of the last statement's result, added to those shown. */
+  const loadMore = () => {
+    if (busy.current) return;
+    busy.current = true;
+    setRun((before) => ({ ...before, loading: true }));
+    fetchJson(API_PATHS.consoleMore, { method: 'POST', body: { console: tab.id } })
+      .then(
+        (result) => {
+          const { rows, more } = result as ConsoleMoreResult;
+          setRun((before) => {
+            const outcomes = before.outcomes!.map((outcome, at) =>
+              at === before.outcomes!.length - 1 && 'rows' in outcome
+                ? { ...outcome, rows: outcome.rows.concat(rows), more }
+                : outcome,
+            );
+            return { ...before, loading: false, outcomes };
+          });
+        },
+        (reason) => setRun((before) => ({ ...before, loading: false, moreFailure: errorText(reason) })),
+      )
+      .finally(() => (busy.current = false));
+  };
+  const cancel = () => {
+    fetchJson(API_PATHS.consoleCancel, { method: 'POST', body: { console: tab.id } }).catch((reason) =>
+      setRun((before) => ({ ...before, warning: `Could not cancel: ${errorText(reason)}` })),
+    );
   };
   const giveUp = () => {
     answers.current = {};
@@ -187,18 +221,24 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
           type="button"
           className="btn btn-primary btn-sm"
           onClick={() => runNow()}
-          disabled={!item || run.running}
+          disabled={!item || run.running || run.loading}
           title="Run statement (⌘↵)"
           aria-label="Run"
         >
           <Play size={11} fill="currentColor" aria-hidden />
           Run
         </button>
+        {(run.running || run.loading) && (
+          <button type="button" className="btn btn-sm" onClick={cancel} aria-label="Cancel" title="Cancel the query">
+            <Square size={10} fill="currentColor" aria-hidden />
+            Cancel
+          </button>
+        )}
         <button
           type="button"
           className="btn btn-sm"
           onClick={() => runNow(true)}
-          disabled={!item || run.running}
+          disabled={!item || run.running || run.loading}
           title="Show the plan of the statement, without running it"
         >
           Explain
@@ -232,6 +272,10 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
       <ResultPane
         key={runs}
         running={!!run.running}
+        loading={!!run.loading}
+        onMore={loadMore}
+        moreFailure={run.moreFailure}
+        cancelled={run.cancelled}
         outcomes={run.outcomes}
         statements={run.statements}
         place={run.place}

@@ -5,5 +5,5 @@ The server half runs both inside Electron and under an embedding product's plain
 ## Consequences
 
 - The minimum Node and Electron versions are those that ship a usable `node:sqlite`.
-- `node:sqlite` is synchronous: a slow query on a SQLite Connection would block the server, so the SQLite Driver runs in a worker thread.
+- `node:sqlite` is synchronous: a slow query on a SQLite Connection would block the server, so the SQLite Driver runs it apart from the server's thread, in a process of its own (ADR 0004).
 - Passwords live only in the OS keychain. Where there is none, the app asks on each connect and writes nothing to disk.

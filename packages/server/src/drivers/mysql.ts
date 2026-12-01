@@ -1,8 +1,10 @@
 import { connect as openSocket, isIP } from 'node:net';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
+import type { Connection as CallbackConnection } from 'mysql2';
 import { classify } from '@agentable/shared/sql';
 import {
   createConnection,
+  type Connection,
   type FieldPacket,
   type ResultSetHeader,
   type RowDataPacket,
@@ -10,6 +12,7 @@ import {
 } from 'mysql2/promise';
 import { byName, faultAt, hex, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { mysqlObjects } from './mysqlObjects.ts';
+import { cancellable, stopBeforeClosing, unreadResult, type Source } from './reading.ts';
 import { explaining, mysqlPlan } from './plan.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
@@ -24,6 +27,24 @@ const NUMBERS = new Set([0, 1, 2, 3, 4, 5, 8, 9, 13, 246]);
 /** Those that hold bytes if their character set is `binary`: VARCHAR, BIT, VECTOR, the BLOBs, strings, GEOMETRY. */
 const BYTES = new Set([15, 16, 242, 249, 250, 251, 252, 253, 254, 255]);
 const BINARY_CHARSET = 63;
+/**
+ * How long the server may wait to send more of a result that is not being read, in seconds: longer than the
+ * server of Consoles keeps one unread.
+ */
+const WRITE_WAIT_S = 600;
+
+type CoreConnection = CallbackConnection & { pause(): void; resume(): void; stream: { destroy(): void } };
+type Field = FieldPacket & { columnType: number; characterSet: number };
+
+const columnsOf = (fields: Field[]) =>
+  fields.map(({ name, columnType }) => ({ name, ...(NUMBERS.has(columnType) && { numeric: true as const }) }));
+
+function valuesOf(fields: Field[], rows: (Buffer | null)[][]): Value[][] {
+  const binary = fields.map((field) => field.characterSet === BINARY_CHARSET && BYTES.has(field.columnType));
+  return rows.map((row) =>
+    row.map((value, at): Value => (value === null ? null : binary[at] ? hex(value) : value.toString('utf8'))),
+  );
+}
 
 /** What one statement answered, read with `rowsAsArray` and no type casting: every value as the server sent it. */
 function resultOf(rows: unknown, fields: unknown): StatementResult {
@@ -33,14 +54,8 @@ function resultOf(rows: unknown, fields: unknown): StatementResult {
     return resultOf((rows as unknown[])[at], fields[at]);
   }
   if (!Array.isArray(rows)) return { affected: (rows as ResultSetHeader).affectedRows };
-  const columns = fields as (FieldPacket & { columnType: number; characterSet: number })[];
-  const binary = columns.map((field) => field.characterSet === BINARY_CHARSET && BYTES.has(field.columnType));
-  return {
-    columns: columns.map(({ name, columnType }) => ({ name, ...(NUMBERS.has(columnType) && { numeric: true }) })),
-    rows: (rows as (Buffer | null)[][]).map((row) =>
-      row.map((value, at): Value => (value === null ? null : binary[at] ? hex(value) : value.toString('utf8'))),
-    ),
-  };
+  const columns = fields as Field[];
+  return { columns: columnsOf(columns), rows: valuesOf(columns, rows as (Buffer | null)[][]) };
 }
 
 /** A syntax error says on which line it is, and what is left of the statement from there. */
@@ -68,7 +83,7 @@ export const mysql: Driver<ServerTarget> = {
     const { host, port, user, database } = target;
     // One statement at a time, said out loud: with more, a read could be followed by a write.
     const options = { host, port, user, database, password, connectTimeout: timeoutMs, multipleStatements: false };
-    const connection = await withTls(
+    const dial = () => withTls(
       target,
       (error) => (error as { code?: string }).code === 'HANDSHAKE_NO_SSL_SUPPORT',
       async (tls) => {
@@ -86,13 +101,19 @@ export const mysql: Driver<ServerTarget> = {
         });
       },
     );
+    const connection: Connection = await dial();
+    /** mysql2's connection under the promises: only it hands out a result row by row. */
+    const core = (connection as unknown as { connection: CoreConnection }).connection;
     let lost = false;
-    // A connection lost later fails the next question; without a listener it would end the process.
-    connection.on('error', () => (lost = true));
-    let broken = false;
-    const { readOnly } = safetyOf(target);
     /** What waits for an answer. mysql2 says nothing to it when the connection is destroyed. */
     const waiting = new Set<(error: Error) => void>();
+    // A connection lost later fails the next question; without a listener it would end the process.
+    connection.on('error', (error: Error) => {
+      lost = true;
+      waiting.forEach((fail) => fail(error));
+    });
+    let broken = false;
+    const { readOnly } = safetyOf(target);
     const answered = async <T>(asked: Promise<T>): Promise<T> => {
       let fail!: (error: Error) => void;
       const closed = new Promise<never>((_, reject) => (fail = reject));
@@ -105,37 +126,136 @@ export const mysql: Driver<ServerTarget> = {
     };
     const run = async (sql: string) => (await answered(connection.query({ sql, timeout: queryTimeoutMs })))[0];
     const inTurn = oneAtATime();
-    /** What a failure says of the connection. */
+    const pages = unreadResult();
+    /** Asked over a connection of its own: this one is busy with what is to be stopped. */
+    const stop = async () => {
+      const other = await dial();
+      other.on('error', () => {});
+      try {
+        await other.query({ sql: `KILL QUERY ${Number(connection.threadId)}`, timeout: timeoutMs });
+      } finally {
+        other.destroy();
+      }
+    };
+    const work = cancellable(stop);
+    /** A result that is not read to its end holds the connection: nothing else may be asked before. */
+    const turn = <T>(ask: () => Promise<T>) =>
+      inTurn(async () => {
+        await pages.release();
+        return ask();
+      });
     const noteFailure = (error: unknown) => {
       const { code, fatal } = error as { code?: string; fatal?: boolean };
       broken ||= code === 'PROTOCOL_SEQUENCE_TIMEOUT';
       lost ||= fatal === true;
     };
+    const begin = async () => {
+      if (!readOnly) return;
+      // Said before every statement, in case an earlier one took it back. The session's setting stops
+      // what commits by itself, such as DDL; the transaction does not follow a change of the setting.
+      await run('SET SESSION TRANSACTION READ ONLY');
+      await run('START TRANSACTION READ ONLY');
+    };
+    const rollBack = async () => void (readOnly && !broken && !lost && (await run('ROLLBACK').catch(() => {})));
     /** One statement of the user's, kept from writing on a Read-only connection. */
-    const statement = <T>(ask: () => Promise<T>): Promise<T> =>
-      inTurn(async () => {
-        if (readOnly) {
-          // Said before every statement, in case an earlier one took it back. The session's setting stops
-          // what commits by itself, such as DDL; the transaction does not follow a change of the setting.
-          await run('SET SESSION TRANSACTION READ ONLY');
-          await run('START TRANSACTION READ ONLY');
-        }
-        try {
-          return await ask();
-        } catch (error) {
-          noteFailure(error);
-          throw error;
-        } finally {
-          if (readOnly && !broken && !lost) await run('ROLLBACK').catch(() => {});
+    const statement = async <T>(ask: () => Promise<T>, check = () => {}): Promise<T> => {
+      await begin();
+      try {
+        check();
+        return await ask();
+      } catch (error) {
+        noteFailure(error);
+        throw error;
+      } finally {
+        await rollBack();
+      }
+    };
+
+    let waitsToWrite = false;
+    /** The first page of a statement, read row by row as pages are asked for. */
+    const paged = async (sql: string, size: number, check: () => void): Promise<StatementResult> => {
+      if (!waitsToWrite) await run(`SET SESSION net_write_timeout = ${WRITE_WAIT_S}`);
+      waitsToWrite = true;
+      await begin();
+      try {
+        check();
+      } catch (error) {
+        await rollBack();
+        throw error;
+      }
+      let fields: Field[] | undefined;
+      let header: ResultSetHeader | undefined;
+      let buffer: (Buffer | null)[][] = [];
+      let wanted = size + 1;
+      let discarding = false;
+      let ended = false;
+      let failure: Error | undefined;
+      /** Wakes the read that waits. */
+      let wake = () => {};
+      const query = core.query({ sql, rowsAsArray: true, typeCast: false });
+      query.on('fields', (found: unknown) => (fields ??= found as Field[] | undefined));
+      query.on('result', (row: unknown) => {
+        if (!Array.isArray(row)) header = row as ResultSetHeader;
+        else if (!discarding && buffer.push(row as (Buffer | null)[]) >= wanted) {
+          // What the server sends further waits in the connection, and then in the server.
+          core.pause();
+          wake();
         }
       });
+      const over = () => {
+        ended = true;
+        wake();
+      };
+      const fail = (error: Error) => {
+        failure ??= error;
+        over();
+      };
+      query.on('error', (error: Error) => fail(placed(error, sql) as Error));
+      query.on('end', over);
+      // A connection that is lost, or closed, says nothing to the query itself.
+      waiting.add(fail);
+
+      const flowTo = async (rows: number) => {
+        wanted = rows;
+        if (ended || buffer.length >= rows) return;
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+          core.resume();
+        });
+        wake = () => {};
+      };
+      const source: Source = {
+        async read(rows) {
+          await flowTo(rows);
+          if (failure) {
+            noteFailure(failure);
+            throw failure;
+          }
+          const taken = buffer.slice(0, rows);
+          buffer = buffer.slice(rows);
+          return valuesOf(fields ?? [], taken);
+        },
+        async close() {
+          if (!ended && !lost) {
+            // The rest is not wanted, and reading it all could take very long.
+            discarding = true;
+            await stop().catch(() => {});
+            await flowTo(Infinity);
+          }
+          waiting.delete(fail);
+          await rollBack();
+        },
+      };
+      const { rows, more } = await pages.first(source, size);
+      if (!fields) return { affected: header?.affectedRows };
+      return { columns: columnsOf(fields), rows, ...(more && { more }) };
+    };
     /**
      * MariaDB runs functions while it plans. So what planning writes is undone: in a transaction of its own,
      * read only where the Engine then still plans the statement, or back to a savepoint in the session's open
      * one. What a table without transactions took stays taken where the transaction could not be read only.
      */
-    const planned = <T>(statement: string, ask: () => Promise<T>): Promise<T> =>
-      inTurn(async () => {
+    const planned = async <T>(statement: string, ask: () => Promise<T>): Promise<T> => {
         try {
           const inside = (((await run('DO 0')) as ResultSetHeader).serverStatus & IN_TRANSACTION) !== 0;
           // A Read-only connection keeps to it whatever the statement says.
@@ -154,51 +274,63 @@ export const mysql: Driver<ServerTarget> = {
           noteFailure(error);
           throw error;
         }
-      });
+    };
     /** A listing's rows. Prepared by the server, so that a name stays a value whatever its `sql_mode` is. */
     const listed = (sql: string, values: string[] = []) =>
-      inTurn(async () => {
+      turn(async () => {
         const [rows] = await answered(connection.execute({ sql, values, timeout: queryTimeoutMs }));
         return rows as RowDataPacket[];
       });
     return {
       tls: tlsVersion(connection),
-      async serverVersion() {
-        try {
-          const [rows] = await answered(
-            connection.query<RowDataPacket[]>({ sql: 'SELECT VERSION() AS version', timeout: queryTimeoutMs }),
-          );
-          return String(rows[0]!.version);
-        } catch (error) {
-          broken = true;
-          throw error;
-        }
-      },
-      query: (sql) =>
-        statement(async () => {
-          const rows = await run(sql);
-          return Array.isArray(rows) ? rows : [];
-        }),
-      run: (sql) =>
-        statement(async () => {
-          const options = { sql, timeout: queryTimeoutMs, rowsAsArray: true, typeCast: false };
+      serverVersion: () =>
+        turn(async () => {
           try {
-            const [rows, fields] = await answered(connection.query(options));
-            return resultOf(rows, fields);
+            const [rows] = await answered(
+              connection.query<RowDataPacket[]>({ sql: 'SELECT VERSION() AS version', timeout: queryTimeoutMs }),
+            );
+            return String(rows[0]!.version);
           } catch (error) {
-            throw placed(error, sql);
+            broken = true;
+            throw error;
           }
         }),
+      query: (sql) =>
+        turn(() =>
+          statement(async () => {
+            const rows = await run(sql);
+            return Array.isArray(rows) ? rows : [];
+          }),
+        ),
+      run: (sql, page) =>
+        work.work(turn, async (check) => {
+          if (page !== undefined) return paged(sql, page, check);
+          return statement(async () => {
+            const options = { sql, timeout: queryTimeoutMs, rowsAsArray: true, typeCast: false };
+            try {
+              const [rows, fields] = await answered(connection.query(options));
+              return resultOf(rows, fields);
+            } catch (error) {
+              throw placed(error, sql);
+            }
+          }, check);
+        }),
+      more: (rows) => work.work(inTurn, () => pages.more(rows)),
+      release: () => inTurn(pages.release),
+      cancel: work.cancel,
       explain: (sql) =>
         explaining(target.engine, sql, 'EXPLAIN FORMAT=JSON ', (explain, statement) =>
-          planned(statement, async () => {
-            try {
-              const rows = (await run(explain)) as { EXPLAIN: string }[];
-              return mysqlPlan(JSON.parse(rows[0]!.EXPLAIN));
-            } catch (error) {
-              throw placed(error, explain);
-            }
-          }),
+          work.work(turn, (check) =>
+            planned(statement, async () => {
+              check();
+              try {
+                const rows = (await run(explain)) as { EXPLAIN: string }[];
+                return mysqlPlan(JSON.parse(rows[0]!.EXPLAIN));
+              } catch (error) {
+                throw placed(error, explain);
+              }
+            }),
+          ),
         ),
       lost: () => lost || broken,
       // A schema of MySQL's is a database. Its own are left out, unless the Connection names one.
@@ -224,7 +356,10 @@ export const mysql: Driver<ServerTarget> = {
       ...mysqlObjects(listed),
       // A goodbye would wait behind a question still running, or one the server never answered.
       async close() {
-        if (!broken && !lost && !waiting.size) return connection.end();
+        await stopBeforeClosing(work);
+        // A result that is not read to its end: the server waits to send the rest, so the line is cut.
+        if (pages.unread()) core.stream.destroy();
+        else if (!broken && !lost && !waiting.size) return connection.end();
         connection.destroy();
         waiting.forEach((fail) => fail(new Error('the session was closed')));
       },

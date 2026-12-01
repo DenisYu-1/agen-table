@@ -112,6 +112,15 @@ test("the policy blocks nothing of the app's own", async ({ page }) => {
   expect(await editor.evaluate((element) => getComputedStyle(element).fontFamily)).toContain('JetBrains Mono');
   await page.evaluate(() => Promise.all([...document.fonts].map((font) => font.load())));
   expect(complaints).toEqual([]);
+  // SQLite runs in a process of its own, here Electron's, and reads a result page by page. In a Console of
+  // its own: replacing highlighted text, as `fill` does, makes Chromium try an inline style.
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  await expect(editor).toHaveText('');
+  await editor.fill('WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 600) SELECT n FROM c');
+  await editor.press('ControlOrMeta+Enter');
+  await page.getByRole('button', { name: 'Load more rows' }).click();
+  await expect(page.getByRole('status', { name: 'Run status' })).toHaveText(/^600 rows · /);
+  expect(complaints).toEqual([]);
 });
 
 test('grants the page no permissions', async ({ page }) => {
@@ -208,8 +217,8 @@ test('the keyring library loads from where the main process looks for it', async
   expect(loaded).toBe('function');
 });
 
-// The main process is one bundled file: the SQLite Driver's worker has to start from inside it.
-test('tests a SQLite connection in a worker', async ({ page, homeDir }) => {
+// The main process is one bundled file: the SQLite Driver's child process has to start from inside it.
+test('tests a SQLite connection in a child process', async ({ page, homeDir }) => {
   const file = join(homeDir, 'probe.sqlite');
   new DatabaseSync(file).exec('CREATE TABLE t (id INTEGER)');
 
