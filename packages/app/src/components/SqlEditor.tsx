@@ -4,6 +4,7 @@ import { bracketMatching, HighlightStyle, syntaxHighlighting } from '@codemirror
 import { Compartment, EditorState, Prec } from '@codemirror/state';
 import { EditorView, highlightSpecialChars, keymap, lineNumbers } from '@codemirror/view';
 import type { Engine } from '@agentable/shared';
+import { delimiterAt, splitStatements, statementAt } from '@agentable/shared/sql';
 import { tags } from '@lezer/highlight';
 import { useEffect, useImperativeHandle, useRef, type Ref } from 'react';
 
@@ -25,9 +26,20 @@ const look = EditorView.theme({
   '.cm-lineNumbers .cm-gutterElement': { minWidth: '44px', padding: '0 6px 0 4px' },
 });
 
+/** What running means to run, and where it is in the editor's text. */
+export interface ToRun {
+  sql: string;
+  from: number;
+  /** What ends statements where it begins. */
+  delimiter: string;
+}
+
 export interface SqlEditorHandle {
-  /** What running means to run: the selection, or without one the whole text. */
-  sql(): string;
+  /** The selection, or without one the statement under the cursor; none if there is no statement in it. */
+  toRun(): ToRun | undefined;
+  text(): string;
+  /** Puts the cursor there, and shows it. */
+  goTo(position: number): void;
 }
 
 interface Props {
@@ -96,13 +108,26 @@ export function SqlEditor({ engine, initialText, onRun, onChange, ref }: Props) 
   useImperativeHandle(
     ref,
     () => ({
-      sql: () => {
+      toRun: () => {
         const { state } = view.current!;
-        const { from, to, empty } = state.selection.main;
-        return empty ? state.doc.toString() : state.sliceDoc(from, to);
+        const text = state.doc.toString();
+        const { from, to, empty, head } = state.selection.main;
+        if (empty) {
+          const found = statementAt(engine, text, head);
+          return found && { sql: found.text, from: found.from, delimiter: found.delimiter };
+        }
+        const sql = text.slice(from, to);
+        const delimiter = delimiterAt(engine, text.slice(0, from));
+        return splitStatements(engine, sql, delimiter).length ? { sql, from, delimiter } : undefined;
+      },
+      text: () => view.current!.state.doc.toString(),
+      goTo: (position) => {
+        const editor = view.current!;
+        const anchor = Math.min(position, editor.state.doc.length);
+        editor.dispatch({ selection: { anchor }, scrollIntoView: true });
       },
     }),
-    [],
+    [engine],
   );
 
   return <div ref={host} className="min-h-[110px] flex-1 overflow-hidden" />;

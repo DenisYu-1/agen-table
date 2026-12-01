@@ -15,6 +15,9 @@ import type {
 
 export type { Capabilities };
 
+/** The error, saying where in the statement the database found fault: an index into its text. */
+export const faultAt = (error: unknown, at: number) => Object.assign(error as Error, { at });
+
 /** An open connection to one database. */
 export interface Session {
   /** The TLS version in use; left out when nothing is encrypted. */
@@ -27,7 +30,8 @@ export interface Session {
   query(sql: string): Promise<unknown[]>;
   /**
    * Runs one statement as the user wrote it, and answers its values as the database writes them. What one
-   * statement leaves in the session, the next one finds. Read-only is kept as by `query`.
+   * statement leaves in the session, the next one finds. Read-only is kept as by `query`. Where the database
+   * says what part of the statement it refused, the error says so too: see `faultAt`.
    */
   run(sql: string): Promise<StatementResult>;
   /** The connection is gone: nothing more can be asked. */
