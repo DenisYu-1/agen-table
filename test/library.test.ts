@@ -84,6 +84,24 @@ describe('the library tarball', () => {
     ]);
   });
 
+  it('makes the sample database from its bundled server', () => {
+    const answer = inHost(`
+      import { createServer } from 'node:http';
+      import { existsSync } from 'node:fs';
+      import { createHandler, memorySecrets } from 'agentable/server';
+      const handler = createHandler({ token: 't', dataDir: 'sample-data', homeDir: '.', secrets: memorySecrets(),
+        store: { id: 'host', label: 'Host', projectFolder: '.host' } });
+      const server = createServer(handler).listen(0, '127.0.0.1', async () => {
+        const url = 'http://127.0.0.1:' + server.address().port + '/api/sample';
+        const { file } = await (await fetch(url, { method: 'POST', headers: { 'x-agentable-token': 't' } })).json();
+        console.log(existsSync(file));
+        server.close();
+        await handler.close();
+      });
+    `);
+    expect(answer.trim()).toBe('true');
+  });
+
   it('has a component entry and a stylesheet that load', () => {
     const out = inHost(`
       import { createElement } from 'react';
