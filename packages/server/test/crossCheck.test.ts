@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER, type Connection, type CrossCheck } from '@agentable/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHandler, memorySecrets, type Handler, type SecretStore } from '../src/index.ts';
@@ -655,6 +655,210 @@ describe('Cross-check', () => {
         ['Quiet', undefined],
         ['Gone', 'there'],
       ]);
+    });
+  });
+
+  describe('Saved queries', () => {
+    /** The `.sql` file of a query: a Personal one in a data folder, or one in a Store's folder of a Project. */
+    const inStore = (on: { dataDir: string }, name: string) => join(on.dataDir, 'queries', `${name}.sql`);
+    const put = (path: string, text: string) => {
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, text);
+    };
+    const queries = async (on: Awaited<ReturnType<typeof install>>) => (await on.check()).queries;
+
+    it('shows added and changed queries, the user’s own and those of opened Projects', async () => {
+      const { mine, theirs } = await pair();
+      const project = join(home, 'shop');
+      put(join(project, '.theirs', 'queries', 'theirs only.sql'), 'select 3');
+      put(inStore(mine, 'mine only'), 'select 1');
+      put(inStore(mine, 'changed'), 'select 2');
+      put(inStore(theirs, 'changed'), 'select 22');
+      put(inStore(mine, 'same'), 'select 4');
+      put(inStore(theirs, 'same'), 'select 4');
+      await mine.open(project);
+
+      const checked = await mine.check();
+
+      expect(checked.notices).toEqual([]);
+      expect(checked.differences).toEqual([]);
+      const key = expect.any(String);
+      expect(checked.queries).toEqual([
+        { key, store: 'Theirs', name: 'changed', here: { text: 'select 2' }, there: { text: 'select 22' } },
+        { key, store: 'Theirs', name: 'mine only', here: { text: 'select 1' } },
+        { key, store: 'Theirs', project, name: 'theirs only', there: { text: 'select 3' } },
+      ]);
+    });
+
+    const textOf = (path: string) => readFileSync(path, 'utf8');
+    const named = async (on: Awaited<ReturnType<typeof install>>, name: string) =>
+      (await queries(on)).find((query) => query.name === name)!;
+
+    it('copies a query either way, into folders that need not be there yet', async () => {
+      const { mine, theirs } = await pair();
+      const project = join(home, 'shop');
+      put(join(project, '.theirs', 'queries', 'from project.sql'), 'select 1');
+      put(inStore(mine, 'to them'), 'select 2');
+      put(inStore(mine, 'changed'), 'select 3');
+      put(inStore(theirs, 'changed'), 'select 33\n');
+      await mine.open(project);
+
+      expect(await choose(mine, (await named(mine, 'from project')).key, 'here')).toEqual({ status: 200, body: {} });
+      expect(await choose(mine, (await named(mine, 'to them')).key, 'there')).toEqual({ status: 200, body: {} });
+      expect((await choose(mine, (await named(mine, 'changed')).key, 'here')).status).toBe(200);
+
+      expect(textOf(join(project, '.mine', 'queries', 'from project.sql'))).toBe('select 1');
+      expect(textOf(inStore(theirs, 'to them'))).toBe('select 2');
+      expect(textOf(inStore(mine, 'changed'))).toBe('select 33\n');
+      expect(await queries(mine)).toEqual([]);
+
+      put(inStore(mine, 'changed'), 'select 4');
+      await choose(mine, (await named(mine, 'changed')).key, 'there');
+      expect(textOf(inStore(theirs, 'changed'))).toBe('select 4');
+    });
+
+    it('does not act on a query that has changed since it was shown', async () => {
+      const { mine, theirs } = await pair();
+      put(inStore(theirs, 'q'), 'select 1');
+      const { key } = await named(mine, 'q');
+      put(inStore(theirs, 'q'), 'select 2');
+
+      expect((await choose(mine, key, 'here')).status).toBe(409);
+      expect(existsSync(inStore(mine, 'q'))).toBe(false);
+    });
+
+    it('keeps different until either side changes, or for good, until reset', async () => {
+      const { mine, theirs } = await pair();
+      for (const name of ['kept', 'quiet']) {
+        put(inStore(mine, name), 'select 1');
+        put(inStore(theirs, name), 'select 2');
+      }
+
+      await choose(mine, (await named(mine, 'kept')).key, 'keep');
+      await choose(mine, (await named(mine, 'quiet')).key, 'never');
+
+      expect(await mine.check()).toMatchObject({ queries: [], remembered: true });
+      expect(textOf(inStore(mine, 'kept'))).toBe('select 1');
+      expect(textOf(inStore(theirs, 'kept'))).toBe('select 2');
+      put(inStore(theirs, 'kept'), 'select 3');
+      put(inStore(theirs, 'quiet'), 'select 3');
+      expect((await queries(mine)).map(({ name }) => name)).toEqual(['kept']);
+
+      await mine.send('DELETE', API_PATHS.crossCheck);
+      expect((await queries(mine)).map(({ name }) => name)).toEqual(['kept', 'quiet']);
+    });
+
+    it('shows a deletion as a difference, and applies it only when chosen, also when taking the newest', async () => {
+      const { mine, theirs } = await pair();
+      for (const name of ['gone there', 'gone here']) {
+        put(inStore(mine, name), 'select 1');
+        put(inStore(theirs, name), 'select 1');
+      }
+      await mine.send('PUT', API_PATHS.crossCheck, { takeNewest: true });
+      expect(await queries(mine)).toEqual([]);
+
+      rmSync(inStore(theirs, 'gone there'));
+      rmSync(inStore(mine, 'gone here'));
+      // Twice: nothing is applied on the way.
+      await mine.check();
+
+      expect(await queries(mine)).toMatchObject([
+        { name: 'gone here', deleted: 'here' },
+        { name: 'gone there', deleted: 'there' },
+      ]);
+      expect(existsSync(inStore(mine, 'gone there'))).toBe(true);
+      expect(existsSync(inStore(theirs, 'gone here'))).toBe(true);
+
+      expect((await choose(mine, (await named(mine, 'gone there')).key, 'here')).status).toBe(200);
+      expect((await choose(mine, (await named(mine, 'gone here')).key, 'there')).status).toBe(200);
+      expect(existsSync(inStore(mine, 'gone there'))).toBe(false);
+      expect(existsSync(inStore(theirs, 'gone here'))).toBe(false);
+      expect(await queries(mine)).toEqual([]);
+    });
+
+    it('brings a deleted query back when chosen, and does not delete one that was never in both', async () => {
+      const { mine, theirs } = await pair();
+      put(inStore(theirs, 'q'), 'select 1');
+      const added = await named(mine, 'q');
+      expect(added.deleted).toBeUndefined();
+      expect((await choose(mine, added.key, 'there')).status).toBe(400);
+      expect(textOf(inStore(theirs, 'q'))).toBe('select 1');
+      await choose(mine, added.key, 'here');
+
+      rmSync(inStore(mine, 'q'));
+      const deleted = await named(mine, 'q');
+      expect(deleted.deleted).toBe('here');
+      await choose(mine, deleted.key, 'there');
+      // The same name again, after it was gone from both: a new query, and nothing said of the old one.
+      put(inStore(theirs, 'q'), 'select 2');
+      expect((await named(mine, 'q')).deleted).toBeUndefined();
+    });
+
+    it('forgets what was chosen about a name once neither Store has it', async () => {
+      const { mine, theirs } = await pair();
+      put(inStore(mine, 'q'), 'select 1');
+      put(inStore(theirs, 'q'), 'select 2');
+      await choose(mine, (await named(mine, 'q')).key, 'never');
+      rmSync(inStore(mine, 'q'));
+      rmSync(inStore(theirs, 'q'));
+      await mine.check();
+
+      put(inStore(theirs, 'q'), 'select 3');
+
+      expect(await queries(mine)).toEqual([{ ...(await named(mine, 'q')), there: { text: 'select 3' } }]);
+      expect((await named(mine, 'q')).deleted).toBeUndefined();
+    });
+
+    it('copies over a file named by hand, and says so when the other Store cannot be given that name', async () => {
+      const { mine, theirs } = await pair();
+      put(inStore(mine, 'why?'), 'select 1');
+
+      const refused = await choose(mine, (await named(mine, 'why?')).key, 'there');
+
+      expect(refused).toMatchObject({ status: 400, body: { message: expect.stringContaining('cannot be named "why?"') } });
+      expect(existsSync(inStore(theirs, 'why?'))).toBe(false);
+
+      put(inStore(theirs, 'why?'), 'select 2');
+      expect((await choose(mine, (await named(mine, 'why?')).key, 'there')).status).toBe(200);
+      expect(textOf(inStore(theirs, 'why?'))).toBe('select 1');
+    });
+
+    // On a file system that tells case apart, both are simply kept.
+    it('never writes over a query whose name differs only in case', async () => {
+      const { mine, theirs } = await pair();
+      put(inStore(mine, 'Orders'), 'select 1');
+      put(inStore(theirs, 'orders'), 'select 2');
+      const folds = existsSync(inStore(mine, 'orders'));
+
+      const copied = await choose(mine, (await named(mine, 'orders')).key, 'here');
+
+      expect(copied.status).toBe(folds ? 409 : 200);
+      expect(textOf(inStore(mine, 'Orders'))).toBe('select 1');
+    });
+
+    it('says which query could not be read or which folder is a link, and compares the rest', async () => {
+      const { mine, theirs } = await pair();
+      const [project, elsewhere] = [join(home, 'shop'), join(home, 'elsewhere')];
+      put(join(elsewhere, 'secret.sql'), 'select 1');
+      mkdirSync(join(project, '.theirs'), { recursive: true });
+      symlinkSync(elsewhere, join(project, '.theirs', 'queries'));
+      await mine.open(project);
+      put(inStore(mine, 'big'), 'select 1');
+      put(inStore(theirs, 'big'), 'select 1');
+      expect((await mine.check()).queries).toEqual([]);
+      put(inStore(theirs, 'big'), 'x'.repeat(5_000_001));
+      put(inStore(theirs, 'fine'), 'select 2');
+
+      const checked = await mine.check();
+
+      expect(checked.queries.map(({ name }) => name)).toEqual(['fine']);
+      expect(checked.notices).toEqual([
+        expect.stringMatching(/theirs-data.*big\.sql is too large/),
+        expect.stringMatching(/“Theirs” was skipped.*is a link/),
+      ]);
+      // Not read is not deleted: it is still known to be in both.
+      rmSync(inStore(theirs, 'big'));
+      expect(await named(mine, 'big')).toMatchObject({ deleted: 'there' });
     });
   });
 });

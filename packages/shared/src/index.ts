@@ -596,8 +596,20 @@ export interface Difference {
   deleted?: 'here' | 'there';
 }
 
+/** A Saved query that is not the same in this install's Store and another's. Queries are matched by name. */
+export interface QueryDifference extends Pick<Difference, 'key' | 'store' | 'deleted'> {
+  name: string;
+  /** The Project it is in; left out, it is only the user's own. */
+  project?: string;
+  here?: { text: string };
+  there?: { text: string };
+}
+
 export interface CrossCheck {
+  /** Of Connections. */
   differences: Difference[];
+  /** Of Saved queries. */
+  queries: QueryDifference[];
   /** What could not be compared, and why. */
   notices: string[];
   /** Whether the user chose to always take the newest. */
@@ -612,7 +624,7 @@ export interface CrossCheckSettings {
   /**
    * Of two Connections that differ, the one with the later `updatedAt` is copied over the other without asking.
    * Never an addition or a deletion, nor what would loosen safety, send a password somewhere else or change
-   * which key or certificate files are used.
+   * which key or certificate files are used. Never a Saved query: what would be written over cannot be had back.
    */
   takeNewest: boolean;
 }

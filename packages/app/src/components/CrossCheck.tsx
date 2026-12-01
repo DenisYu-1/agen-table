@@ -7,6 +7,7 @@ import {
   type CrossCheckSettings,
   type Difference,
   type FilesToAllow,
+  type QueryDifference,
 } from '@agentable/shared';
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
@@ -22,7 +23,10 @@ interface Props {
   onChanged: () => void;
 }
 
-/** Says how the Connections differ from other installs' Stores, and takes a choice for each difference. */
+/** Either kind of difference, as far as a choice goes. */
+type Chosen = Pick<Difference, 'key' | 'store'>;
+
+/** Says how this Store differs from other installs' Stores, and takes a choice for each difference. */
 export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
   const [result, setResult] = useState<Result>();
   const [open, setOpen] = useState(false);
@@ -52,8 +56,9 @@ export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
     if (connections) void check();
   }, [check, connections]);
 
-  const count = result?.differences.length ?? 0;
-  const stores = [...new Set(result?.differences.map(({ store }) => store))].join(', ');
+  const all = [...(result?.differences ?? []), ...(result?.queries ?? [])];
+  const count = all.length;
+  const stores = [...new Set(all.map(({ store }) => store))].join(', ');
 
   return (
     <>
@@ -117,7 +122,7 @@ function CrossCheckDialog({
     filesToAllow: FilesToAllow;
   }>();
 
-  const choose = (difference: Difference, choice: CrossCheckChoice, allowFiles?: string) => {
+  const choose = (difference: Chosen, choice: CrossCheckChoice, allowFiles?: string) => {
     onError('');
     setBusy(true);
     setAsking(undefined);
@@ -125,7 +130,8 @@ function CrossCheckDialog({
     fetchJson(API_PATHS.crossCheck, { method: 'POST', body })
       .then((outcome) => {
         const { filesToAllow, passwordProblem } = outcome as CrossCheckOutcome;
-        if (filesToAllow) return setAsking({ difference, choice, filesToAllow });
+        // Only a Connection names files.
+        if (filesToAllow) return setAsking({ difference: difference as Difference, choice, filesToAllow });
         onError(passwordProblem ?? '');
         onDone();
       })
@@ -169,8 +175,8 @@ function CrossCheckDialog({
               Always take the newest
             </label>
             <span className="help">
-              You are still asked about additions and deletions, and about what would loosen safety, send a password
-              somewhere else or change key or certificate files.
+              You are still asked about Saved queries, additions and deletions, and about what would loosen safety,
+              send a password somewhere else or change key or certificate files.
             </span>
           </div>
         )}
@@ -190,11 +196,14 @@ function CrossCheckDialog({
           </p>
         )}
         {!result && !error && <p className="help m-0">Comparing…</p>}
-        {result && !result.differences.length && <p className="m-0">No differences.</p>}
-        {!!result?.differences.length && (
+        {result && !result.differences.length && !result.queries.length && <p className="m-0">No differences.</p>}
+        {!!(result?.differences.length || result?.queries.length) && (
           <ul aria-label="Differences" className="m-0 flex list-none flex-col gap-2 p-0">
             {result.differences.map((difference) => (
               <Row key={difference.key} difference={difference} busy={busy} onChoose={choose} />
+            ))}
+            {result.queries.map((difference) => (
+              <QueryRow key={difference.key} difference={difference} busy={busy} onChoose={choose} />
             ))}
           </ul>
         )}
@@ -226,8 +235,8 @@ function CrossCheckDialog({
   );
 }
 
-/** What each choice is called depends on which side has the Connection, and whether the other had it. */
-function choicesFor({ here, there, deleted, store }: Difference): [CrossCheckChoice, string][] {
+/** What each choice is called depends on which side has the item, and whether the other had it. */
+function choicesFor({ here, there, deleted, store }: Difference | QueryDifference): [CrossCheckChoice, string][] {
   const copyHere: [CrossCheckChoice, string] = ['here', 'Copy here'];
   const copyThere: [CrossCheckChoice, string] = ['there', `Copy to ${store}`];
   if (here && there) return [copyHere, copyThere];
@@ -235,16 +244,47 @@ function choicesFor({ here, there, deleted, store }: Difference): [CrossCheckCho
   return deleted ? [['here', 'Delete here'], copyThere] : [copyThere];
 }
 
-function Row({
-  difference,
-  busy,
-  onChoose,
-}: {
-  difference: Difference;
+interface RowProps<T> {
+  difference: T;
   busy: boolean;
-  onChoose: (difference: Difference, choice: CrossCheckChoice) => void;
-}) {
-  const { store, project, here, there, deleted } = difference;
+  onChoose: (difference: Chosen, choice: CrossCheckChoice) => void;
+}
+
+function whatOf({ store, here, there, deleted }: Difference | QueryDifference): string {
+  if (deleted) return deleted === 'here' ? 'Deleted here' : `Deleted in ${store}`;
+  if (here && there) return `Differs from ${store}`;
+  return here ? `Not in ${store}` : `Only in ${store}`;
+}
+
+const placeOf = (project: string | undefined) =>
+  project === undefined ? 'This machine' : `Project ${projectName(project)}`;
+
+function Choices({ difference, busy, onChoose }: RowProps<Difference | QueryDifference>) {
+  return (
+    <div className="flex flex-wrap justify-end gap-2">
+      {choicesFor(difference).map(([choice, label]) => (
+        <button
+          key={choice}
+          type="button"
+          className={label.startsWith('Delete') ? 'btn btn-danger' : 'btn'}
+          disabled={busy}
+          onClick={() => onChoose(difference, choice)}
+        >
+          {label}
+        </button>
+      ))}
+      <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChoose(difference, 'keep')}>
+        Keep different
+      </button>
+      <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChoose(difference, 'never')}>
+        Never ask
+      </button>
+    </div>
+  );
+}
+
+function Row({ difference, busy, onChoose }: RowProps<Difference>) {
+  const { store, project, here, there } = difference;
   const mine = new Map<string, unknown>(Object.entries(here?.connection ?? {}));
   const theirs = new Map<string, unknown>(Object.entries(there?.connection ?? {}));
   const name = (here ?? there)!.connection.name;
@@ -252,23 +292,14 @@ function Row({
     (field) => !(here && there) || mine.get(field) !== theirs.get(field),
   );
   const said = (value: unknown) => (value === undefined ? 'not set' : String(value));
-  const what = deleted
-    ? deleted === 'here'
-      ? 'Deleted here'
-      : `Deleted in ${store}`
-    : here && there
-      ? `Differs from ${store}`
-      : here
-        ? `Not in ${store}`
-        : `Only in ${store}`;
 
   return (
     <li aria-label={name} className="card flex-col gap-1.5 p-2.5">
       <div className="flex items-center gap-2">
         <span className="min-w-0 flex-1 truncate font-semibold">{name}</span>
-        <span className="tag">{what}</span>
+        <span className="tag">{whatOf(difference)}</span>
       </div>
-      <span className="help">{project === undefined ? 'This machine' : `Project ${projectName(project)}`}</span>
+      <span className="help">{placeOf(project)}</span>
       <div className="help flex flex-col font-mono">
         {fields.map((field) => (
           <span key={field}>
@@ -278,25 +309,38 @@ function Row({
           </span>
         ))}
       </div>
-      <div className="flex flex-wrap justify-end gap-2">
-        {choicesFor(difference).map(([choice, label]) => (
-          <button
-            key={choice}
-            type="button"
-            className={label.startsWith('Delete') ? 'btn btn-danger' : 'btn'}
-            disabled={busy}
-            onClick={() => onChoose(difference, choice)}
-          >
-            {label}
-          </button>
-        ))}
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChoose(difference, 'keep')}>
-          Keep different
-        </button>
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => onChoose(difference, 'never')}>
-          Never ask
-        </button>
+      <Choices difference={difference} busy={busy} onChoose={onChoose} />
+    </li>
+  );
+}
+
+/** A Saved query, with all of its text: what is chosen writes over it or removes it. */
+function QueryRow({ difference, busy, onChoose }: RowProps<QueryDifference>) {
+  const { store, project, name, here, there } = difference;
+  const sides = [
+    { label: 'Here', query: here },
+    { label: `In ${store}`, query: there },
+  ];
+
+  return (
+    <li aria-label={name} className="card flex-col gap-1.5 p-2.5">
+      <div className="flex items-center gap-2">
+        <span className="min-w-0 flex-1 truncate font-semibold">{name}</span>
+        <span className="tag">{whatOf(difference)}</span>
       </div>
+      <span className="help">Saved query · {placeOf(project)}</span>
+      {sides.map(
+        ({ label, query }) =>
+          query && (
+            <figure key={label} className="m-0 flex flex-col">
+              <figcaption className="help">{label}</figcaption>
+              <pre tabIndex={0} className="help m-0 max-h-32 overflow-auto font-mono whitespace-pre-wrap">
+                {query.text}
+              </pre>
+            </figure>
+          ),
+      )}
+      <Choices difference={difference} busy={busy} onChoose={onChoose} />
     </li>
   );
 }

@@ -1,6 +1,6 @@
 # 15: Saved queries in the Cross-check
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/workbench/spec.md` (stories none (spec, Implementation Decisions; ADR 0002)). Design board: "Workbench · console, grid, assistant".
 
@@ -8,7 +8,7 @@ Spec: `.scratch/workbench/spec.md` (stories none (spec, Implementation Decisions
 
 **Blocked by:** 14.
 
-- [ ] Added, changed and deleted saved queries show as differences
-- [ ] Copy here, copy there and keep different work
-- [ ] A deletion is asked about, never applied automatically
-- [ ] Server tests with two Stores
+- [x] Added, changed and deleted saved queries show as differences
+- [x] Copy here, copy there and keep different work
+- [x] A deletion is asked about, never applied automatically
+- [x] Server tests with two Stores
