@@ -1,6 +1,6 @@
 # 13: First-run page
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/connections/spec.md` (story 9)
 
@@ -8,7 +8,7 @@ Spec: `.scratch/connections/spec.md` (story 9)
 
 **Blocked by:** 06, 12.
 
-- [ ] Each of the four actions leads to its flow
-- [ ] The sample database is created in the data folder and ships with both the Desktop app and the library
-- [ ] No "From UpsIDE" button
-- [ ] E2e: first run on an empty data folder, open the sample, test it
+- [x] Each of the four actions leads to its flow
+- [x] The sample database is created in the data folder and ships with both the Desktop app and the library
+- [x] No "From UpsIDE" button
+- [x] E2e: first run on an empty data folder, open the sample, test it
