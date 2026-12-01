@@ -143,8 +143,21 @@ export const postgresql: Driver<ServerTarget> = {
         return ask();
       });
     // Rolled back afterwards, so that nothing a statement set or wrote outlives it.
-    const begin = async () => void (readOnly && (await client.query('BEGIN TRANSACTION READ ONLY')));
-    const rollBack = async () => void (readOnly && (await client.query('ROLLBACK').catch(() => {})));
+    /**
+     * A page of a result is read in a transaction in which nothing can be written, when none is open: closing a
+     * cursor early commits what a function it calls has written so far. The transaction is ours, not the user's.
+     */
+    let reading = false;
+    const begin = async (paging = false) => {
+      if (readOnly || (paging && !transaction)) {
+        await client.query('BEGIN TRANSACTION READ ONLY');
+        reading = !readOnly;
+      }
+    };
+    const rollBack = async () => {
+      if (readOnly || reading) await client.query('ROLLBACK').catch(() => {});
+      reading = false;
+    };
     /** One statement of the user's, kept from writing on a Read-only connection. */
     const statement = async <T>(ask: () => Promise<T>, check = () => {}): Promise<T> => {
       await begin();
@@ -157,7 +170,7 @@ export const postgresql: Driver<ServerTarget> = {
     };
     /** The first page of a statement, read through a cursor which the result then keeps open. */
     const paged = async (sql: string, size: number, check: () => void): Promise<StatementResult> => {
-      await begin();
+      await begin(true);
       try {
         check();
       } catch (error) {
@@ -256,7 +269,7 @@ export const postgresql: Driver<ServerTarget> = {
           ),
         ),
       // What a Read-only connection has open is the Driver's own, and rolled back.
-      transaction: () => (readOnly ? undefined : transaction),
+      transaction: () => (readOnly || reading ? undefined : transaction),
       lost: () => lost,
       schemas: async () =>
         schemasFrom(

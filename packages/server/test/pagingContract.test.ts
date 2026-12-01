@@ -180,6 +180,29 @@ describe('the Driver contract: paging and cancel', () => {
       }
     });
 
+    if (engine === 'postgresql') {
+      it('writes nothing of a function that is read from, when only a page of it is read', async () => {
+        await sql('CREATE TABLE written (n INTEGER)');
+        await sql('CREATE FUNCTION write_one(x INTEGER) RETURNS INTEGER LANGUAGE sql AS $$ INSERT INTO written VALUES (x) RETURNING x $$');
+        const session = await contract.connect();
+        // The Engine refuses the write, which stops what paging would have kept in part.
+        await expect(session.run('SELECT write_one(n) FROM numbered', 10)).rejects.toThrow(/read-only/i);
+        expect(session.transaction()).toBeUndefined();
+        await usable(session);
+        expect(await sql('SELECT n FROM written')).toEqual([]);
+        // The reading itself leaves no transaction behind, whether it is read to its end or not.
+        expect(rowsOf(await session.run(IN_ORDER, 5)).more).toBe(true);
+        expect(session.transaction()).toBeUndefined();
+        await session.release();
+        expect(session.transaction()).toBeUndefined();
+        // In a transaction of the user's own the write is theirs, and can be rolled back.
+        await session.run('BEGIN');
+        await session.run('SELECT write_one(n) FROM numbered', 10);
+        await session.run('ROLLBACK');
+        expect(await sql('SELECT n FROM written')).toEqual([]);
+      });
+    }
+
     if (engine === 'sqlite') {
       it('keeps the session when the statement can be stopped between its rows', { timeout: 20_000 }, async () => {
         const session = await contract.connect();
