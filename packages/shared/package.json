@@ -3,6 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./connectionUrl": "./src/connectionUrl.ts" },
+  "exports": { ".": "./src/index.ts", "./connectionUrl": "./src/connectionUrl.ts", "./sql": "./src/sql.ts" },
   "scripts": { "typecheck": "tsc --noEmit" }
 }

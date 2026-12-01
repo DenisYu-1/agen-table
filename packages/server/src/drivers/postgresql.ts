@@ -2,7 +2,7 @@ import type { Duplex } from 'node:stream';
 import type { ConnectionOptions } from 'node:tls';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
 import pg from 'pg';
-import { byName, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { byName, faultAt, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { postgresqlObjects } from './postgresqlObjects.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
@@ -36,6 +36,14 @@ function resultOf({ fields, rows, rowCount }: pg.QueryArrayResult<Row>): Stateme
       }),
     ),
   };
+}
+
+/** `position` counts characters from 1, which a string index does not for all of them. */
+function placed(error: unknown, sql: string): unknown {
+  const { position } = error as { position?: string };
+  if (position === undefined) return error;
+  const before = Array.from(sql).slice(0, Number(position) - 1);
+  return faultAt(error, before.join("").length);
 }
 
 export const postgresql: Driver<ServerTarget> = {
@@ -108,7 +116,11 @@ export const postgresql: Driver<ServerTarget> = {
       run: (sql) =>
         statement(async () => {
           const config = { text: sql, queryMode: 'extended', rowMode: 'array' as const, types: AS_WRITTEN };
-          return resultOf(await client.query<Row>(config));
+          try {
+            return resultOf(await client.query<Row>(config));
+          } catch (error) {
+            throw placed(error, sql);
+          }
         }),
       lost: () => lost,
       schemas: async () =>

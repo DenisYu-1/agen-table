@@ -1,4 +1,11 @@
-import { API_PATHS, type ConsoleRunResult, type ConnectionRef, type RunOutcome } from '@agentable/shared';
+import {
+  API_PATHS,
+  type ConsoleRunResult,
+  type ConnectionRef,
+  type Engine,
+  type RunOutcome,
+} from '@agentable/shared';
+import { splitStatements } from '@agentable/shared/sql';
 import type { FastifyInstance } from 'fastify';
 import { leadingTo, type ExplorerDependencies } from './explorer.ts';
 import { httpError } from './jsonFile.ts';
@@ -12,6 +19,7 @@ interface Own {
   /** The Connection it is of, and how that led there when it was opened: see `leadingTo`. */
   of: string;
   opening: Promise<Opened & { serverVersion?: string }>;
+  engine: Engine;
   /** There once it is open. */
   lost?: () => boolean;
 }
@@ -45,7 +53,8 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     const there = open.get(id);
     if (there?.of === of && !there.lost?.()) return { own: there, opens: false };
     drop(id);
-    const own = { of } as Own;
+    // Without a target, opening says what is wrong.
+    const own = { of, engine: target?.engine } as Own;
     own.opening = (async () => {
       const opened = await sessions.open(ref, answersIn(body));
       if (!opened.session) return opened;
@@ -67,16 +76,17 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     type: 'object',
     required: ['console', 'id', 'sql'],
     // Checked below as well: the body is not coerced, so a number is not the id that reads the same.
-    properties: { console: {}, id: {}, project: {}, sql: {} },
+    properties: { console: {}, id: {}, project: {}, sql: {}, delimiter: {} },
   };
   app.post<{ Body: Record<string, unknown> }>(
     API_PATHS.consoleRun,
     { schema: { body: run }, bodyLimit: SQL_LIMIT },
     async (req): Promise<ConsoleRunResult> => {
-      const { console: id, id: connection, project, sql } = req.body;
+      const { console: id, id: connection, project, sql, delimiter = ';' } = req.body;
       for (const value of [id, connection, sql, project ?? '']) {
         if (typeof value !== 'string') throw httpError(400, 'console, id, project and sql must be text');
       }
+      if (typeof delimiter !== 'string' || !delimiter) throw httpError(400, 'delimiter must be text');
       const ref = { id: connection as string, ...(project !== undefined && { project: project as string }) };
       const { own, opens } = sessionOf(id as string, ref, req.body);
       let opened;
@@ -95,15 +105,23 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
       const { session, serverVersion } = opened;
       // Said once, by the run that opened the session.
       const passwordProblem = opens ? opened.passwordProblem : undefined;
-      const started = performance.now();
-      const done = <T>(result: T) => ({ ...result, ms: Math.round(performance.now() - started) });
-      let outcome: RunOutcome;
-      try {
-        outcome = done(await session.run(sql as string));
-      } catch (error) {
-        outcome = done({ error: reason(error) });
+      const statements = splitStatements(own.engine, sql as string, delimiter);
+      const outcomes: RunOutcome[] = [];
+      for (const { from, to, text } of statements) {
+        // Closed meanwhile: the rest is not wanted.
+        if (open.get(id as string) !== own) break;
+        const started = performance.now();
+        const done = <T>(result: T) => ({ from, to, ms: Math.round(performance.now() - started), ...result });
+        try {
+          outcomes.push(done(await session.run(text)));
+        } catch (error) {
+          const { at } = error as { at?: number };
+          outcomes.push(done({ error: reason(error), ...(at !== undefined && { at }) }));
+          break;
+        }
       }
-      return { serverVersion, outcome, ...(passwordProblem && { passwordProblem }) };
+      const notRun = statements.length - outcomes.length;
+      return { serverVersion, outcomes, ...(notRun && { notRun }), ...(passwordProblem && { passwordProblem }) };
     },
   );
   app.delete<{ Querystring: { console: string } }>(
