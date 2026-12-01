@@ -1,6 +1,6 @@
 # 10: Home browsing
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/connections/spec.md` (story 8). Design board: "Home · connections".
 
@@ -8,9 +8,9 @@ Spec: `.scratch/connections/spec.md` (story 8). Design board: "Home · connectio
 
 **Blocked by:** 07, 09.
 
-- [ ] Search over name, host and Project; the top bar field and its shortcut work
-- [ ] Project and Tier filters, combined with search
-- [ ] Pin and unpin; recent means last tested (the workbench spec later updates it on connect)
-- [ ] Pinned, recent and the cards/list choice are kept in the data folder, never in a Project file
-- [ ] Details panel as in the design, without Redis cards or MCP badge
-- [ ] E2e for search, filters, pin and view switch
+- [x] Search over name, host and Project; the top bar field and its shortcut work
+- [x] Project and Tier filters, combined with search
+- [x] Pin and unpin; recent means last tested (the workbench spec later updates it on connect)
+- [x] Pinned, recent and the cards/list choice are kept in the data folder, never in a Project file
+- [x] Details panel as in the design, without Redis cards or MCP badge
+- [x] E2e for search, filters, pin and view switch

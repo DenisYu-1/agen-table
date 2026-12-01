@@ -141,7 +141,7 @@
 .agentable .navlink { display: flex; align-items: center; gap: 9px; height: 30px; padding: 0 10px; border-radius: 6px; color: var(--color-text); font-size: 13px; border: 0; background: transparent; cursor: pointer; width: 100%; text-align: left; font-family: inherit; }
 .agentable .navlink:hover:enabled { background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
 .agentable .navlink:disabled { cursor: default; }
-.agentable .navlink[aria-current='page'] { background: var(--color-accent-100); color: var(--color-accent-800); font-weight: 600; }
+.agentable .navlink[aria-current='page'], .agentable .navlink[aria-pressed='true'] { background: var(--color-accent-100); color: var(--color-accent-800); font-weight: 600; }
 
 .agentable .setrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 24px; align-items: center; padding: 12px 0; }
 
@@ -198,7 +198,7 @@
 .agentable [data-color='green'] { --color-env: oklch(0.64 0.12 150); }
 .agentable [data-color='blue'] { --color-env: oklch(0.6 0.1 245); }
 .agentable [data-color='violet'] { --color-env: oklch(0.58 0.12 300); }
-.agentable [data-color]:not(.swatch) { border-top: 3px solid var(--color-env); }
+.agentable [data-color]:not(.swatch):not(.sq) { border-top: 3px solid var(--color-env); }
 .agentable .swatch { width: 24px; height: 24px; padding: 0; border-radius: 6px; border: 1px solid var(--color-neutral-500); background: var(--color-env); cursor: pointer; }
 .agentable .swatch[data-color='none'] { background: linear-gradient(to top right, transparent 46%, var(--color-neutral-600) 46% 54%, transparent 54%); }
 .agentable .swatch[aria-pressed='true'] { box-shadow: 0 0 0 2px var(--color-bg), 0 0 0 4px var(--color-text); }
@@ -212,6 +212,21 @@
 
 .agentable .toggle { width: 15px; height: 15px; margin: 0; justify-self: start; accent-color: var(--color-accent); cursor: pointer; }
 .agentable .seg button:disabled { opacity: .45; cursor: not-allowed; }
+
+/* The home page. A card's name is its button; the whole card takes a click as well. */
+.agentable li.card { cursor: pointer; }
+.agentable li.card:hover { border-left-color: var(--color-accent-400); border-right-color: var(--color-accent-400); border-bottom-color: var(--color-accent-400); }
+/* A ring inside, so that the color bar on top stays. */
+.agentable li.card[data-selected] { box-shadow: inset 0 0 0 1px var(--color-accent); background: color-mix(in srgb, var(--color-accent) 5%, transparent); }
+.agentable .cardname { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; border: 0; padding: 0; background: transparent; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.agentable .tbl { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.agentable .tbl th { text-align: left; font-size: 10.5px; font-weight: 400; letter-spacing: .1em; text-transform: uppercase; color: var(--color-neutral-700); padding: 6px 10px; border-bottom: 1px solid var(--color-divider); white-space: nowrap; }
+.agentable .tbl td { padding: 5px 10px; border-bottom: 1px solid color-mix(in srgb, var(--color-text) 7%, transparent); vertical-align: middle; white-space: nowrap; }
+.agentable .tbl tbody tr { cursor: pointer; }
+.agentable .tbl tbody tr:hover { background: color-mix(in srgb, var(--color-text) 3%, transparent); }
+.agentable .tbl tbody tr[data-selected] { background: var(--color-accent-100); }
+.agentable .sq { width: 9px; height: 9px; border-radius: 2px; flex: none; display: inline-block; border: 1px solid var(--color-neutral-400); background: var(--color-env, var(--color-neutral-300)); }
+.agentable .ib[aria-pressed='true'] { color: var(--color-accent-700); background: var(--color-accent-100); }
 
 /* Last, to win over components. For the descendants of `.agentable` only, so a host's `.flex` is not touched. */
 .agentable {

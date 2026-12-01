@@ -1,18 +1,26 @@
 import {
   API_PATHS,
   safetyOf,
+  TIER_DEFAULTS,
+  TIERS,
   type Connection,
-  type ConnectionList,
+  type ConnectionList as Connections,
+  type HomeChange,
+  type HomeState,
+  type Layout,
   type PasswordOutcome,
   type ProjectConnections,
 } from '@agentable/shared';
-import { Copy, Lock, Pencil, Plus, Settings, Trash2 } from 'lucide-react';
+import { Clock, Database, KeyRound, Pin, Plus, Settings } from 'lucide-react';
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import { connectionPath, errorText, type FetchJson } from '../api.ts';
+import { ConnectionDetails } from '../components/ConnectionDetails.tsx';
+import { ConnectionList, type ItemActions } from '../components/ConnectionList.tsx';
+import { FilterButton } from '../components/FilterButton.tsx';
 import { ProjectsNav } from '../components/ProjectsNav.tsx';
-import { TierTag } from '../components/Safety.tsx';
+import { TIER_NAMES, TierTag } from '../components/Safety.tsx';
 import { Brand, SearchField, ThemeButton } from '../components/TopBar.tsx';
-import { ENGINE_INFO } from '../engines.ts';
+import { keyOf, type Filter, type Item } from '../home.ts';
 import { projectName, type PickPath } from '../paths.ts';
 
 interface Props {
@@ -31,29 +39,77 @@ interface Props {
   onEdit: (connection: Connection, project: string | undefined, projects: ProjectConnections[]) => void;
 }
 
-/** The design's home: the Projects, the Connections by where they are stored, and details still empty. */
+const VIEWS = [
+  ['all', 'All connections', Database],
+  ['recent', 'Recent', Clock],
+  ['pinned', 'Pinned', Pin],
+] as const;
+const VIEW_TITLES = { all: 'All connections', recent: 'Recent', pinned: 'Pinned' };
+const EVERYTHING: Filter = { view: 'all' };
+const SEARCH_KEY = navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl K';
+
+/** The Connections of one place, or of a view that goes across places, and what is wrong there. */
+interface Section {
+  key: string;
+  label: string;
+  title?: string;
+  path?: string;
+  problem?: string;
+  items: Item[];
+  /** Said when it is a Project with none. */
+  empty?: string;
+}
+
+/** The design's home: the filters, the Connections by where they are stored, and the selected one's details. */
 export function HomePage(props: Props) {
   const { fetchJson, pickFolder, status, error, notice, onNotice, onToggleTheme, onSettings, onNew, onEdit } = props;
-  const [list, setList] = useState<ConnectionList>();
+  const [list, setList] = useState<Connections>();
+  /** What this install remembers of the home page. */
+  const [home, setHome] = useState<HomeState>();
   const projects = list?.projects ?? [];
   /** Why the Connections could not be read or changed. */
   const [problem, setProblem] = useState('');
-  const [deleting, setDeleting] = useState<{ connection: Connection; project?: ProjectConnections }>();
+  const [deleting, setDeleting] = useState<Item>();
+  const [query, setQuery] = useState('');
+  const [chosen, setChosen] = useState<Filter>(EVERYTHING);
+  const [picked, setPicked] = useState<string>();
+  const search = useRef<HTMLInputElement>(null);
 
   const read = useCallback(
     () =>
-      fetchJson(API_PATHS.connections).then(
-        (list) => setList(list as ConnectionList),
+      Promise.all([
+        fetchJson(API_PATHS.connections),
+        // The Connections show even if what was chosen about them cannot be read.
+        fetchJson(API_PATHS.home).catch((reason) => void setProblem(errorText(reason))),
+      ]).then(
+        ([list, home]) => {
+          setList(list as Connections);
+          setHome(home as HomeState | undefined);
+        },
         (reason) => setProblem(errorText(reason)),
       ),
     [fetchJson],
   );
   useEffect(() => void read(), [read]);
 
-  const change = (path: string, method: string) => {
+  useEffect(() => {
+    const focusSearch = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== 'k' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
+      // In a host's page, keys pressed outside of Agentable stay the host's.
+      const root = search.current?.closest('.agentable');
+      if (event.target !== document.body && !root?.contains(event.target as Node)) return;
+      event.preventDefault();
+      search.current?.focus();
+      search.current?.select();
+    };
+    window.addEventListener('keydown', focusSearch);
+    return () => window.removeEventListener('keydown', focusSearch);
+  }, []);
+
+  const change = (path: string, method: string, body?: HomeChange) => {
     setProblem('');
     onNotice(undefined);
-    fetchJson(path, { method }).then(
+    fetchJson(path, { method, body }).then(
       (outcome) => {
         onNotice((outcome as PasswordOutcome).passwordProblem);
         return read();
@@ -65,55 +121,112 @@ export function HomePage(props: Props) {
     );
   };
 
-  const cards = (label: string, connections: Connection[], project?: ProjectConnections) => {
-    // Under a heading of its group, a card's heading is one level below it.
-    const Name = projects.length ? 'h3' : 'h2';
-    return (
-      <ul aria-label={label} className="cards">
-        {connections.map((connection) => (
-          <li key={connection.id} className="card flex-col gap-2 p-3" data-color={connection.color}>
-            <div className="flex items-center gap-2">
-              <Name className="h m-0 min-w-0 flex-1 truncate text-[17px]">{connection.name}</Name>
-              <TierTag tier={safetyOf(connection).tier} />
-            </div>
-            <span className="help truncate font-mono" title={address(connection)}>
-              {ENGINE_INFO[connection.engine].name} · {address(connection)}
-            </span>
-            <div className="flex items-center justify-end gap-0.5">
-              {safetyOf(connection).readOnly && (
-                <span className="help mr-auto flex items-center gap-1">
-                  <Lock size={12} strokeWidth={1.5} aria-hidden />
-                  Read-only
-                </span>
-              )}
-              {(
-                [
-                  ['Edit', Pencil, () => onEdit(connection, project?.path, projects)],
-                  [
-                    'Duplicate',
-                    Copy,
-                    () => change(connectionPath(connection.id, project?.path, '/duplicate'), 'POST'),
-                  ],
-                  ['Delete', Trash2, () => setDeleting({ connection, project })],
-                ] as const
-              ).map(([action, Icon, onClick]) => (
-                <button
-                  key={action}
-                  type="button"
-                  className="ib"
-                  onClick={onClick}
-                  aria-label={`${action} ${connection.name}`}
-                  title={action}
-                >
-                  <Icon size={14} strokeWidth={1.5} aria-hidden />
-                </button>
-              ))}
-            </div>
-          </li>
-        ))}
-      </ul>
+  const entries = new Map(home?.connections.map((entry) => [keyOf(entry.id, entry.project), entry]));
+  const itemsOf = (connections: Connection[], project?: ProjectConnections): Item[] =>
+    connections.map((connection) => {
+      const key = keyOf(connection.id, project?.path);
+      return { key, connection, project, entry: entries.get(key) };
+    });
+  const personal = itemsOf(list?.connections ?? []);
+  const all = [...personal, ...projects.flatMap((project) => itemsOf(project.connections, project))];
+
+  // A Project that was closed is no longer there to filter by.
+  const filter =
+    'project' in chosen && chosen.project && !projects.some(({ path }) => path === chosen.project)
+      ? EVERYTHING
+      : chosen;
+  const view = 'view' in filter ? filter.view : undefined;
+  const wanted = query.trim().toLowerCase();
+  const matches = ({ connection, project, entry }: Item) => {
+    if (view === 'pinned' && !entry?.pinned) return false;
+    if (view === 'recent' && !entry?.testedAt) return false;
+    if ('tier' in filter && safetyOf(connection).tier !== filter.tier) return false;
+    if ('project' in filter && (project?.path ?? '') !== filter.project) return false;
+    // SQLite has no host: its file is where it is.
+    const where = connection.engine === 'sqlite' ? connection.file : connection.host;
+    return [connection.name, where, project ? projectName(project.path) : ''].some((text) =>
+      text.toLowerCase().includes(wanted),
     );
   };
+  const shown = all.filter(matches);
+  if (view === 'recent') shown.sort((a, b) => b.entry!.testedAt!.localeCompare(a.entry!.testedAt!));
+  const selected = shown.find(({ key }) => key === picked) ?? shown[0];
+
+  /** The title already names the one place a Project filter shows. */
+  const headings = projects.length > 0 && !('project' in filter);
+  const places: Section[] = [
+    {
+      key: '',
+      label: 'Saved connections',
+      title: headings ? 'This machine' : undefined,
+      problem: list?.problem,
+      items: shown.filter((item) => !item.project),
+    },
+    ...projects.map((project) => ({
+      key: project.path,
+      label: `Connections in ${projectName(project.path)}`,
+      title: headings ? projectName(project.path) : undefined,
+      path: headings ? project.path : undefined,
+      problem: project.problem,
+      items: shown.filter((item) => item.project === project),
+      empty:
+        !project.problem && !project.connections.length && !wanted && (view === 'all' || 'project' in filter)
+          ? 'No connections in this Project yet.'
+          : undefined,
+    })),
+  ].filter((place) => !('project' in filter) || place.key === filter.project);
+  // The latest first, wherever they are stored; what is wrong with a place is still said.
+  const sections: Section[] =
+    view === 'recent'
+      ? [
+          { key: 'recent', label: 'Recent connections', items: shown },
+          ...places.map((place) => ({ ...place, key: `place ${place.key}`, items: [] })),
+        ]
+      : places;
+
+  const nothing = () => {
+    if (!list || shown.length || list.problem) return;
+    if (!all.length && view === 'all') return projects.length ? undefined : 'No connections yet.';
+    if (wanted) return `No connections match “${query.trim()}”.`;
+    if (view === 'pinned') return 'No pinned connections.';
+    if (view === 'recent') return 'No connections tested yet.';
+    if ('tier' in filter) return `No ${TIER_NAMES[filter.tier]} connections.`;
+  };
+  const empty = nothing();
+
+  let title = 'This machine';
+  let subtitle = `${shown.length} of ${all.length} connections`;
+  if ('tier' in filter) title = TIER_NAMES[filter.tier];
+  else if ('view' in filter) title = VIEW_TITLES[filter.view];
+  else {
+    const opened = projects.find(({ path }) => path === filter.project);
+    subtitle = 'Connections saved only on this machine';
+    if (opened) {
+      title = projectName(opened.path);
+      subtitle = `${opened.path} · ${opened.connections.length} connections`;
+      if (home) subtitle += ` from ${home.projectFile}`;
+    }
+  }
+
+  const edit = ({ connection, project }: Item) => onEdit(connection, project?.path, projects);
+  const actions: ItemActions = {
+    onSelect: ({ key }) => setPicked(key),
+    onPin: ({ connection, project, entry }) =>
+      change(API_PATHS.home, 'PUT', {
+        connection: { id: connection.id, project: project?.path },
+        pinned: !entry?.pinned,
+      }),
+    onEdit: edit,
+    onDuplicate: ({ connection, project }) =>
+      change(connectionPath(connection.id, project?.path, '/duplicate'), 'POST'),
+    onDelete: setDeleting,
+  };
+  const layout = home?.layout ?? 'cards';
+  const chooseLayout = (layout: Layout) => {
+    setHome((current) => current && { ...current, layout });
+    change(API_PATHS.home, 'PUT', { layout });
+  };
+  const count = (test: (item: Item) => unknown) => all.filter(test).length;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -130,7 +243,14 @@ export function HomePage(props: Props) {
         </nav>
         <div className="flex flex-1 justify-center">
           <div className="w-full max-w-[440px]">
-            <SearchField label="Search connections" placeholder="Search connections, hosts, projects" kbd="⌘K" />
+            <SearchField
+              label="Search connections"
+              placeholder="Search connections, hosts, projects"
+              kbd={SEARCH_KEY}
+              inputRef={search}
+              value={query}
+              onChange={setQuery}
+            />
           </div>
         </div>
         <ThemeButton onClick={onToggleTheme} />
@@ -140,24 +260,78 @@ export function HomePage(props: Props) {
       </header>
 
       <div className="flex min-h-0 flex-1">
-        <aside aria-label="Groups" className="w-[236px] flex-none overflow-auto border-r border-divider">
-          <ProjectsNav
-            fetchJson={fetchJson}
-            pickFolder={pickFolder}
-            projects={projects}
-            onChange={() => void read()}
-            onProblem={setProblem}
-          />
-          {list?.projectsProblem && (
-            <p role="alert" className="banner-danger m-2">
-              {list.projectsProblem}
-            </p>
-          )}
+        <aside aria-label="Groups" className="flex w-[236px] flex-none flex-col border-r border-divider">
+          <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-auto px-2 py-2.5">
+            <div className="flex flex-col gap-px">
+              {VIEWS.map(([id, label, Icon]) => (
+                <FilterButton
+                  key={id}
+                  label={label}
+                  count={count(({ entry }) => id === 'all' || (id === 'recent' ? entry?.testedAt : entry?.pinned))}
+                  icon={<Icon size={14} strokeWidth={1.5} aria-hidden />}
+                  pressed={view === id}
+                  onClick={() => setChosen({ view: id })}
+                />
+              ))}
+            </div>
+            <ProjectsNav
+              fetchJson={fetchJson}
+              pickFolder={pickFolder}
+              projects={projects}
+              selected={'project' in filter ? filter.project : undefined}
+              onSelect={(project) => setChosen({ project })}
+              personal={personal.length}
+              onChange={() => void read()}
+              onProblem={setProblem}
+            />
+            {list?.projectsProblem && (
+              <p role="alert" className="banner-danger m-0">
+                {list.projectsProblem}
+              </p>
+            )}
+            <div role="group" aria-label="Tier" className="flex flex-col gap-px">
+              <span className="cap px-2.5 pb-1" aria-hidden>
+                Tier
+              </span>
+              {TIERS.map((tier) => {
+                const pressed = 'tier' in filter && filter.tier === tier;
+                return (
+                  <FilterButton
+                    key={tier}
+                    label={TIER_NAMES[tier]}
+                    count={count(({ connection }) => safetyOf(connection).tier === tier)}
+                    icon={<span className="sq" data-color={TIER_DEFAULTS[tier].color} aria-hidden />}
+                    pressed={pressed}
+                    onClick={() => setChosen(pressed ? EVERYTHING : { tier })}
+                  />
+                );
+              })}
+            </div>
+          </div>
+          <p className="help m-0 flex flex-none gap-1.5 border-t border-divider p-2.5 wrap-anywhere">
+            <KeyRound size={13} strokeWidth={1.5} aria-hidden />
+            <span className="min-w-0 flex-1">
+              Passwords live in the system keychain.
+              {home && ` Project connections are read from ${home.projectFile}.`}
+            </span>
+          </p>
         </aside>
         {/* In a small panel the page scrolls rather than squeeze the Connections away. */}
-        <main className="flex min-h-0 min-w-[300px] flex-1 flex-col">
-          <div className="flex flex-none items-end gap-3 px-6 pt-4.5 pb-3.5">
-            <h1 className="h m-0 flex-1 text-[28px]">Connections</h1>
+        <main className={`flex min-h-0 flex-1 flex-col ${selected ? 'min-w-[620px]' : 'min-w-[300px]'}`}>
+          <div className="flex flex-none flex-wrap items-end gap-3.5 px-6 pt-4.5 pb-3.5">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <h1 className="h m-0 truncate text-[28px]">{title}</h1>
+              <span className="help truncate font-mono" title={subtitle}>
+                {list && subtitle}
+              </span>
+            </div>
+            <div role="group" aria-label="Layout" className="seg">
+              {(['cards', 'list'] as const).map((option) => (
+                <button key={option} type="button" aria-pressed={layout === option} onClick={() => chooseLayout(option)}>
+                  {option === 'cards' ? 'Cards' : 'List'}
+                </button>
+              ))}
+            </div>
             <button type="button" className="btn btn-primary" onClick={() => onNew(projects)}>
               <Plus size={14} strokeWidth={1.75} aria-hidden />
               New connection
@@ -176,37 +350,52 @@ export function HomePage(props: Props) {
                   {notice}
                 </p>
               )}
-              {list && !projects.length && !list.problem && !list.connections.length && (
-                <p className="help m-0">No connections yet.</p>
-              )}
               {list && (
                 <div className="flex flex-col gap-5">
-                  <Group title={projects.length ? 'This machine' : undefined} problem={list.problem}>
-                    {!!list.connections.length && cards('Saved connections', list.connections)}
-                  </Group>
-                  {projects.map((project) => (
-                    <Group
-                      key={project.path}
-                      title={projectName(project.path)}
-                      path={project.path}
-                      problem={project.problem}
-                    >
-                      {project.connections.length ? (
-                        cards(`Connections in ${projectName(project.path)}`, project.connections, project)
-                      ) : (
-                        !project.problem && <p className="help m-0">No connections in this Project yet.</p>
-                      )}
-                    </Group>
-                  ))}
+                  {sections
+                    .filter(({ items, problem, empty }) => items.length || problem || empty)
+                    .map((section) => (
+                      <Group key={section.key} title={section.title} path={section.path} problem={section.problem}>
+                        {!!section.items.length && (
+                          <ConnectionList
+                            label={section.label}
+                            items={section.items}
+                            layout={layout}
+                            selected={selected?.key}
+                            // Under a heading of its group, a card's heading is one level below it.
+                            heading={section.title ? 'h3' : 'h2'}
+                            {...actions}
+                          />
+                        )}
+                        {section.empty && <p className="help m-0">{section.empty}</p>}
+                      </Group>
+                    ))}
                 </div>
               )}
+              {empty && (
+                <p className="help m-0">
+                  {empty}{' '}
+                  {wanted && !!all.length && (
+                    <button type="button" className="btn btn-ghost" onClick={() => setQuery('')}>
+                      Clear search
+                    </button>
+                  )}
+                </p>
+              )}
             </div>
-            <aside aria-label="Connection details" className="w-[330px] flex-none border-l border-divider" />
+            {selected && (
+              <ConnectionDetails
+                item={selected}
+                personalFile={home?.personalFile ?? 'Agentable'}
+                onEdit={() => edit(selected)}
+              />
+            )}
           </div>
         </main>
       </div>
 
       <footer className="statusbar">
+        {list && <span>{all.length} connections</span>}
         {error && <span role="status">{error}</span>}
         <span className="flex-1" />
         <span className="font-mono">{status}</span>
@@ -244,7 +433,7 @@ function Group({
     <section aria-labelledby={title ? id : undefined} className="flex flex-col gap-2 empty:hidden">
       {title && (
         <div className="flex min-w-0 items-baseline gap-2">
-          <h2 id={id} className="h m-0 text-[20px]">
+          <h2 id={id} className="h m-0 max-w-[60%] flex-none truncate text-[20px]">
             {title}
           </h2>
           {path && (
@@ -263,12 +452,6 @@ function Group({
     </section>
   );
 }
-
-/** Where the database is: `host:port/database`, or the file. */
-const address = (connection: Connection) =>
-  connection.engine === 'sqlite'
-    ? connection.file
-    : `${connection.host}:${connection.port}${connection.database ? `/${connection.database}` : ''}`;
 
 /** A modal dialog of the browser's own: it holds the focus, and Esc cancels. */
 function ConfirmDelete({
