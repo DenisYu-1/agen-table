@@ -17,7 +17,7 @@ const asSocket = (stream: Duplex) =>
 
 export const postgresql: Driver<ServerTarget> = {
   capabilities: { schemas: true, triggers: true, events: false, routines: true, grants: true, tls: true, ssh: true },
-  async connect(target, { password, timeoutMs, stream }) {
+  async connect(target, { password, timeoutMs, queryTimeoutMs, stream }) {
     const { host, port, user, database } = target;
     const open = async (tls: ConnectionOptions | false) => {
       const through = stream && asSocket(await stream());
@@ -35,7 +35,7 @@ export const postgresql: Driver<ServerTarget> = {
         // Always said: left out, pg would take PGSSLMODE.
         ssl: tls,
         connectionTimeoutMillis: timeoutMs,
-        query_timeout: timeoutMs,
+        query_timeout: queryTimeoutMs,
       });
       // A connection lost later fails the next question; without a listener it would end the process.
       client.on('error', () => {});

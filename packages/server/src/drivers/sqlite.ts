@@ -35,7 +35,7 @@ export const sqlite: Driver<FileTarget> = {
     tls: false,
     ssh: false,
   },
-  async connect(target, { timeoutMs }) {
+  async connect(target, { timeoutMs, queryTimeoutMs }) {
     const { file } = target;
     checkFile(file);
 
@@ -43,21 +43,24 @@ export const sqlite: Driver<FileTarget> = {
     const worker = new Worker(WORKER, { eval: true, workerData: { file, readOnly } });
     // An error between two questions would otherwise end the process.
     worker.on('error', () => {});
-    /** The worker's next message; its error, or silence for too long, throws and ends it. */
-    const answer = async (): Promise<unknown> => {
+    // A terminated worker says nothing more to what waits for it.
+    const closed = new AbortController();
+    /** The worker's next message; its error, closing, or silence for too long throws and ends it. */
+    const answer = async (limitMs?: number): Promise<unknown> => {
+      const signals = [closed.signal, ...(limitMs === undefined ? [] : [AbortSignal.timeout(limitMs)])];
       try {
-        const [message] = await once(worker, 'message', { signal: AbortSignal.timeout(timeoutMs) });
+        const [message] = await once(worker, 'message', { signal: AbortSignal.any(signals) });
         return message;
       } catch (error) {
         void worker.terminate();
-        throw error;
+        throw closed.signal.aborted ? closed.signal.reason : error;
       }
     };
-    await answer();
+    await answer(timeoutMs);
     const inTurn = oneAtATime();
     const query = (sql: string) =>
       inTurn(async () => {
-        const answered = answer();
+        const answered = answer(queryTimeoutMs);
         worker.postMessage(sql);
         const { rows, error } = (await answered) as { rows?: unknown[]; error?: string };
         if (!rows) throw new Error(error);
@@ -68,7 +71,10 @@ export const sqlite: Driver<FileTarget> = {
       async serverVersion() {
         return String(((await query('SELECT sqlite_version() AS version')) as { version: string }[])[0]!.version);
       },
-      close: async () => void (await worker.terminate()),
+      async close() {
+        closed.abort(new Error('the session was closed'));
+        await worker.terminate();
+      },
     };
   },
 };

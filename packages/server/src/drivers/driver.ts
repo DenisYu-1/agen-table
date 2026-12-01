@@ -24,13 +24,16 @@ export interface Session {
    * the Engine itself cannot write.
    */
   query(sql: string): Promise<unknown[]>;
+  /** What still waits for an answer then fails. */
   close(): Promise<void>;
 }
 
 export interface ConnectOptions {
   password?: string;
-  /** How long signing in, and then each question, may take. */
+  /** How long signing in may take. */
   timeoutMs: number;
+  /** How long each question may then take. Left out, as long as the Engine takes. */
+  queryTimeoutMs?: number;
   /**
    * With a tunnel: a new stream to the database, to speak over instead of connecting. The target's host stays
    * the database's own, which is what its certificate is checked against.

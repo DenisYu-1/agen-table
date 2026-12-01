@@ -1,6 +1,6 @@
 # 01: Prefactor: open a session for a saved Connection
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/workbench/spec.md` (stories none (refactor)). Design board: "Workbench · console, grid, assistant".
 
@@ -8,8 +8,8 @@ Spec: `.scratch/workbench/spec.md` (stories none (refactor)). Design board: "Wor
 
 **Blocked by:** None (can start immediately).
 
-- [ ] Test connection goes through the shared path
-- [ ] The path answers with a session, or with what the user has to be asked for
-- [ ] A session opened this way stays open until closed, and its tunnel closes with it and when the handler closes
-- [ ] The time limit for signing in does not become a limit on how long a later query may run
-- [ ] Existing server tests and e2e pass without changed expectations
+- [x] Test connection goes through the shared path
+- [x] The path answers with a session, or with what the user has to be asked for
+- [x] A session opened this way stays open until closed, and its tunnel closes with it and when the handler closes
+- [x] The time limit for signing in does not become a limit on how long a later query may run
+- [x] Existing server tests and e2e pass without changed expectations
