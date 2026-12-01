@@ -4,11 +4,13 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import {
   API_PATHS,
+  LAYOUTS,
   THEMES,
   TOKEN_HEADER,
   type AppInfo,
   type Connection,
   type ConnectionList,
+  type HomeChange,
   type PasswordOutcome,
   type ProjectConnections,
   type SavedConnection,
@@ -20,6 +22,7 @@ import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { connectionsFile, inputOf } from './connections.ts';
 import { scanEnv } from './envImport.ts';
+import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
 import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
@@ -119,6 +122,22 @@ export function createHandler(options: HandlerOptions): Handler {
     { schema: { body: { type: 'object', required: ['theme'], properties: { theme: { enum: THEMES } } } } },
     async (req) => settings.save({ theme: req.body.theme }),
   );
+  const home = homeFile(dataDir, store.projectFolder);
+  app.get(API_PATHS.home, async () => home.read());
+  const text = { type: 'string' };
+  const homeChange = {
+    type: 'object',
+    properties: {
+      layout: { enum: LAYOUTS },
+      connection: { type: 'object', required: ['id'], properties: { id: text, project: text } },
+      pinned: { type: 'boolean' },
+      tested: { const: true },
+      serverVersion: text,
+    },
+  };
+  app.put<{ Body: HomeChange }>(API_PATHS.home, { schema: { body: homeChange } }, async (req) =>
+    home.change(req.body),
+  );
   const personal = connectionsFile(join(dataDir, 'connections.json'));
   const projects = projectsIn(dataDir, homeDir, store.projectFolder);
   // The body is checked by the file's own schema, which the files read from disk go through as well.
@@ -212,6 +231,7 @@ export function createHandler(options: HandlerOptions): Handler {
     // Written where it goes first: a failure in between leaves two of it rather than none.
     const moved = fileOf(to).adopt(source.entry(id), req.body);
     source.remove(id);
+    home.moved({ id, project: from }, to as string | undefined);
     return keep(moved, given, before);
   });
   app.delete<One>(one, async (req) => {

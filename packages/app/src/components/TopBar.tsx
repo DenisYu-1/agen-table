@@ -1,4 +1,5 @@
 import { Moon, Search } from 'lucide-react';
+import type { Ref } from 'react';
 
 export function Brand({ onClick }: { onClick?: () => void }) {
   return (
@@ -8,12 +9,37 @@ export function Brand({ onClick }: { onClick?: () => void }) {
   );
 }
 
-/** Nothing to search yet, so the field takes no input. */
-export function SearchField({ label, placeholder, kbd }: { label: string; placeholder: string; kbd?: string }) {
+/** Without `onChange` there is nothing to search yet, so the field takes no input. */
+export function SearchField({
+  label,
+  placeholder,
+  kbd,
+  value,
+  onChange,
+  inputRef,
+}: {
+  label: string;
+  placeholder: string;
+  kbd?: string;
+  value?: string;
+  onChange?: (value: string) => void;
+  inputRef?: Ref<HTMLInputElement>;
+}) {
   return (
     <label className="search w-full">
       <Search size={14} strokeWidth={1.5} aria-hidden />
-      <input aria-label={label} placeholder={placeholder} disabled />
+      <input
+        ref={inputRef}
+        // Esc empties it.
+        type="search"
+        aria-label={label}
+        placeholder={placeholder}
+        autoComplete="off"
+        spellCheck={false}
+        value={value}
+        onChange={onChange && ((event) => onChange(event.target.value))}
+        disabled={!onChange}
+      />
       {kbd && <span className="kbd">{kbd}</span>}
     </label>
   );
