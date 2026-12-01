@@ -8,6 +8,10 @@ export const connectionPath = (id: string, project?: string, action = '') =>
   `${API_PATHS.connections}/${encodeURIComponent(id)}${action}` +
   (project === undefined ? '' : `?${new URLSearchParams({ project })}`);
 
+/** The explorer's path for one Connection, or what is asked about it. */
+export const explorerPath = (path: string, { id, project }: ConnectionRef, more: Record<string, string> = {}) =>
+  `${path}?${new URLSearchParams({ id, ...(project !== undefined && { project }), ...more })}`;
+
 /** How the components reach the Embedding API. They take it as a prop, so whoever shows them decides how. */
 export type FetchJson = (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>;
 
