@@ -12,7 +12,7 @@ import {
 import { TriangleAlert } from 'lucide-react';
 import { useId } from 'react';
 
-const TIER_NAMES: Record<Tier, string> = { local: 'Local', test: 'Test', staging: 'Staging', production: 'Production' };
+export const TIER_NAMES: Record<Tier, string> = { local: 'Local', test: 'Test', staging: 'Staging', production: 'Production' };
 const TIER_HELP: Record<Tier, string> = {
   local: 'Your machine or a container.',
   test: 'Wiped by the test suite.',

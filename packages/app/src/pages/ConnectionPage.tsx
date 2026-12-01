@@ -17,8 +17,8 @@ import {
 } from '@agentable/shared';
 import type { ParsedConnectionUrl } from '@agentable/shared/connectionUrl';
 import { X } from 'lucide-react';
-import { useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
-import { connectionPath, errorText, type FetchJson } from '../api.ts';
+import { useEffect, useId, useState, type FormEvent, type InputHTMLAttributes } from 'react';
+import { connectionPath, errorText, recordTest, type FetchJson } from '../api.ts';
 import { AccessSection, TierFields, TierTag, withTier, withUrlTls, type Safety } from '../components/Safety.tsx';
 import { PasteUrl } from '../components/PasteUrl.tsx';
 import { TestPane, useConnectionTest } from '../components/TestPane.tsx';
@@ -223,6 +223,11 @@ function Details({
     connection !== undefined && connection.engine !== 'sqlite' && connection.askPassword === true,
   );
   const test = useConnectionTest(fetchJson);
+  // Of a saved Connection, each test that ran counts at once; of a new one, the one it is saved after.
+  const steps = test.tried?.steps;
+  useEffect(() => {
+    if (steps && connection) void recordTest(fetchJson, { id: connection.id, project }, steps);
+  }, [fetchJson, connection, project, steps]);
   const change = (field: keyof typeof values, value: string) => {
     // From the latest values: a picked file arrives after other fields may have changed.
     setValues((current) => ({ ...current, [field]: value }));
@@ -282,7 +287,11 @@ function Details({
       method: connection ? 'PUT' : 'POST',
       body: { ...input(), password: password || undefined, sshSecret: typedSshSecret(), project: storedIn || undefined },
     }).then(
-      (saved) => onSaved((saved as SavedConnection).passwordProblem),
+      async (saved) => {
+        const { id, passwordProblem } = saved as SavedConnection;
+        if (steps && !connection) await recordTest(fetchJson, { id, project: storedIn || undefined }, steps);
+        onSaved(passwordProblem);
+      },
       (reason) => {
         setSaving(false);
         setError(`Not saved: ${errorText(reason)}`);
