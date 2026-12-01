@@ -1,0 +1,244 @@
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
+import type { APIRequestContext, Page } from '@playwright/test';
+import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
+import { expect, test, type TestServer } from './fixtures.ts';
+
+// The worker's server, and so its files, is shared by the tests it runs.
+test.beforeEach(({ server }) => {
+  for (const file of ['connections.json', 'projects.json']) rmSync(join(server.dataDir, file), { force: true });
+});
+
+const NAMES: Record<Engine, string> = { mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL', sqlite: 'SQLite' };
+const TABLE = 'console_orders';
+
+test.beforeAll(async ({ databases }) => {
+  for (const engine of ENGINES) {
+    await databases.query(engine, `DROP TABLE IF EXISTS ${TABLE}`);
+    await databases.query(engine, `CREATE TABLE ${TABLE} (id BIGINT, note VARCHAR(20))`);
+    await databases.query(engine, `INSERT INTO ${TABLE} VALUES (9223372036854775807, NULL), (2, 'two')`);
+  }
+});
+test.afterAll(async ({ databases }) => {
+  for (const engine of ENGINES) await databases.query(engine, `DROP TABLE IF EXISTS ${TABLE}`);
+});
+
+/** A saved Connection to the worker's database on an Engine. */
+function connectionTo(engine: Engine, databases: WorkerDatabases) {
+  if (engine === 'sqlite') return { engine, file: databases.sqlite.file };
+  const { host, port, user, database } = databases[engine];
+  return { engine, host, port, user, database };
+}
+
+async function save(request: APIRequestContext, server: TestServer, connection: object) {
+  const res = await request.post(server.origin + API_PATHS.connections, {
+    headers: { [TOKEN_HEADER]: server.token },
+    data: connection,
+  });
+  expect(res.ok()).toBe(true);
+}
+
+async function openWorkbench(page: Page, server: TestServer) {
+  await page.goto(server.url);
+  await page.getByRole('button', { name: 'Workbench', exact: true }).click();
+}
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+const editor = (page: Page) => page.getByRole('textbox', { name: 'SQL' });
+const tabs = (page: Page) => page.getByRole('tablist', { name: 'Open editors' }).getByRole('tab');
+const status = (page: Page) => page.getByRole('status', { name: 'Run status' });
+const grid = (page: Page) => page.getByRole('table', { name: 'Result' });
+const cells = (page: Page) => grid(page).locator('tbody td:not(.rn)');
+
+/** Replaces the text of the Console and runs it with the keyboard. */
+async function run(page: Page, sql: string) {
+  await editor(page).fill(sql);
+  await editor(page).press('ControlOrMeta+Enter');
+}
+
+for (const engine of ENGINES) {
+  test(`${NAMES[engine]}: run a query and a write in a Console`, async ({ page, request, server, databases }) => {
+    await save(request, server, { name: 'Shop', ...connectionTo(engine, databases) });
+    await openWorkbench(page, server);
+    await button(page, 'New console').click();
+    await expect(editor(page)).toBeFocused();
+
+    await run(page, `SELECT id, note, id FROM ${TABLE} ORDER BY id`);
+    if (engine !== 'sqlite') {
+      const dialog = page.getByRole('dialog', { name: /^Password for / });
+      await dialog.getByLabel('Password').fill(databases[engine].password);
+      await dialog.getByRole('button', { name: 'Connect' }).click();
+    }
+    await expect(status(page)).toHaveText(/^2 rows · \d+ ms$/);
+    await expect(grid(page).locator('thead th:not(.rn)')).toHaveText(['id', 'note', 'id']);
+    await expect(cells(page)).toHaveText(['2', 'two', '2', '9223372036854775807', 'NULL', '9223372036854775807']);
+    await expect(page.getByRole('contentinfo')).toContainText(`Shop · ${NAMES[engine]} `);
+
+    await editor(page).fill(`UPDATE ${TABLE} SET note = 'two' WHERE id = 2`);
+    await button(page, 'Run').click();
+    await expect(status(page)).toHaveText(/^1 row affected · \d+ ms$/);
+    await expect(grid(page)).toBeHidden();
+
+    await run(page, 'SELECT * FROM nowhere_at_all');
+    await expect(page.getByRole('alert')).toContainText('nowhere_at_all');
+    await expect(status(page)).toHaveText(/^Failed · \d+ ms$/);
+  });
+}
+
+test('runs the statement under the cursor, or the selection', async ({ page, request, server, databases }) => {
+  await save(request, server, { name: 'Shop', ...connectionTo('sqlite', databases) });
+  await openWorkbench(page, server);
+  await button(page, 'New console').click();
+
+  // The cursor is at the end, on the last statement's line.
+  await run(page, "SELECT 'first';\nSELECT 'second';");
+  await expect(cells(page)).toHaveText(['second']);
+  await editor(page).press('ArrowUp');
+  await editor(page).press('ControlOrMeta+Enter');
+  await expect(cells(page)).toHaveText(['first']);
+
+  await editor(page).press('ControlOrMeta+a');
+  await editor(page).press('ControlOrMeta+Enter');
+  const statements = page.getByRole('group', { name: 'Statements' });
+  await expect(statements.getByRole('button')).toHaveText(['1', '2']);
+  await expect(cells(page)).toHaveText(['second']);
+  await statements.getByRole('button', { name: 'Statement 1' }).click();
+  await expect(cells(page)).toHaveText(['first']);
+});
+
+test('stops at the first error, points at it and lists what ran', async ({ page, request, server, databases }) => {
+  await save(request, server, { name: 'Shop', ...connectionTo('postgresql', databases) });
+  await openWorkbench(page, server);
+  await button(page, 'New console').click();
+
+  await editor(page).fill("SELECT 'one';\nSELECT\n  'two' FROM FROM;\nSELECT 'three';");
+  await editor(page).press('ControlOrMeta+a');
+  await editor(page).press('ControlOrMeta+Enter');
+  const dialog = page.getByRole('dialog', { name: /^Password for / });
+  await dialog.getByLabel('Password').fill(databases.postgresql.password);
+  await dialog.getByRole('button', { name: 'Connect' }).click();
+
+  await expect(page.getByRole('alert')).toContainText(/^Line 3, column 14: syntax error at or near "FROM"/);
+  await expect(status(page)).toHaveText(/^Failed · \d+ ms$/);
+  const statements = page.getByRole('group', { name: 'Statements' });
+  await expect(statements.getByRole('button')).toHaveText(['1', '2']);
+  await statements.getByRole('button', { name: 'Statement 1' }).click();
+  await expect(cells(page)).toHaveText(['one']);
+
+  await page.getByRole('tab', { name: 'Messages' }).click();
+  const messages = page.getByRole('log', { name: 'Messages' }).locator('p');
+  await expect(messages).toHaveText([
+    /^\[\d\d:\d\d:\d\d\] \S+> SELECT 'one'$/,
+    /\] 1 row · \d+ ms$/,
+    /> SELECT\n {2}'two' FROM FROM$/,
+    /\] Line 3, column 14: syntax error/,
+    /\] 1 statement not run$/,
+  ]);
+
+  // The cursor is where the fault is.
+  await editor(page).focus();
+  await page.keyboard.type('*');
+  await expect(editor(page)).toContainText("'two' FROM *FROM;");
+});
+
+test('keeps several Consoles, each with its Connection, text, result and session', async ({
+  page,
+  request,
+  server,
+  databases,
+}) => {
+  const lite = connectionTo('sqlite', databases);
+  await save(request, server, { name: 'Shop', ...lite, color: 'green' });
+  await save(request, server, { name: 'Live', ...lite, color: 'red', tier: 'production', readOnly: true });
+  await openWorkbench(page, server);
+
+  await button(page, 'New console').click();
+  await run(page, "SELECT 'in shop'");
+  await expect(cells(page)).toHaveText(['in shop']);
+
+  await button(page, 'Switch connection').click();
+  await page.getByRole('group', { name: 'Connections' }).getByRole('button', { name: /^Live/ }).click();
+  await page.keyboard.press('ControlOrMeta+Shift+L');
+  await expect(tabs(page)).toHaveText(['console Shop', 'console 2 Live']);
+  await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
+  await expect(tabs(page).nth(1).locator('..')).toHaveAttribute('data-color', 'red');
+  await expect(editor(page)).toHaveText('');
+  await run(page, `DELETE FROM ${TABLE}`);
+  await expect(page.getByRole('alert')).toContainText(/read only/i);
+
+  await tabs(page).nth(0).click();
+  await expect(editor(page)).toHaveText("SELECT 'in shop'");
+  await expect(cells(page)).toHaveText(['in shop']);
+  await expect(page.locator('.envbar')).toHaveAttribute('data-color', 'green');
+  await expect(button(page, 'Switch connection')).toContainText('Shop');
+
+  // A trip to another page loses nothing.
+  await button(page, 'Settings').click();
+  await expect(tabs(page)).toHaveCount(0);
+  await expect(editor(page)).toBeHidden();
+  await button(page, 'Back to workbench').click();
+  await expect(cells(page)).toHaveText(['in shop']);
+
+  const closed = page.waitForRequest((sent) => sent.method() === 'DELETE' && sent.url().includes(API_PATHS.consoles));
+  await button(page, 'Close console').click();
+  await closed;
+  await expect(tabs(page)).toHaveText(['console 2 Live']);
+  await button(page, 'Close console 2').click();
+  await expect(page.getByRole('heading', { name: 'Nothing open' })).toBeVisible();
+});
+
+test('highlights SQL in the dialect of the Engine', async ({ page, request, server, databases }) => {
+  await save(request, server, { name: 'Shop', ...connectionTo('mysql', databases) });
+  await openWorkbench(page, server);
+  await button(page, 'New console').click();
+  await editor(page).fill('SELECT 1 # note');
+  const weight = (text: string) =>
+    editor(page)
+      .getByText(text, { exact: true })
+      .evaluate((element) => getComputedStyle(element).fontWeight);
+  await expect.poll(() => weight('SELECT')).toBe('600');
+  // `#` begins a comment in MySQL: one token, to the end of the line.
+  await expect(editor(page).getByText('# note', { exact: true })).toBeVisible();
+});
+
+const plan = (page: Page) => page.getByRole('list', { name: 'Plan' });
+
+for (const engine of ENGINES) {
+  test(`${NAMES[engine]}: explain the statement under the cursor as a tree, without running it`, async ({
+    page,
+    request,
+    server,
+    databases,
+  }) => {
+    await save(request, server, { name: 'Shop', ...connectionTo(engine, databases) });
+    await openWorkbench(page, server);
+    await button(page, 'New console').click();
+
+    await editor(page).fill(`SELECT 1;\nDELETE FROM ${TABLE} WHERE id = 2`);
+    await button(page, 'Explain').click();
+    if (engine !== 'sqlite') {
+      const dialog = page.getByRole('dialog', { name: /^Password for / });
+      await dialog.getByLabel('Password').fill(databases[engine].password);
+      await dialog.getByRole('button', { name: 'Connect' }).click();
+    }
+    await expect(page.getByRole('tab', { name: 'Plan' })).toHaveAttribute('aria-selected', 'true');
+    await expect(status(page)).toHaveText(/^Plan · \d+ ms$/);
+    await expect(plan(page)).toContainText(TABLE);
+
+    // A step's own steps are listed inside it.
+    await editor(page).fill(`SELECT id FROM ${TABLE} UNION SELECT id FROM ${TABLE}`);
+    await button(page, 'Explain').click();
+    await expect(plan(page).locator('li li').first()).toBeVisible();
+
+    await run(page, `SELECT id FROM ${TABLE} ORDER BY id`);
+    await expect(cells(page)).toHaveText(['2', '9223372036854775807']);
+
+    await editor(page).fill('SELECT * FROM nowhere_at_all');
+    await button(page, 'Explain').click();
+    await expect(page.getByRole('alert')).toContainText('nowhere_at_all');
+    await expect(status(page)).toHaveText('Failed');
+    await expect(plan(page)).toBeHidden();
+  });
+}
+

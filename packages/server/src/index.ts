@@ -24,15 +24,19 @@ import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
+import { consoleRoutes } from './consoles.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
 import { explorerRoutes } from './explorer.ts';
 import { scanEnv } from './envImport.ts';
+import { historyIn, historyRoutes } from './history.ts';
 import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
+import { openConsoleRoutes } from './openConsoles.ts';
 import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
+import { savedQueryRoutes } from './savedQueries.ts';
 import { sessionsFor } from './openSession.ts';
 import { openSample } from './sample.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
@@ -290,6 +294,7 @@ export function createHandler(options: HandlerOptions): Handler {
     );
     return { ...copy, ...outcome(await inTurn(copies)) };
   });
+  savedQueryRoutes(app, { dataDir, projects, projectFolder: store.projectFolder });
   const knownHosts = knownHostsFile(join(dataDir, 'known-hosts.json'));
   const allowedFiles = allowedFilesIn(join(dataDir, 'allowed-files.json'));
   crossCheckRoutes(app, API_PATHS.crossCheck, {
@@ -326,6 +331,10 @@ export function createHandler(options: HandlerOptions): Handler {
     return found && inputOf(found);
   };
   explorerRoutes(app, { sessions, connectionOf, answersIn });
+  const history = historyIn(dataDir);
+  historyRoutes(app, history);
+  consoleRoutes(app, { sessions, connectionOf, answersIn }, history);
+  openConsoleRoutes(app, API_PATHS.consoleTabs, dataDir);
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
     const { connection, id, project } = req.body;

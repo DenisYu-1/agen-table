@@ -16,6 +16,7 @@ import {
   type CrossCheckRequest,
   type CrossCheckSettings,
   type Difference,
+  type QueryDifference,
   type SafetySettings,
   type SshSettings,
   type TlsSettings,
@@ -27,6 +28,7 @@ import { connectionsFile, inputOf } from './connections.ts';
 import { httpError, versionedFile } from './jsonFile.ts';
 import { passwordsIn, secretsKeptBy, type SecretKind } from './passwords.ts';
 import type { projectsIn } from './projects.ts';
+import { queriesFolder } from './savedQueries.ts';
 import type { SecretStore } from './secrets.ts';
 import type { StoreEntry, storesFile } from './stores.ts';
 
@@ -52,7 +54,10 @@ interface Deps {
 /** `<dataDir>/cross-check.json`: what this install remembers of the comparisons. It is not part of the Store. */
 interface Memory {
   version: number;
-  /** Each id that was in both Stores, as `[store, project, id]`: one that is gone from a side was deleted. */
+  /**
+   * Each id that was in both Stores, as `[store, project, id]`: one that is gone from a side was deleted. A
+   * Saved query is `[store, project, { query: name }]`, here and in the two below.
+   */
   seen: string[];
   /** The content hashes, here and there, of what the user chose to keep different. */
   kept: Record<string, string[]>;
@@ -139,7 +144,20 @@ interface Item {
   hashes: string[];
 }
 
+type Folder = ReturnType<typeof queriesFolder>;
+
+/** A difference of a Saved query, and all it takes to act on it. */
+interface QueryItem {
+  difference: QueryDifference;
+  folders: { here: Folder; there: Folder };
+  about: string;
+  hashes: string[];
+}
+
 const seenKey = (store: string, project: string | undefined, id: string) => JSON.stringify([store, project ?? '', id]);
+/** A name can be used again, so what is remembered of a Saved query goes once neither Store has it. */
+const queryKey = (store: string, project: string | undefined, name: string) =>
+  JSON.stringify([store, project ?? '', { query: name }]);
 
 export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps) {
   const { own, dataDir, stores, personal, projects, secrets, keychain, allowedFiles, inTurn } = deps;
@@ -154,7 +172,7 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
     return { get: none, set: none, delete: none };
   }
 
-  function compare(): { items: Item[]; notices: string[] } {
+  function compare(): { items: Item[]; queries: QueryItem[]; notices: string[] } {
     const notices = new Set<string>();
     const attempt = <T>(about: string, run: () => T): T | undefined => {
       try {
@@ -170,7 +188,76 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
     const opened = attempt('', projects.list) ?? [];
     const remembered = memory.read();
     const seen = new Set(remembered.seen);
+    let forgotten = false;
     const items: Item[] = [];
+    const queries: QueryItem[] = [];
+
+    /** Drops what is remembered of the queries of one scope that neither Store has. */
+    function forget(store: string, project: string | undefined, names: Set<string>) {
+      const gone = (key: string) => {
+        const [at, of, query] = JSON.parse(key) as [string, string, string | { query: string }];
+        return at === store && of === (project ?? '') && typeof query === 'object' && !names.has(query.query);
+      };
+      const drop = (key: string) => {
+        if (!gone(key)) return;
+        seen.delete(key);
+        delete remembered.kept[key];
+        delete remembered.never?.[key];
+        forgotten = true;
+      };
+      [...seen, ...Object.keys(remembered.kept), ...Object.keys(remembered.never ?? {})].forEach(drop);
+    }
+
+    /** The Saved queries of one scope: the user's own, or with `project` those of a Project. */
+    function compareQueries(store: StoreEntry, project: string | undefined) {
+      const skipped = `The Store “${store.label}” was skipped: `;
+      const folderOf = (own: boolean, projectFolder: string, root: string) => {
+        if (project === undefined) return queriesFolder(root, ['queries'], false);
+        // Refuses a Project that is gone: writing would make its folder again.
+        if (own) projects.file(project);
+        return queriesFolder(project, [projectFolder, 'queries'], true);
+      };
+      const side = (about: string, folder: () => Folder) =>
+        attempt(about, () => ({ folder: folder(), names: new Set(folder().names()) }));
+      const mine = side('', () => folderOf(true, own.projectFolder, dataDir));
+      const theirs = mine && side(skipped, () => folderOf(false, store.projectFolder, store.dataDir));
+      if (!mine || !theirs) return;
+      forget(store.id, project, new Set([...mine.names, ...theirs.names]));
+      const names = [...new Set([...mine.names, ...theirs.names])].sort((one, other) => one.localeCompare(other));
+      for (const name of names) {
+        // Only by its exact name: some file systems would also find one that differs in case.
+        const textIn = (of: typeof mine) => (of.names.has(name) ? of.folder.read(name) : undefined);
+        const texts = attempt('', () => ({ here: textIn(mine), there: textIn(theirs) }));
+        if (!texts) continue;
+        const { here, there } = texts;
+        const about = queryKey(store.id, project, name);
+        if (here !== undefined && there !== undefined) seen.add(about);
+        const hashes = [here, there].map((text) => (text === undefined ? '' : hashOf(text)));
+        if (hashes[0] === hashes[1]) continue;
+        if (JSON.stringify(remembered.kept[about]) === JSON.stringify(hashes)) continue;
+        if (remembered.never?.[about]) continue;
+        const deleted =
+          (here === undefined || there === undefined) && seen.has(about)
+            ? here === undefined
+              ? 'here'
+              : ('there' as const)
+            : undefined;
+        queries.push({
+          difference: {
+            key: hashOf([about, hashes, deleted]),
+            store: store.label,
+            ...(project !== undefined && { project }),
+            name,
+            ...(here !== undefined && { here: { text: here } }),
+            ...(there !== undefined && { there: { text: there } }),
+            ...(deleted && { deleted }),
+          },
+          folders: { here: mine.folder, there: theirs.folder },
+          about,
+          hashes,
+        });
+      }
+    }
 
     for (const store of others?.stores ?? []) {
       const skipped = `The Store “${store.label}” was skipped: `;
@@ -185,6 +272,7 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
         })),
       ];
       for (const { project, here, there } of scopes) {
+        compareQueries(store, project);
         const mine = attempt('', () => ({ file: here(), list: here().list() }));
         const theirs = mine && attempt(skipped, () => ({ file: there(), list: there().list() }));
         if (!mine || !theirs) continue;
@@ -224,10 +312,16 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
         }
       }
     }
-    if (seen.size > remembered.seen.length) {
+    if (forgotten || seen.size > remembered.seen.length) {
       attempt('', () => memory.write({ ...remembered, seen: [...seen] }));
     }
-    return { items, notices: [...notices] };
+    return { items, queries, notices: [...notices] };
+  }
+
+  /** Remembers that these are in both Stores now. */
+  function see(keys: string[]) {
+    const remembered = memory.read();
+    memory.write({ ...remembered, seen: [...new Set([...remembered.seen, ...keys])] });
   }
 
   /** Makes one side like the other: the Connection, then its secrets. */
@@ -266,12 +360,30 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
         (kind) => () => passwordsIn(from).copy({ id: source!.id, project }, { id, project }, kind, into),
       ),
     ]);
-    if (source) {
-      const remembered = memory.read();
-      const seen = new Set([...remembered.seen, ...[id, source.id].map((one) => seenKey(store.id, project, one))]);
-      memory.write({ ...remembered, seen: [...seen] });
-    }
+    if (source) see([id, source.id].map((one) => seenKey(store.id, project, one)));
     return passwordProblem ? { passwordProblem } : {};
+  }
+
+  /** Makes one side's Saved query like the other's. */
+  function applyToQuery({ difference, folders, about }: QueryItem, choice: 'here' | 'there') {
+    const { name, deleted } = difference;
+    const [source, target] =
+      choice === 'here' ? [difference.there, difference.here] : [difference.here, difference.there];
+    const into = folders[choice];
+    if (!source) {
+      if (!deleted) throw httpError(400, 'It was never in both Stores, so it is not deleted');
+      into.remove(name);
+      // Neither has it now.
+      const remembered = memory.read();
+      memory.write({ ...remembered, seen: remembered.seen.filter((key) => key !== about) });
+      return;
+    }
+    if (target) into.replace(name, source.text);
+    // Something has the name after all: on some file systems, a query whose name differs only in case.
+    else if (into.write(name, source.text, false).exists) {
+      throw httpError(409, `There is already a file for ${JSON.stringify(name)} there; rename one of them first`);
+    }
+    see([about]);
   }
 
   /** The side to take over the other without asking, if that was chosen and is safe for this difference. */
@@ -290,7 +402,7 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
     const { takeNewest = false, never = {} } = memory.read();
     const taken: string[] = [];
     const tried = new Set<string>();
-    let { items, notices } = compare();
+    let { items, queries, notices } = compare();
     const failed: string[] = [];
     while (takeNewest) {
       // One the user wants no part in is only asked about, if it is there at all.
@@ -310,11 +422,12 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
         failed.push(`“${name}” was not taken: ${(error as Error).message}`);
       }
       // Anew each time: nothing is done on what has changed in the meantime.
-      ({ items, notices } = compare());
+      ({ items, queries, notices } = compare());
     }
     const { kept, never: quiet = {} } = memory.read();
     return {
       differences: items.map(({ difference }) => difference),
+      queries: queries.map(({ difference }) => difference),
       notices: [...notices, ...failed],
       takeNewest,
       remembered: takeNewest || Object.keys({ ...kept, ...quiet }).length > 0,
@@ -344,15 +457,22 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
   app.post<{ Body: CrossCheckRequest }>(path, { schema: { body } }, async (req): Promise<CrossCheckOutcome> => {
     const { key, choice, allowFiles } = req.body;
     // Compared anew: what is done is what was reviewed, or nothing.
-    const item = compare().items.find(({ difference }) => difference.key === key);
-    if (!item) throw httpError(409, 'The connections have changed. Look at the differences again.');
-    if (choice === 'here' || choice === 'there') return apply(item, choice, allowFiles);
+    const { items, queries } = compare();
+    const item = items.find(({ difference }) => difference.key === key);
+    const query = queries.find(({ difference }) => difference.key === key);
+    const found = item ?? query;
+    if (!found) throw httpError(409, 'The Stores have changed. Look at the differences again.');
+    if (choice === 'here' || choice === 'there') {
+      if (item) return apply(item, choice, allowFiles);
+      applyToQuery(query!, choice);
+      return {};
+    }
     const remembered = memory.read();
-    const sides = { here: guardedOf(item.mine), there: guardedOf(item.theirs) };
+    const sides = { here: guardedOf(item?.mine), there: guardedOf(item?.theirs) };
     memory.write(
       choice === 'keep'
-        ? { ...remembered, kept: { ...remembered.kept, [item.about]: item.hashes } }
-        : { ...remembered, never: { ...remembered.never, [item.about]: sides } },
+        ? { ...remembered, kept: { ...remembered.kept, [found.about]: found.hashes } }
+        : { ...remembered, never: { ...remembered.never, [found.about]: sides } },
     );
     return {};
   });

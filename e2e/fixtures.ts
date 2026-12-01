@@ -22,7 +22,16 @@ export interface TestServer {
 
 const appRoot = fileURLToPath(new URL('../packages/app', import.meta.url));
 
-export const test = base.extend<object, { server: TestServer; databases: WorkerDatabases }>({
+export const test = base.extend<{ noOpenTabs: void }, { server: TestServer; databases: WorkerDatabases }>({
+  /** The Console tabs a test left open would be there again in the next one of its worker. */
+  noOpenTabs: [
+    async ({ server }, use) => {
+      rmSync(join(server.dataDir, 'consoles.json'), { force: true });
+      await use();
+    },
+    { auto: true },
+  ],
+
   /** One per worker: a database of its own on every Engine. Needs the test engines (`pnpm engines:up`). */
   databases: [
     // eslint-disable-next-line no-empty-pattern
