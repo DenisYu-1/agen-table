@@ -1,7 +1,7 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { setMaxListeners } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   API_PATHS,
   LAYOUTS,
@@ -22,6 +22,7 @@ import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
+import { crossCheckRoutes } from './crossCheck.ts';
 import { scanEnv } from './envImport.ts';
 import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
@@ -32,6 +33,7 @@ import { needsPassphrase } from './ssh.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
 import { httpError } from './jsonFile.ts';
 import { settingsFile } from './settings.ts';
+import { isFolderName, KEYCHAIN_PREFIX, storesFile } from './stores.ts';
 import { testConnection } from './testConnection.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
@@ -49,6 +51,11 @@ export interface HandlerOptions {
   store: StoreIdentity;
   /** Where passwords are kept. Left out, the OS keychain, under the service `agentable:<store.id>`. */
   secrets?: SecretStore;
+  /**
+   * The secrets of a keychain service: another Store's, for the Cross-check, and this one's without
+   * `secrets`. Left out, the OS keychain.
+   */
+  keychain?: (service: string) => SecretStore;
   /**
    * The Origin of the page that calls the API, as a browser sends it (`https://host.example`). It replaces
    * the default, this server's own `http://127.0.0.1:<port>`. CORS, for a page on another Origin than
@@ -80,7 +87,7 @@ const API_PREFIX = '/api/';
 const isOrigin = (value: string) => URL.canParse(value) && new URL(value).origin === value;
 
 export function createHandler(options: HandlerOptions): Handler {
-  const { token, dataDir, homeDir, store, secrets, origin: allowed } = options;
+  const { token, dataDir, homeDir, store, secrets, keychain = keychainSecrets, origin: allowed } = options;
   const required = {
     token,
     dataDir,
@@ -93,7 +100,7 @@ export function createHandler(options: HandlerOptions): Handler {
   for (const [name, value] of Object.entries(required)) {
     if (!value) throw new Error(`createHandler needs a ${name}`);
   }
-  if (/[/\\]|^\.\.?$/.test(store.projectFolder)) {
+  if (!isFolderName(store.projectFolder)) {
     throw new Error('createHandler needs store.projectFolder to be one folder name');
   }
   if (allowed !== undefined && !isOrigin(allowed)) {
@@ -167,7 +174,21 @@ export function createHandler(options: HandlerOptions): Handler {
       ...(opened.problem && { projectsProblem: opened.problem }),
     };
   });
-  const passwords = passwordsIn(secrets ?? keychainSecrets(`agentable:${store.id}`));
+  const own = {
+    id: store.id,
+    label: store.label,
+    dataDir: resolve(dataDir),
+    projectFolder: store.projectFolder,
+    keychainService: `${KEYCHAIN_PREFIX}${store.id}`,
+  };
+  const ownSecrets = secrets ?? keychain(own.keychainService);
+  const passwords = passwordsIn(ownSecrets);
+  const stores = storesFile(homeDir);
+  try {
+    stores.record(own);
+  } catch {
+    // Not a reason not to start: the Cross-check tries again, and says why it cannot.
+  }
   const outcome = (problem: string | undefined): PasswordOutcome => (problem ? { passwordProblem: problem } : {});
   type Body = { Body: Record<string, unknown> };
   app.post<Body>(API_PATHS.projects, withBody, async (req) => ({ path: projects.open(req.body.path) }));
@@ -258,6 +279,17 @@ export function createHandler(options: HandlerOptions): Handler {
   });
   const knownHosts = knownHostsFile(join(dataDir, 'known-hosts.json'));
   const allowedFiles = allowedFilesIn(join(dataDir, 'allowed-files.json'));
+  crossCheckRoutes(app, API_PATHS.crossCheck, {
+    own,
+    dataDir,
+    stores,
+    personal,
+    projects,
+    secrets: ownSecrets,
+    keychain,
+    allowedFiles,
+    inTurn,
+  });
   // Aborted when the handler closes: no tunnel outlives it.
   const closing = new AbortController();
   // Each tunnel listens until it closes, and many may be open.

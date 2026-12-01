@@ -1,0 +1,355 @@
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { API_PATHS, TOKEN_HEADER, type Connection, type CrossCheck } from '@agentable/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createHandler, type Handler, type SecretStore } from '../src/index.ts';
+
+describe('Cross-check', () => {
+  /** The home folder both installs share. */
+  let home: string;
+  /** The keychain: one store of secrets for each service name. */
+  let keychain: Map<string, Map<string, string>>;
+  const running: { handler: Handler; server: Server }[] = [];
+
+  beforeEach(() => {
+    home = realpathSync(mkdtempSync(join(tmpdir(), 'agentable-cross-check-')));
+    keychain = new Map();
+  });
+
+  afterEach(async () => {
+    for (const { handler, server } of running.splice(0)) {
+      server.close();
+      await handler.close();
+    }
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  function held(name: string) {
+    let secrets = keychain.get(name);
+    if (!secrets) keychain.set(name, (secrets = new Map()));
+    return secrets;
+  }
+
+  function service(name: string): SecretStore {
+    return {
+      get: async (key) => held(name).get(key),
+      set: async (key, value) => void held(name).set(key, value),
+      delete: async (key) => void held(name).delete(key),
+    };
+  }
+
+  async function install(id: string, label: string) {
+    const dataDir = join(home, `${id}-data`);
+    mkdirSync(dataDir, { recursive: true });
+    const handler = createHandler({
+      token: 'secret',
+      dataDir,
+      homeDir: home,
+      store: { id, label, projectFolder: `.${id}` },
+      keychain: service,
+    });
+    const server = createServer((req, res) => handler(req, res));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    running.push({ handler, server });
+    const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    /** Every answer's text, to look for what must not be in it. */
+    const answered: string[] = [];
+    const send = async (method: string, path: string, body?: unknown) => {
+      const res = await fetch(origin + path, {
+        method,
+        headers: { [TOKEN_HEADER]: 'secret', ...(body !== undefined && { 'content-type': 'application/json' }) },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const text = await res.text();
+      answered.push(text);
+      return { status: res.status, body: JSON.parse(text) };
+    };
+    return {
+      dataDir,
+      send,
+      answered,
+      file: join(dataDir, 'connections.json'),
+      open: (path: string) => send('POST', API_PATHS.projects, { path }),
+      create: async (body: object) => (await send('POST', API_PATHS.connections, body)).body as Connection,
+      update: (id: string, body: object) => send('PUT', `${API_PATHS.connections}/${id}`, body),
+      remove: (id: string) => send('DELETE', `${API_PATHS.connections}/${id}`),
+      listed: async () => (await send('GET', API_PATHS.connections)).body.connections as Connection[],
+      check: async () => (await send('GET', API_PATHS.crossCheck)).body as CrossCheck,
+    };
+  }
+
+  const shop = { name: 'Shop', engine: 'postgresql', host: 'db.example', port: 5432, user: 'app' };
+  const pair = async () => ({ mine: await install('mine', 'Mine'), theirs: await install('theirs', 'Theirs') });
+  /** What another program writes into a file of Connections. */
+  const written = (path: string, ...connections: object[]) =>
+    writeFileSync(path, JSON.stringify({ version: 1, connections }));
+  const at = '2020-01-01T00:00:00.000Z';
+
+  const registry = () => join(home, '.agentable', 'stores.json');
+  const json = (path: string) => JSON.parse(readFileSync(path, 'utf8'));
+
+  it('each install records its Store in the shared home folder', async () => {
+    const mine = await install('mine', 'Mine');
+    const theirs = await install('theirs', 'Theirs');
+    // Launched again: still one entry.
+    await install('mine', 'Mine');
+
+    expect(json(registry())).toEqual({
+      version: 1,
+      stores: [
+        { id: 'mine', label: 'Mine', dataDir: mine.dataDir, projectFolder: '.mine', keychainService: 'agentable:mine' },
+        {
+          id: 'theirs',
+          label: 'Theirs',
+          dataDir: theirs.dataDir,
+          projectFolder: '.theirs',
+          keychainService: 'agentable:theirs',
+        },
+      ],
+    });
+    expect(readdirSync(join(home, '.agentable'))).toEqual(['stores.json']);
+  });
+
+  it('tells how the Personal connections differ, matched by id and then by name', async () => {
+    const { mine, theirs } = await pair();
+    written(
+      mine.file,
+      { ...shop, id: 'both', updatedAt: at, host: 'old.example', password: 'hand-written' },
+      { ...shop, id: 'here-1', updatedAt: at, name: 'Same' },
+      { ...shop, id: 'mine-only', updatedAt: at, name: 'Only mine', aiAccess: 'none' },
+    );
+    written(
+      theirs.file,
+      { ...shop, id: 'both', updatedAt: at, name: 'Renamed' },
+      // Another id, the same in all else: nothing to ask about.
+      { ...shop, id: 'there-1', updatedAt: at, name: 'Same' },
+      { ...shop, id: 'theirs-only', updatedAt: at, name: 'Only theirs' },
+    );
+
+    const { differences, notices } = await mine.check();
+
+    expect(notices).toEqual([]);
+    expect(differences).toEqual([
+      {
+        key: expect.any(String),
+        store: 'Theirs',
+        here: { connection: { ...shop, host: 'old.example' }, updatedAt: at },
+        there: { connection: { ...shop, name: 'Renamed' }, updatedAt: at },
+      },
+      { key: expect.any(String), store: 'Theirs', here: { connection: { ...shop, name: 'Only mine' }, updatedAt: at } },
+      {
+        key: expect.any(String),
+        store: 'Theirs',
+        there: { connection: { ...shop, name: 'Only theirs' }, updatedAt: at },
+      },
+    ]);
+    expect(mine.answered.join()).not.toContain('hand-written');
+  });
+
+  it('compares the Project connections of the Projects opened here', async () => {
+    const { mine, theirs } = await pair();
+    const [opened, other] = [join(home, 'opened'), join(home, 'other')];
+    for (const folder of [opened, other]) {
+      mkdirSync(join(folder, '.theirs'), { recursive: true });
+      written(join(folder, '.theirs', 'datasources.json'), { ...shop, id: 'p', updatedAt: at });
+    }
+    await mine.open(opened);
+    await theirs.open(other);
+
+    const { differences } = await mine.check();
+
+    expect(differences).toEqual([
+      { key: expect.any(String), store: 'Theirs', project: opened, there: { connection: shop, updatedAt: at } },
+    ]);
+  });
+
+  it('skips a missing or unreadable entry or file, and says so', async () => {
+    const { mine, theirs } = await pair();
+    await theirs.create(shop);
+    const gone = await install('gone', 'Gone');
+    rmSync(gone.dataDir, { recursive: true });
+    const broken = await install('broken', 'Broken');
+    writeFileSync(broken.file, '{');
+    const data = json(registry());
+    const odd = { id: 'odd', label: 'Odd', dataDir: 'relative', projectFolder: '.odd', keychainService: 'agentable:odd' };
+    data.stores.push(null, odd, { ...odd, dataDir: home, keychainService: 'login' });
+    writeFileSync(registry(), JSON.stringify(data));
+
+    const { differences, notices } = await mine.check();
+
+    expect(differences).toHaveLength(1);
+    expect(notices).toEqual([
+      expect.stringContaining('“Gone” was skipped: there is no folder'),
+      expect.stringContaining('skipped: it needs a id'),
+      expect.stringContaining('dataDir is not a full local path'),
+      expect.stringContaining('keychainService does not start with'),
+      expect.stringMatching(/“Broken” was skipped.*it is not JSON/),
+    ]);
+
+    writeFileSync(registry(), '{');
+    expect((await mine.check()).notices).toEqual([expect.stringContaining('is not valid')]);
+    expect(readFileSync(registry(), 'utf8')).toBe('{');
+  });
+
+  /** The one difference the install sees, and a way to answer it. */
+  async function only(on: Awaited<ReturnType<typeof install>>) {
+    const { differences } = await on.check();
+    expect(differences).toHaveLength(1);
+    return differences[0]!;
+  }
+  const choose = (on: Awaited<ReturnType<typeof install>>, key: string, choice: string, allowFiles?: string) =>
+    on.send('POST', API_PATHS.crossCheck, { key, choice, ...(allowFiles && { allowFiles }) });
+
+  it('copies a Connection either way, and its password from keychain to keychain', async () => {
+    const { mine, theirs } = await pair();
+    const { id } = await theirs.create({ ...shop, password: 'pa55-theirs' });
+    const files = () => [mine.file, theirs.file, registry()].filter(existsSync).map((path) => readFileSync(path, 'utf8'));
+
+    const added = await only(mine);
+    // Looking writes nothing into either Store.
+    expect(existsSync(mine.file)).toBe(false);
+    expect(held('agentable:mine').size).toBe(0);
+    expect(await choose(mine, added.key, 'here')).toEqual({ status: 200, body: {} });
+
+    expect(await mine.listed()).toEqual(await theirs.listed());
+    expect(held('agentable:mine').get(`${id}:password`)).toBe(held('agentable:theirs').get(`${id}:password`));
+    expect(held('agentable:mine').size).toBe(1);
+    expect((await mine.check()).differences).toEqual([]);
+
+    await mine.update(id, { ...shop, host: 'new.example', password: 'pa55-mine' });
+    const changed = await only(mine);
+    expect((await choose(mine, changed.key, 'there')).status).toBe(200);
+
+    expect(await theirs.listed()).toEqual(await mine.listed());
+    expect(held('agentable:theirs').get(`${id}:password`)).toContain('pa55-mine');
+    expect((await mine.check()).differences).toEqual([]);
+    for (const text of [...files(), ...mine.answered]) expect(text).not.toContain('pa55');
+  });
+
+  it('keeps what each file holds of its own, and brings nothing of the other along', async () => {
+    const { mine, theirs } = await pair();
+    written(mine.file, { ...shop, id: 'a', updatedAt: at, aiAccess: 'none' });
+    written(theirs.file, { ...shop, id: 'b', updatedAt: '2021-01-01T00:00:00.000Z', host: 'x.example', aiAccess: 'all' });
+
+    await choose(mine, (await only(mine)).key, 'here');
+
+    // Matched by name: it stays the Connection it was here.
+    expect(json(mine.file).connections).toEqual([
+      { ...shop, id: 'a', updatedAt: '2021-01-01T00:00:00.000Z', host: 'x.example', aiAccess: 'none' },
+    ]);
+  });
+
+  it('does not act on a difference that has changed since it was shown', async () => {
+    const { mine, theirs } = await pair();
+    const { id } = await theirs.create(shop);
+    const { key } = await only(mine);
+    await theirs.update(id, { ...shop, host: 'other.example' });
+
+    expect((await choose(mine, key, 'here')).status).toBe(409);
+    expect(existsSync(mine.file)).toBe(false);
+  });
+
+  it('shows a deletion as a difference, and applies it only when chosen', async () => {
+    const { mine, theirs } = await pair();
+    const { id } = await theirs.create({ ...shop, password: 'pa55' });
+    // Not in both yet: only an addition, which there is no deleting by way of this.
+    const added = await only(mine);
+    expect(added.deleted).toBeUndefined();
+    expect((await choose(mine, added.key, 'there')).status).toBe(400);
+    await choose(mine, added.key, 'here');
+    // Its own launch: each install remembers for itself what it has seen in both.
+    expect((await theirs.check()).differences).toEqual([]);
+
+    await mine.remove(id);
+    const deleted = await only(mine);
+    expect(deleted).toMatchObject({ deleted: 'here' });
+    expect(await theirs.listed()).toHaveLength(1);
+    expect(await only(theirs)).toMatchObject({ deleted: 'there' });
+    expect(await theirs.listed()).toHaveLength(1);
+
+    expect((await choose(mine, deleted.key, 'there')).status).toBe(200);
+    expect(await theirs.listed()).toEqual([]);
+    expect(held('agentable:theirs').size).toBe(0);
+    expect((await mine.check()).differences).toEqual([]);
+  });
+
+  it('tells a deletion of a Connection that was only ever seen in both', async () => {
+    const { mine, theirs } = await pair();
+    written(mine.file, { ...shop, id: 'a', updatedAt: at });
+    written(theirs.file, { ...shop, id: 'a', updatedAt: at });
+    expect((await mine.check()).differences).toEqual([]);
+
+    written(theirs.file);
+
+    expect(await only(mine)).toMatchObject({ deleted: 'there' });
+  });
+
+  it('asks again about what was kept different only once either side changes', async () => {
+    const { mine, theirs } = await pair();
+    const { id } = await mine.create(shop);
+    written(theirs.file, { ...shop, id, updatedAt: at, host: 'theirs.example' });
+
+    await choose(mine, (await only(mine)).key, 'keep');
+
+    expect((await mine.check()).differences).toEqual([]);
+    written(theirs.file, { ...shop, id, updatedAt: '2022-01-01T00:00:00.000Z', host: 'theirs.example' });
+    expect((await mine.check()).differences).toEqual([]);
+    written(theirs.file, { ...shop, id, updatedAt: at, host: 'again.example' });
+    await choose(mine, (await only(mine)).key, 'keep');
+    await mine.update(id, { ...shop, port: 5433 });
+    expect((await mine.check()).differences).toHaveLength(1);
+  });
+
+  it('shows the key and certificate files of the other Store before taking them over', async () => {
+    const { mine, theirs } = await pair();
+    const keyFile = join(home, 'id_key');
+    writeFileSync(keyFile, 'not read');
+    written(theirs.file, { ...shop, id: 'a', updatedAt: at, tlsCa: keyFile });
+    const { key } = await only(mine);
+
+    const asked = await choose(mine, key, 'here');
+
+    expect(asked.body.filesToAllow.files).toEqual([{ field: 'tlsCa', path: keyFile }]);
+    expect(existsSync(mine.file)).toBe(false);
+    expect((await choose(mine, key, 'here', 'something else')).body.filesToAllow).toBeDefined();
+    expect(await choose(mine, key, 'here', asked.body.filesToAllow.approval)).toEqual({ status: 200, body: {} });
+    expect(await mine.listed()).toHaveLength(1);
+  });
+
+  it('copies a Project connection into the Project, with the password kept for it there', async () => {
+    const { mine, theirs } = await pair();
+    const project = join(home, 'shop');
+    mkdirSync(project);
+    await theirs.open(project);
+    await mine.open(project);
+    const { id } = await theirs.create({ ...shop, project, password: 'pa55' });
+    // Another's secret under the same id: not this one's.
+    held('agentable:theirs').set(`${id}:password`, 'a Personal one');
+
+    await choose(mine, (await only(mine)).key, 'here');
+
+    expect(json(join(project, '.mine', 'datasources.json')).connections).toEqual(
+      json(join(project, '.theirs', 'datasources.json')).connections,
+    );
+    expect([...held('agentable:mine').keys()]).toEqual([JSON.stringify([project, id, 'password'])]);
+  });
+
+  it('says why a password was not copied, with the Connection copied', async () => {
+    const { mine, theirs } = await pair();
+    await theirs.create({ ...shop, password: 'pa55' });
+    const { key } = await only(mine);
+    keychain.set('agentable:theirs', {
+      get: () => {
+        throw new Error('the keychain is locked');
+      },
+    } as unknown as Map<string, string>);
+
+    const { body } = await choose(mine, key, 'here');
+
+    expect(body.passwordProblem).toContain('the keychain is locked');
+    expect(await mine.listed()).toHaveLength(1);
+  });
+});
