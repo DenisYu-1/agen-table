@@ -68,6 +68,8 @@ export const API_PATHS = {
   consoleMore: '/api/consoles/more',
   /** `POST` `{ console }` stops what the Console runs, in the database too. */
   consoleCancel: '/api/consoles/cancel',
+  /** `POST` a `ConsoleTransactionRequest`, which answers a `ConsoleTransactionResult`. */
+  consoleTransaction: '/api/consoles/transaction',
   /**
    * `GET` answers a `SavedQueryList`; `GET <this>?name=<name>&project=<path>` one `SavedQuery`; `POST` a
    * `SaveQueryRequest`, which answers a `SaveQueryResult`.
@@ -675,6 +677,12 @@ export const AGENTABLE_STORE = { id: 'agentable', label: 'Agentable', projectFol
  */
 export type Value = string | null | { hex: string };
 
+/**
+ * What a session has open. `failed`: a statement failed and the Engine (PostgreSQL) takes nothing more in this
+ * transaction but a rollback.
+ */
+export type TransactionState = 'open' | 'failed';
+
 export interface ResultColumn {
   name: string;
   /** It holds numbers. */
@@ -701,10 +709,32 @@ export type RunOutcome = { from: number; to: number; ms: number } & (StatementRe
  * writes, or they are left alone for some minutes. `delimiter` is what ends statements where the SQL begins, if
  * `DELIMITER` set it to other than `;` before.
  */
-export type ConsoleRunRequest = ConnectionRef & ConnectAnswers & { console: string; sql: string; delimiter?: string };
+export type ConsoleRunRequest = ConnectionRef &
+  ConnectAnswers & {
+    console: string;
+    sql: string;
+    delimiter?: string;
+    /**
+     * Manual transaction mode: a statement that finds no transaction open has one begun before it, unless it is
+     * itself about transactions or settings. Nothing is committed but by Commit or the SQL. Without it, each
+     * statement is committed by itself, unless the SQL began a transaction. A Read-only connection has none.
+     */
+    manual?: boolean;
+  };
+
+/** What a Console's session has open, as every answer from it says. */
+export interface ConsoleTransaction {
+  /** Open now; left out, none is. */
+  transaction?: TransactionState;
+  /**
+   * A transaction that was open went with its session, which ended or no longer leads where the Connection
+   * does: what it had not committed is gone. A run or explain that finds this does nothing else.
+   */
+  transactionLost?: true;
+}
 
 /** Either it ran, or the user has to be asked for what the questions say. */
-export interface ConsoleRunResult extends ConnectQuestions {
+export interface ConsoleRunResult extends ConnectQuestions, ConsoleTransaction {
   /** Of the Console's session, as the server says it. */
   serverVersion?: string;
   /** One for each statement that was run, in order; only the last can be an error. */
@@ -717,8 +747,19 @@ export interface ConsoleRunResult extends ConnectQuestions {
   passwordProblem?: string;
 }
 
+/** Commit or Rollback of what a Console has open. */
+export interface ConsoleTransactionRequest {
+  console: string;
+  action: 'commit' | 'rollback';
+}
+
+export interface ConsoleTransactionResult extends ConsoleTransaction {
+  /** Why it was not done; `transaction` says what is left. */
+  failure?: string;
+}
+
 /** The next rows of a result, and how long they took. With `more`, rows are still unread. */
-export interface ConsoleMoreResult {
+export interface ConsoleMoreResult extends ConsoleTransaction {
   rows: Value[][];
   more?: true;
   ms: number;
@@ -738,7 +779,7 @@ export interface PlanNode {
 }
 
 /** Either the plan or why there is none, or the user has to be asked for what the questions say. */
-export interface ConsoleExplainResult extends ConnectQuestions {
+export interface ConsoleExplainResult extends ConnectQuestions, ConsoleTransaction {
   /** Of the Console's session, as the server says it. */
   serverVersion?: string;
   plan?: PlanNode[];
@@ -785,6 +826,8 @@ export interface OpenConsole {
   text: string;
   /** The Saved query it was opened from. */
   saved?: SavedQueryRef;
+  /** It is in manual transaction mode. */
+  manual?: boolean;
 }
 
 export interface OpenConsoles {

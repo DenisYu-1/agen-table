@@ -8,6 +8,7 @@ import type {
   SchemaInfo,
   StatementResult,
   TableInfo,
+  TransactionState,
   TableStructure,
   UserInfo,
   Value,
@@ -55,6 +56,12 @@ export interface Session {
    * be explained, and says where the database found fault as `run` does.
    */
   explain(sql: string): Promise<PlanNode[]>;
+  /**
+   * The transaction that is open, as the Engine last said: whoever opened it, and none once it ended, by itself
+   * too. While a result is unread, as it was before; once the session is `lost`, what went with it. Never one
+   * on a Read-only connection.
+   */
+  transaction(): TransactionState | undefined;
   /** The connection is gone: nothing more can be asked. */
   lost(): boolean;
   /** The schemas that can be browsed, by name. The Engine's own are left out, unless one is the default. */

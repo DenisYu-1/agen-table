@@ -23,8 +23,8 @@ export function createFetchJson(token: string, base = ''): FetchJson {
       method,
       headers: { [TOKEN_HEADER]: token, ...(sent !== undefined && { 'content-type': 'application/json' }) },
       body: sent,
-      // What is saved as the page is left must still arrive. A browser allows that for 64 KiB at most.
-      keepalive: method === 'PUT' && (sent?.length ?? 0) < 16_000,
+      // What is saved or closed as the page is left must still arrive. A browser allows that for 64 KiB at most.
+      keepalive: (method === 'PUT' || method === 'DELETE') && (sent?.length ?? 0) < 16_000,
     });
     if (!res.ok) {
       const { message } = (await res.json().catch(() => ({}))) as { message?: string };

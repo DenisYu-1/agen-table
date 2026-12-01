@@ -1,4 +1,12 @@
-import type { ConnectionRef, HistoryEntry, ProjectConnections, SavedQueryRef } from '@agentable/shared';
+import {
+  API_PATHS,
+  safetyOf,
+  type ConnectionRef,
+  type HistoryEntry,
+  type ProjectConnections,
+  type SavedQueryRef,
+  type TransactionState,
+} from '@agentable/shared';
 import { Database, History, RefreshCw, Settings, SquareTerminal, Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
@@ -6,6 +14,7 @@ import { ConnectionSwitcher } from '../components/ConnectionSwitcher.tsx';
 import { ConnectQuestionDialogs } from '../components/ConnectQuestionDialogs.tsx';
 import { ConsoleTabs } from '../components/ConsoleTabs.tsx';
 import { ConsoleView } from '../components/ConsoleView.tsx';
+import { Dialog } from '../components/Dialog.tsx';
 import { ExplorerTree } from '../components/ExplorerTree.tsx';
 import { HistoryList } from '../components/HistoryList.tsx';
 import { SavedQueryList } from '../components/SavedQueryList.tsx';
@@ -112,12 +121,51 @@ export function WorkbenchPage(props: Props) {
           );
         }
       : undefined;
+  /** What each Console has open, by its tab's id. */
+  const [transactions, setTransactions] = useState<Record<string, TransactionState>>({});
+  const noteTransaction = (id: string, state?: TransactionState) =>
+    setTransactions((now) => {
+      if (now[id] === state) return now;
+      const next = { ...now };
+      if (state) next[id] = state;
+      else delete next[id];
+      return next;
+    });
+  const inTransaction = new Set(Object.keys(transactions));
+  /** The ids of those with one, as one text: what the effect below depends on. */
+  const uncommitted = [...inTransaction].join(' ');
+  // Quitting, or closing the page, asks first. Left all the same, the sessions are closed, which rolls back:
+  // nobody could end their transactions any more.
+  useEffect(() => {
+    if (!uncommitted) return;
+    const ask = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      // Browsers before `preventDefault` did it.
+      event.returnValue = '';
+    };
+    const leave = () => {
+      for (const id of uncommitted.split(' ')) {
+        const path = `${API_PATHS.consoles}?${new URLSearchParams({ console: id })}`;
+        fetchJson(path, { method: 'DELETE' }).catch(() => {});
+      }
+    };
+    window.addEventListener('beforeunload', ask);
+    window.addEventListener('pagehide', leave);
+    return () => {
+      window.removeEventListener('beforeunload', ask);
+      window.removeEventListener('pagehide', leave);
+    };
+  }, [fetchJson, uncommitted]);
+  /** The tab that is to be closed, once the user has agreed to losing its transaction. */
+  const [closing, setClosing] = useState<ConsoleTab>();
   // The Console on screen makes its Connection the current one.
   const showConsole = (tab: ConsoleTab) => {
     consoles.show(tab.id);
     setChosen(keyOf(tab.connection.id, tab.connection.project));
   };
-  const closeConsole = (tab: ConsoleTab) => {
+  const closeConsole = (tab: ConsoleTab, agreed = false) => {
+    if (transactions[tab.id] && !agreed) return setClosing(tab);
+    setClosing(undefined);
     const left = consoles.tabs.filter(({ id }) => id !== tab.id);
     const next = left[Math.min(consoles.tabs.indexOf(tab), left.length - 1)];
     if (tab === consoles.active && next) showConsole(next);
@@ -145,6 +193,13 @@ export function WorkbenchPage(props: Props) {
   const activeHere =
     consoles.active && current && itemOf(consoles.active)?.key === current.key ? consoles.active : undefined;
   const serverVersion = live?.serverVersion ?? (activeHere && versions[activeHere.id]);
+  const activeItem = consoles.active && itemOf(consoles.active);
+  const mode =
+    activeItem && !safetyOf(activeItem.connection).readOnly
+      ? consoles.active?.manual
+        ? 'Manual commit'
+        : 'Auto-commit'
+      : undefined;
 
   return (
     <div className={shown ? 'flex min-h-0 flex-1 flex-col' : undefined} hidden={!shown}>
@@ -257,9 +312,10 @@ export function WorkbenchPage(props: Props) {
             <ConsoleTabs
               tabs={consoles.tabs}
               active={consoles.active}
+              inTransaction={inTransaction}
               itemOf={itemOf}
               onShow={showConsole}
-              onClose={closeConsole}
+              onClose={(tab) => closeConsole(tab)}
               onNew={newConsole}
             />
           )}
@@ -278,6 +334,8 @@ export function WorkbenchPage(props: Props) {
               }}
               projects={list?.projects.map((project) => project.path) ?? []}
               onSaved={queries.reload}
+              onManual={(manual) => consoles.setManual(tab.id, manual)}
+              onTransaction={(state) => noteTransaction(tab.id, state)}
             />
           ))}
           {consoles.loaded && !consoles.tabs.length && (
@@ -299,9 +357,32 @@ export function WorkbenchPage(props: Props) {
             {serverVersion ? versionLabel(current.connection.engine, serverVersion) : 'not connected'}
           </span>
         )}
+        {mode && (
+          <span>
+            {mode}
+            {consoles.active && inTransaction.has(consoles.active.id) && ' · transaction open'}
+          </span>
+        )}
         <span className="flex-1" />
         <span className="font-mono">{status}</span>
       </footer>
+
+      {shown && closing && (
+        <Dialog aria-label={`Close ${closing.title}?`} onClose={() => setClosing(undefined)}>
+          <div className="flex flex-col gap-3">
+            <h2 className="h m-0 text-[20px] wrap-anywhere">Close {closing.title}?</h2>
+            <p className="m-0">It has a transaction open. Closing rolls it back: what was not committed is gone.</p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <button type="button" className="btn" onClick={() => setClosing(undefined)}>
+                Keep open
+              </button>
+              <button type="button" className="btn btn-primary" onClick={() => closeConsole(closing, true)}>
+                Roll back and close
+              </button>
+            </div>
+          </div>
+        </Dialog>
+      )}
 
       {/* A modal dialog in a hidden page would show nothing and block everything. */}
       {shown && asking && (

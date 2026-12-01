@@ -6,6 +6,8 @@ import type { Item } from '../home.ts';
 interface Props {
   tabs: ConsoleTab[];
   active?: ConsoleTab;
+  /** The ids of those with an open transaction. */
+  inTransaction: ReadonlySet<string>;
   itemOf: (tab: ConsoleTab) => Item | undefined;
   onShow: (tab: ConsoleTab) => void;
   onClose: (tab: ConsoleTab) => void;
@@ -14,7 +16,7 @@ interface Props {
 }
 
 /** The design's editor tabs, each in the color of its Connection. */
-export function ConsoleTabs({ tabs, active, itemOf, onShow, onClose, onNew }: Props) {
+export function ConsoleTabs({ tabs, active, inTransaction, itemOf, onShow, onClose, onNew }: Props) {
   const elements = useRef(new Map<string, HTMLElement>());
   const onKey = (event: KeyboardEvent, at: number) => {
     const step = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0;
@@ -52,6 +54,9 @@ export function ConsoleTabs({ tabs, active, itemOf, onShow, onClose, onNew }: Pr
               >
                 <SquareTerminal size={13} strokeWidth={1.5} aria-hidden />
                 <span>{tab.title}</span> <span className="of">{connection?.name}</span>
+                {inTransaction.has(tab.id) && (
+                  <span className="dot txn" role="img" aria-label="Transaction open" title="Transaction open" />
+                )}
               </button>
               <button
                 type="button"

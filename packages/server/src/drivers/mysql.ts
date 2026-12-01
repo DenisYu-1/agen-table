@@ -72,8 +72,9 @@ function placed(error: unknown, sql: string): unknown {
 
 /** A read that locks what it reads, which a read only transaction of MariaDB's refuses to plan. */
 const LOCKS = /\b(for\s+update|for\s+share|lock\s+in\s+share\s+mode)\b/i;
-/** The server status flag that says a transaction is open. */
+/** The server status flags that say a transaction is open, and that a statement is committed by itself. */
 const IN_TRANSACTION = 1;
+const AUTOCOMMIT = 2;
 
 /** MySQL and MariaDB, which speak the same protocol. */
 export const mysql: Driver<ServerTarget> = {
@@ -144,6 +145,27 @@ export const mysql: Driver<ServerTarget> = {
         await pages.release();
         return ask();
       });
+    let inTransaction = false;
+    let autocommit = true;
+    /** What the server said with the answer to a statement that has no rows. */
+    const note = (answered: unknown) => {
+      const status = (answered as ResultSetHeader | undefined)?.serverStatus;
+      if (status === undefined) return;
+      inTransaction = (status & IN_TRANSACTION) !== 0;
+      autocommit = (status & AUTOCOMMIT) !== 0;
+    };
+    /**
+     * Asks where the session's transaction stands, where no answer said it: rows and errors say nothing of it.
+     * Only where it may have changed, since asking takes away what `SHOW WARNINGS` and `ROW_COUNT()` answer.
+     */
+    const ask = async () => {
+      if (broken || lost) return;
+      await run('DO 0').then(note, () => {});
+    };
+    /** After a statement failed: it may have committed, or rolled back, what was open. */
+    const askAfterFailure = async (sql: string) => {
+      if (inTransaction || !autocommit || /^call\b/i.test(sql)) await ask();
+    };
     const noteFailure = (error: unknown) => {
       const { code, fatal } = error as { code?: string; fatal?: boolean };
       broken ||= code === 'PROTOCOL_SEQUENCE_TIMEOUT';
@@ -183,6 +205,9 @@ export const mysql: Driver<ServerTarget> = {
         await rollBack();
         throw error;
       }
+      // With autocommit off, reading a table opens a transaction: known for sure once the result is closed.
+      const opens = !autocommit && !inTransaction;
+      if (opens) inTransaction = true;
       let fields: Field[] | undefined;
       let header: ResultSetHeader | undefined;
       let buffer: (Buffer | null)[][] = [];
@@ -244,6 +269,9 @@ export const mysql: Driver<ServerTarget> = {
           }
           waiting.delete(fail);
           await rollBack();
+          if (header) note(header);
+          else if (failure) await askAfterFailure(sql);
+          else if (opens) await ask();
         },
       };
       const { rows, more } = await pages.first(source, size);
@@ -309,8 +337,14 @@ export const mysql: Driver<ServerTarget> = {
             const options = { sql, timeout: queryTimeoutMs, rowsAsArray: true, typeCast: false };
             try {
               const [rows, fields] = await answered(connection.query(options));
+              // A procedure's answer ends with how it went.
+              const last = Array.isArray(rows) ? rows.at(-1) : rows;
+              if (last && !Array.isArray(last) && 'serverStatus' in last) note(last);
+              else if (!autocommit && !inTransaction) await ask();
               return resultOf(rows, fields);
             } catch (error) {
+              noteFailure(error);
+              await askAfterFailure(sql);
               throw placed(error, sql);
             }
           }, check);
@@ -332,6 +366,8 @@ export const mysql: Driver<ServerTarget> = {
             }),
           ),
         ),
+      // What a Read-only connection has open is the Driver's own, and rolled back.
+      transaction: () => (!readOnly && inTransaction ? 'open' : undefined),
       lost: () => lost || broken,
       // A schema of MySQL's is a database. Its own are left out, unless the Connection names one.
       schemas: async () =>

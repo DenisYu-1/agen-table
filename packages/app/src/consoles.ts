@@ -16,6 +16,8 @@ export interface ConsoleTab {
   text: string;
   /** The Saved query it was opened from. */
   saved?: SavedQueryRef;
+  /** It is in manual transaction mode. */
+  manual?: boolean;
 }
 
 // Not `randomUUID`, which a host's page served over plain http does not have.
@@ -40,7 +42,7 @@ interface State {
 function toSave({ tabs, active }: State): string {
   const at = tabs.findIndex(({ id }) => id === active);
   const saved: OpenConsoles = {
-    tabs: tabs.map(({ connection, title, text, saved }) => ({ connection, title, text, saved })),
+    tabs: tabs.map(({ connection, title, text, saved, manual }) => ({ connection, title, text, saved, manual })),
     ...(at >= 0 && { active: at }),
   };
   return JSON.stringify(saved);
@@ -171,6 +173,12 @@ export function useConsoles(fetchJson: FetchJson) {
       saving.later();
     },
     show: (id: string) => set((now) => ({ ...now, active: id })),
+    /** Puts a tab in manual transaction mode, or back in auto-commit. */
+    setManual: (id: string, manual: boolean) =>
+      set((now) => ({
+        ...now,
+        tabs: now.tabs.map((tab) => (tab.id === id ? { ...tab, manual: manual || undefined } : tab)),
+      })),
     /** Closing the one that shows, its neighbour shows next. */
     close: (id: string) =>
       set((now) => {
