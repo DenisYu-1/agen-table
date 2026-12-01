@@ -77,6 +77,33 @@ export interface Attempt {
 /** Names a node of the tree: a Connection's key, then its schema, folder and table. */
 export const nodeId = (...path: string[]) => JSON.stringify(path);
 
+export interface FoundTable {
+  item: Item;
+  schema: string;
+  name: string;
+}
+
+/** The tables of the connected Connections, as far as they were read. */
+export function tablesOf(items: Item[], connected: Record<string, Live>) {
+  const tables: FoundTable[] = [];
+  /** Why some are missing. */
+  const problems: string[] = [];
+  let reading = false;
+  const take = <T>(item: Item, listing: Listing<T[]> | undefined): T[] => {
+    if (listing?.error !== undefined) problems.push(`${item.connection.name}: ${listing.error}`);
+    else if (!listing?.value) reading = true;
+    return listing?.value ?? [];
+  };
+  for (const item of items) {
+    const live = connected[item.key];
+    if (!live) continue;
+    for (const { name: schema } of take(item, listingOf(live, 'schemas'))) {
+      for (const { name } of take(item, listingOf(live, 'tables', schema))) tables.push({ item, schema, name });
+    }
+  }
+  return { tables, problems, reading };
+}
+
 let serials = 0;
 const fresh = (connected: ExplorerConnection): Live => ({ ...connected, serial: ++serials, listings: {} });
 
@@ -86,14 +113,19 @@ const without = <T>(record: Record<string, T>, key: string) => {
   return rest;
 };
 
-/** `shown`: the workbench is on screen. Each time it comes to be, what may have changed is read again. */
-export function useExplorer(fetchJson: FetchJson, shown: boolean) {
+/**
+ * `shown`: the workbench is on screen. Each time it comes to be, what may have changed is read again.
+ * `searching`: every connected Connection's tables are wanted, whatever the tree has open.
+ */
+export function useExplorer(fetchJson: FetchJson, shown: boolean, searching: boolean) {
   const [list, setList] = useState<ConnectionList>();
   const [connected, setConnected] = useState<Record<string, Live>>({});
   const [attempts, setAttempts] = useState<Record<string, Attempt>>({});
   /** Only what the user opened or closed; the rest is as `isOpen` is told. */
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const [selected, setSelected] = useState<string>();
+  /** The node the tree is to take the focus to, once it has its row. */
+  const [toFocus, setToFocus] = useState<string>();
   /** Narrows the tree to the tables whose names hold it. */
   const [filter, setFilter] = useState('');
   const needle = filter.trim().toLowerCase();
@@ -215,7 +247,33 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
     });
   };
 
-  // Reads what is open on screen and was not read yet.
+  /** Selects a table, with all that leads to it open and no filter hiding it. */
+  const reveal = ({ item: { key }, schema, name }: FoundTable) => {
+    if (!name.toLowerCase().includes(needle)) setFilter('');
+    setOpened((current) => ({
+      ...current,
+      [nodeId(key)]: true,
+      [nodeId(key, schema)]: true,
+      [nodeId(key, schema, 'tables')]: true,
+    }));
+    const id = nodeId(key, schema, 'tables', name);
+    setSelected(id);
+    setToFocus(id);
+  };
+  const focused = useCallback(() => setToFocus(undefined), []);
+
+  /** Has the schemas and tables that could not be read asked for again. */
+  const retry = () =>
+    setConnected((current) =>
+      Object.fromEntries(
+        Object.entries(current).map(([key, live]) => {
+          const kept = Object.entries(live.listings).filter(([, listing]) => listing.error === undefined);
+          return [key, { ...live, listings: Object.fromEntries(kept) }];
+        }),
+      ),
+    );
+
+  // Reads what is open on screen, or searched, and was not read yet.
   useEffect(() => {
     const read = (live: Live, key: string, wanted: Wanted) => {
       const put = (listing: Listing<unknown>) =>
@@ -256,13 +314,20 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
       });
       return [['schemas'], ...ofSchemas];
     };
+    /** All that a search for tables looks through. */
+    const searchedFor = (live: Live): Wanted[] => [
+      ['schemas'],
+      ...(listingOf(live, 'schemas')?.value ?? []).map(({ name }): Wanted => ['tables', name]),
+    ];
     if (!shown) return;
     for (const [key, live] of Object.entries(connected)) {
-      for (const wanted of wantedOf(live, key)) {
-        if (!live.listings[listingId(wanted)]) read(live, key, wanted);
+      const all = [...wantedOf(live, key), ...(searching ? searchedFor(live) : [])];
+      // Wanted twice, it is still read once.
+      for (const [id, wanted] of new Map(all.map((wanted) => [listingId(wanted), wanted]))) {
+        if (!live.listings[id]) read(live, key, wanted);
       }
     }
-  }, [fetchJson, shown, sync, connected, opened, filtering]);
+  }, [fetchJson, shown, searching, sync, connected, opened, filtering]);
 
   return {
     list,
@@ -271,6 +336,10 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean) {
     attempts,
     selected,
     select: setSelected,
+    toFocus,
+    focused,
+    reveal,
+    retry,
     filter,
     setFilter,
     needle,
