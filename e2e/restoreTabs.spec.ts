@@ -132,6 +132,24 @@ test('a tab whose Connection is gone keeps its text', async ({ page, request, se
   await expect(editor(page)).toHaveText('SELECT 43');
 });
 
+test('a tab opened from a Saved query still offers its name', async ({ page, request, server, databases }) => {
+  rmSync(join(server.dataDir, 'queries'), { recursive: true, force: true });
+  await save(request, server, { name: 'Shop', engine: 'sqlite', file: databases.sqlite.file });
+  const data = { name: 'daily check', text: 'SELECT 7' };
+  const res = await request.post(server.origin + API_PATHS.savedQueries, { headers: headers(server), data });
+  expect(res.ok()).toBe(true);
+  await page.goto(server.url);
+  await button(page, 'Workbench').click();
+  await button(page, 'Saved queries').click();
+  await page.getByRole('list', { name: 'Saved queries' }).getByRole('button').click();
+  await saved(request, server, ['SELECT 7']);
+
+  await restart(page, server);
+  await expect(tabs(page)).toHaveText(['daily check Shop']);
+  await button(page, 'Save…').click();
+  await expect(page.getByRole('dialog', { name: 'Save query' }).getByLabel('Name')).toHaveValue('daily check');
+});
+
 test('says when the saved tabs cannot be read, and leaves them as they are', async ({ page, request, server }) => {
   const path = join(server.dataDir, 'consoles.json');
   writeFileSync(path, '{ half');

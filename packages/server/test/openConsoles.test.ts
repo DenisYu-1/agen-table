@@ -53,7 +53,7 @@ describe('open Console tabs', () => {
   const two: OpenConsoles = {
     tabs: [
       { connection: { id: 'b' }, title: 'console 2', text: "SELECT 'two';\n" },
-      { connection: { id: 'a', project: '/work/shop' }, title: 'console', text: '' },
+      { connection: { id: 'a', project: '/work/shop' }, title: 'late', text: '', saved: { name: 'late' } },
     ],
     active: 1,
   };
@@ -90,6 +90,9 @@ describe('open Console tabs', () => {
       { tabs: [{ ...tab, title: undefined }] },
       { tabs: [{ ...tab, connection: {} }] },
       { tabs: [{ ...tab, connection: { id: 'a', project: 1 } }] },
+      { tabs: [{ ...tab, saved: null }] },
+      { tabs: [{ ...tab, saved: {} }] },
+      { tabs: [{ ...tab, saved: { name: 'late', project: 1 } }] },
       { tabs: [tab], active: 'first' },
     ]) {
       expect((await call('PUT', wrong)).status, JSON.stringify(wrong)).toBe(400);

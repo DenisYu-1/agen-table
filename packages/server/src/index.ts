@@ -35,6 +35,7 @@ import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
+import { savedQueryRoutes } from './savedQueries.ts';
 import { sessionsFor } from './openSession.ts';
 import { openSample } from './sample.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
@@ -292,6 +293,7 @@ export function createHandler(options: HandlerOptions): Handler {
     );
     return { ...copy, ...outcome(await inTurn(copies)) };
   });
+  savedQueryRoutes(app, { dataDir, projects, projectFolder: store.projectFolder });
   const knownHosts = knownHostsFile(join(dataDir, 'known-hosts.json'));
   const allowedFiles = allowedFilesIn(join(dataDir, 'allowed-files.json'));
   crossCheckRoutes(app, API_PATHS.crossCheck, {

@@ -14,9 +14,10 @@ import { errorText, type FetchJson } from '../api.ts';
 import type { ConsoleTab } from '../consoles.ts';
 import type { Item } from '../home.ts';
 import { ConnectQuestionDialogs } from './ConnectQuestionDialogs.tsx';
-import { ResultPane } from './ResultPane.tsx';
+import { ResultPane, summary, type Message } from './ResultPane.tsx';
+import { SaveQuery } from './SaveQuery.tsx';
 import { TierTag } from './Safety.tsx';
-import { SqlEditor, type SqlEditorHandle } from './SqlEditor.tsx';
+import { SqlEditor, type SqlEditorHandle, type ToRun } from './SqlEditor.tsx';
 
 interface Props {
   fetchJson: FetchJson;
@@ -29,16 +30,36 @@ interface Props {
   onChange: (text: string) => void;
   /** The server said which version the Console is connected to. */
   onConnected: (serverVersion: string) => void;
+  /** The opened Projects' paths, where a query may be saved. */
+  projects: string[];
+  onSaved: () => void;
 }
+
+/** What was sent, and the editor's whole text then. */
+type Sent = ToRun & { text: string };
 
 interface Run {
   running?: boolean;
   /** What is being run, to be sent again with an answer. */
-  sql?: string;
-  outcome?: RunOutcome;
+  sent?: Sent;
+  outcomes?: RunOutcome[];
+  /** Each outcome's statement. */
+  statements?: string[];
+  /** Where in the editor the failed statement went wrong. */
+  place?: string;
   failure?: string;
   warning?: string;
   questions?: ConnectQuestions;
+}
+
+/** The messages list holds no more than this, the oldest going first. */
+const MESSAGES = 500;
+/** Of a statement, no more than this is listed. */
+const LISTED = 2000;
+
+function lineAndColumn(text: string, position: number) {
+  const lines = text.slice(0, position).split('\n');
+  return `Line ${lines.length}, column ${lines.at(-1)!.length + 1}`;
 }
 
 /** Where the database is, as a Console is labelled with it. */
@@ -46,8 +67,11 @@ const databaseOf = ({ connection }: Item) =>
   connection.engine === 'sqlite' ? connection.file.split(/[/\\]/).at(-1) : connection.database;
 
 /** One Console: its toolbar, its editor and what the last run answered. */
-export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected }: Props) {
+export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected, projects, onSaved }: Props) {
   const [run, setRun] = useState<Run>({});
+  /** How often something was sent: the output starts afresh each time. */
+  const [runs, setRuns] = useState(0);
+  const [messages, setMessages] = useState<Message[]>([]);
   const editor = useRef<SqlEditorHandle>(null);
   /** What the user gave for connecting so far, sent again with the next answer. */
   const answers = useRef<ConnectAnswers>({});
@@ -69,25 +93,53 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
     [fetchJson, tab.id],
   );
 
-  const send = (sql: string, more: ConnectAnswers = {}) => {
-    if (busy.current || !item || !sql.trim()) return;
+  /** What a run did, to be shown; it is listed on the way. */
+  const ran = (sent: Sent, outcomes: RunOutcome[], notRun = 0): Run => {
+    const time = new Date().toLocaleTimeString('en-GB');
+    const where = item && (databaseOf(item) || item.connection.name);
+    const said: Message[] = [];
+    let place: string | undefined;
+    const statements = outcomes.map((outcome) => {
+      const statement = sent.sql.slice(outcome.from, outcome.to);
+      const listed = statement.length > LISTED ? `${statement.slice(0, LISTED)}…` : statement;
+      said.push({ text: `[${time}] ${where}> ${listed}` });
+      if (!('error' in outcome)) {
+        said.push({ text: `[${time}] ${summary(outcome)}` });
+        return statement;
+      }
+      const position = sent.from + outcome.from + (outcome.at ?? 0);
+      place = lineAndColumn(sent.text, position);
+      said.push({ text: `[${time}] ${place}: ${outcome.error}`, failed: true });
+      // Not under the hands of someone who has typed since.
+      if (editor.current!.text() === sent.text) editor.current!.goTo(position);
+      return statement;
+    });
+    if (notRun) said.push({ text: `[${time}] ${notRun} ${notRun === 1 ? 'statement' : 'statements'} not run` });
+    setMessages((before) => [...before, ...said].slice(-MESSAGES));
+    return { outcomes, statements, place };
+  };
+
+  const send = (sent: Sent, more: ConnectAnswers = {}) => {
+    if (busy.current || !item) return;
     busy.current = true;
     used.current = true;
     answers.current = { ...answers.current, ...more };
-    setRun({ running: true, sql });
-    const body: ConsoleRunRequest = { ...tab.connection, ...answers.current, console: tab.id, sql };
+    setRun({ running: true, sent });
+    setRuns((before) => before + 1);
+    const { sql, delimiter } = sent;
+    const body: ConsoleRunRequest = { ...tab.connection, ...answers.current, console: tab.id, sql, delimiter };
     fetchJson(API_PATHS.consoleRun, { method: 'POST', body })
       .then(
         (result) => {
-          const { serverVersion, outcome, passwordProblem, ...questions } = result as ConsoleRunResult;
-          if (!outcome) {
-            setRun(Object.keys(questions).length ? { sql, questions } : {});
+          const { serverVersion, outcomes, notRun, passwordProblem, ...questions } = result as ConsoleRunResult;
+          if (!outcomes) {
+            setRun(Object.keys(questions).length ? { sent, questions } : {});
             return;
           }
           // Connected: what was given has served, and is not held on to.
           answers.current = {};
           if (serverVersion) onConnected(serverVersion);
-          setRun({ outcome, warning: passwordProblem });
+          setRun({ ...ran(sent, outcomes, notRun), warning: passwordProblem });
         },
         (reason) => {
           answers.current = {};
@@ -96,7 +148,10 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
       )
       .finally(() => (busy.current = false));
   };
-  const runNow = () => send(editor.current!.sql());
+  const runNow = () => {
+    const toRun = editor.current!.toRun();
+    if (toRun) send({ ...toRun, text: editor.current!.text() });
+  };
   const giveUp = () => {
     answers.current = {};
     setRun({});
@@ -115,12 +170,20 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
           className="btn btn-primary btn-sm"
           onClick={runNow}
           disabled={!item || run.running}
-          title="Run (⌘↵)"
+          title="Run statement (⌘↵)"
           aria-label="Run"
         >
           <Play size={11} fill="currentColor" aria-hidden />
           Run
         </button>
+        <SaveQuery
+          fetchJson={fetchJson}
+          text={() => editor.current!.text()}
+          projects={projects}
+          from={tab.saved}
+          project={tab.connection.project}
+          onSaved={onSaved}
+        />
         <span className="kbd">⌘↵</span>
         <span className="flex-1" />
         {item ? (
@@ -139,13 +202,22 @@ export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected
         )}
       </div>
       <SqlEditor ref={editor} engine={engine} initialText={tab.text} onRun={runNow} onChange={onChange} />
-      <ResultPane running={!!run.running} outcome={run.outcome} failure={run.failure} warning={run.warning} />
+      <ResultPane
+        key={runs}
+        running={!!run.running}
+        outcomes={run.outcomes}
+        statements={run.statements}
+        place={run.place}
+        failure={run.failure}
+        warning={run.warning}
+        messages={messages}
+      />
       {/* A modal dialog in a hidden page would show nothing and block everything. */}
       {shown && item && run.questions && (
         <ConnectQuestionDialogs
           questions={run.questions}
           connection={item.connection}
-          onAnswer={(more) => send(run.sql!, more)}
+          onAnswer={(more) => send(run.sent!, more)}
           onCancel={giveUp}
           onDismissHostKey={giveUp}
         />

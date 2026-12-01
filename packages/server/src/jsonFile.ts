@@ -8,7 +8,7 @@ export const newerVersionError = (path: string) =>
   httpError(409, `${path} was written by a newer version of Agentable; not overwritten`);
 
 /** Far more than any of our files needs. */
-const MAX_BYTES = 5_000_000;
+export const MAX_BYTES = 5_000_000;
 
 /** The file's text, or undefined when there is no file. One that cannot be read throws. */
 export function readText(path: string, maxBytes = MAX_BYTES): string | undefined {

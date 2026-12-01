@@ -56,6 +56,11 @@ export const API_PATHS = {
   consoleRun: '/api/consoles/run',
   /** The open Console tabs, to be there again after a restart. `GET` and `PUT` carry `OpenConsoles`. */
   consoleTabs: '/api/consoles/tabs',
+  /**
+   * `GET` answers a `SavedQueryList`; `GET <this>?name=<name>&project=<path>` one `SavedQuery`; `POST` a
+   * `SaveQueryRequest`, which answers a `SaveQueryResult`.
+   */
+  savedQueries: '/api/saved-queries',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -650,22 +655,58 @@ export interface ResultColumn {
 /** What a statement answered: rows, or how many rows it affected, where the Engine says. */
 export type StatementResult = { columns: ResultColumn[]; rows: Value[][] } | { affected?: number };
 
-/** One statement that was run: what it answered, or the database's message, and how long it took. */
-export type RunOutcome = { ms: number } & (StatementResult | { error: string });
+/**
+ * One statement that was run: where it is in the SQL that was sent, what it answered or the database's
+ * message, and how long it took. `at` is the place in the statement the database found fault with.
+ */
+export type RunOutcome = { from: number; to: number; ms: number } & (StatementResult | { error: string; at?: number });
 
 /**
  * SQL to run in a Console. `console` is the id its page gave it: the first run opens a session of its own for
- * the Connection, and later runs use it.
+ * the Connection, and later runs use it. Its statements are run in order until one fails. `delimiter` is what
+ * ends them where the SQL begins, if `DELIMITER` set it to other than `;` before.
  */
-export type ConsoleRunRequest = ConnectionRef & ConnectAnswers & { console: string; sql: string };
+export type ConsoleRunRequest = ConnectionRef & ConnectAnswers & { console: string; sql: string; delimiter?: string };
 
 /** Either it ran, or the user has to be asked for what the questions say. */
 export interface ConsoleRunResult extends ConnectQuestions {
   /** Of the Console's session, as the server says it. */
   serverVersion?: string;
-  outcome?: RunOutcome;
+  /** One for each statement that was run, in order; only the last can be an error. */
+  outcomes?: RunOutcome[];
+  /** How many statements after a failed one were left. */
+  notRun?: number;
   /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
+}
+
+/** One Saved query: its name, and the Project it is in unless it is only the user's own. */
+export interface SavedQueryRef {
+  name: string;
+  project?: string;
+}
+
+/** A Saved query as it is listed: `sql` is how it begins, on one line. */
+export type SavedQuerySummary = SavedQueryRef & { sql: string };
+
+export interface SavedQueryList {
+  /** The user's own first, then each opened Project's, each by name. */
+  queries: SavedQuerySummary[];
+  /** Why some are not listed. */
+  problems: string[];
+}
+
+/** A Saved query and all its text. */
+export type SavedQuery = SavedQueryRef & { text: string };
+
+/** A query to save. Without `overwrite`, one that is already there is left as it is. */
+export type SaveQueryRequest = SavedQuery & { overwrite?: boolean };
+
+export interface SaveQueryResult {
+  /** The `.sql` file. */
+  file: string;
+  /** Nothing was written: there is a query of that name already. */
+  exists?: boolean;
 }
 
 /** What is kept of one open Console tab. Its session is not. */
@@ -673,6 +714,8 @@ export interface OpenConsole {
   connection: ConnectionRef;
   title: string;
   text: string;
+  /** The Saved query it was opened from. */
+  saved?: SavedQueryRef;
 }
 
 export interface OpenConsoles {

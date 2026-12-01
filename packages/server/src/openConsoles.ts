@@ -11,11 +11,14 @@ const MAX_BYTES = 32 * 1024 * 1024;
 type Data = OpenConsoles & { version: number };
 
 const isText = (value: unknown) => typeof value === 'string';
+const isOptionalText = (value: unknown) => value === undefined || isText(value);
 
 function isTab(value: unknown): value is OpenConsole {
   const tab = (value ?? {}) as Partial<OpenConsole>;
   const { id, project } = tab.connection ?? {};
-  return isText(tab.title) && isText(tab.text) && isText(id) && (project === undefined || isText(project));
+  const { saved } = tab;
+  const from = saved === undefined || (isText(saved?.name) && isOptionalText(saved.project));
+  return isText(tab.title) && isText(tab.text) && isText(id) && isOptionalText(project) && from;
 }
 
 const isOpenConsoles = ({ tabs, active }: Partial<OpenConsoles>) =>

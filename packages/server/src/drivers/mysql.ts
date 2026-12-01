@@ -7,7 +7,7 @@ import {
   type RowDataPacket,
   type SslOptions,
 } from 'mysql2/promise';
-import { byName, hex, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { byName, faultAt, hex, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { mysqlObjects } from './mysqlObjects.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
@@ -39,6 +39,18 @@ function resultOf(rows: unknown, fields: unknown): StatementResult {
       row.map((value, at): Value => (value === null ? null : binary[at] ? hex(value) : value.toString('utf8'))),
     ),
   };
+}
+
+/** A syntax error says on which line it is, and what is left of the statement from there. */
+function placed(error: unknown, sql: string): unknown {
+  const said = (error as { sqlMessage?: string }).sqlMessage?.match(/ near '([\s\S]*)' at line (\d+)$/);
+  if (!said) return error;
+  const [, near, line] = said;
+  let start = 0;
+  for (let at = 1; at < Number(line); at++) start = sql.indexOf("\n", start) + 1;
+  // Nothing left: the statement ends too soon.
+  const found = near ? sql.indexOf(near, start) : sql.length;
+  return faultAt(error, found < 0 ? start : found);
 }
 
 /** MySQL and MariaDB, which speak the same protocol. */
@@ -133,8 +145,12 @@ export const mysql: Driver<ServerTarget> = {
       run: (sql) =>
         statement(async () => {
           const options = { sql, timeout: queryTimeoutMs, rowsAsArray: true, typeCast: false };
-          const [rows, fields] = await answered(connection.query(options));
-          return resultOf(rows, fields);
+          try {
+            const [rows, fields] = await answered(connection.query(options));
+            return resultOf(rows, fields);
+          } catch (error) {
+            throw placed(error, sql);
+          }
         }),
       lost: () => lost || broken,
       // A schema of MySQL's is a database. Its own are left out, unless the Connection names one.

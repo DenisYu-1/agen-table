@@ -1,17 +1,25 @@
-import type { ConnectionRef, ProjectConnections } from '@agentable/shared';
-import { Database, Settings, SquareTerminal } from 'lucide-react';
+import type { ConnectionRef, ProjectConnections, SavedQueryRef } from '@agentable/shared';
+import { Database, RefreshCw, Settings, SquareTerminal, Star } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import type { FetchJson } from '../api.ts';
+import { errorText, type FetchJson } from '../api.ts';
 import { ConnectionSwitcher } from '../components/ConnectionSwitcher.tsx';
 import { ConnectQuestionDialogs } from '../components/ConnectQuestionDialogs.tsx';
 import { ConsoleTabs } from '../components/ConsoleTabs.tsx';
 import { ConsoleView } from '../components/ConsoleView.tsx';
 import { ExplorerTree } from '../components/ExplorerTree.tsx';
+import { SavedQueryList } from '../components/SavedQueryList.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { useConsoles, type ConsoleTab } from '../consoles.ts';
 import { versionLabel } from '../engines.ts';
 import { nodeId, useExplorer } from '../explorer.ts';
 import { keyOf, type Item } from '../home.ts';
+import { readSavedQuery, useSavedQueries } from '../savedQueries.ts';
+
+/** The rail's tool windows, one of which may be open beside the work. */
+const PANELS = [
+  { id: 'explorer', title: 'Explorer', Icon: Database },
+  { id: 'queries', title: 'Saved queries', Icon: Star },
+] as const;
 
 /** A call to show the workbench, on one Connection or as it was left. A new object each time. */
 export interface WorkbenchRequest {
@@ -37,7 +45,10 @@ export function WorkbenchPage(props: Props) {
   const explorer = useExplorer(fetchJson, shown);
   const { list, items, connected, attempts, select, problem } = explorer;
   const [chosen, setChosen] = useState<string>();
-  const [panel, setPanel] = useState(true);
+  const [panel, setPanel] = useState<(typeof PANELS)[number]['id'] | undefined>('explorer');
+  const queries = useSavedQueries(fetchJson, shown && panel === 'queries');
+  const panelTitle = PANELS.find(({ id }) => id === panel)?.title;
+  const [openFailure, setOpenFailure] = useState<string>();
 
   useEffect(() => {
     if (!request.on) return;
@@ -63,6 +74,20 @@ export function WorkbenchPage(props: Props) {
   const newConsole =
     consoles.loaded && current
       ? () => consoles.open({ id: current.connection.id, project: current.project?.path })
+      : undefined;
+  /** A Saved query says nothing of where to run it: it opens on the current Connection. */
+  const openSaved =
+    consoles.loaded && current
+      ? (query: SavedQueryRef) => {
+          setOpenFailure(undefined);
+          readSavedQuery(fetchJson, query).then(
+            ({ text }) => consoles.open({ id: current.connection.id, project: current.project?.path }, text, query),
+            (error) => {
+              setOpenFailure(errorText(error));
+              queries.reload();
+            },
+          );
+        }
       : undefined;
   // The Console on screen makes its Connection the current one.
   const showConsole = (tab: ConsoleTab) => {
@@ -121,21 +146,29 @@ export function WorkbenchPage(props: Props) {
 
       <div className="flex min-h-0 flex-1">
         <nav className="rail" aria-label="Tool windows">
-          <button
-            type="button"
-            className="ib"
-            aria-pressed={panel}
-            aria-label="Explorer"
-            title="Explorer"
-            onClick={() => setPanel(!panel)}
-          >
-            <Database size={17} strokeWidth={1.5} aria-hidden />
-          </button>
+          {PANELS.map(({ id, title, Icon }) => (
+            <button
+              key={id}
+              type="button"
+              className="ib"
+              aria-pressed={panel === id}
+              aria-label={title}
+              title={title}
+              onClick={() => setPanel(panel === id ? undefined : id)}
+            >
+              <Icon size={17} strokeWidth={1.5} aria-hidden />
+            </button>
+          ))}
         </nav>
         {panel && (
-          <aside aria-label="Explorer" className="flex min-h-0 w-[276px] flex-none flex-col border-r border-divider">
+          <aside aria-label={panelTitle} className="flex min-h-0 w-[276px] flex-none flex-col border-r border-divider">
             <div className="panelhead">
-              <span className="cap flex-1 pl-1">Explorer</span>
+              <span className="cap flex-1 pl-1">{panelTitle}</span>
+              {panel === 'queries' && (
+                <button type="button" className="ib" aria-label="Refresh" title="Refresh" onClick={queries.reload}>
+                  <RefreshCw size={14} strokeWidth={1.5} aria-hidden />
+                </button>
+              )}
               <button
                 type="button"
                 className="ib"
@@ -147,21 +180,31 @@ export function WorkbenchPage(props: Props) {
                 <SquareTerminal size={14} strokeWidth={1.5} aria-hidden />
               </button>
             </div>
-            {problem && (
-              <p role="alert" className="banner-danger m-2">
-                {problem}
-              </p>
-            )}
-            {[list?.problem, list?.projectsProblem, ...(list?.projects.map((project) => project.problem) ?? [])].map(
-              (text) =>
-                text && (
-                  <p key={text} role="alert" className="banner-danger m-2">
-                    {text}
+            {panel === 'queries' ? (
+              <SavedQueryList list={queries.list} failure={openFailure ?? queries.failure} onOpen={openSaved} />
+            ) : (
+              <>
+                {problem && (
+                  <p role="alert" className="banner-danger m-2">
+                    {problem}
                   </p>
-                ),
+                )}
+                {[
+                  list?.problem,
+                  list?.projectsProblem,
+                  ...(list?.projects.map((project) => project.problem) ?? []),
+                ].map(
+                  (text) =>
+                    text && (
+                      <p key={text} role="alert" className="banner-danger m-2">
+                        {text}
+                      </p>
+                    ),
+                )}
+                {list && !items.length && <p className="help m-0 p-3">No connections yet.</p>}
+                <ExplorerTree explorer={explorer} />
+              </>
             )}
-            {list && !items.length && <p className="help m-0 p-3">No connections yet.</p>}
-            <ExplorerTree explorer={explorer} />
           </aside>
         )}
         <main className="flex min-h-0 min-w-[300px] flex-1 flex-col">
@@ -189,6 +232,8 @@ export function WorkbenchPage(props: Props) {
               shown={shown && tab === consoles.active}
               onChange={(text) => consoles.write(tab.id, text)}
               onConnected={(version) => setVersions((now) => ({ ...now, [tab.id]: version }))}
+              projects={list?.projects.map((project) => project.path) ?? []}
+              onSaved={queries.reload}
             />
           ))}
           {consoles.loaded && !consoles.tabs.length && (

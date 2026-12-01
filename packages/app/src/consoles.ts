@@ -2,7 +2,7 @@
  * The workbench's Console tabs: which are open, on which Connection, and which one shows. The server keeps
  * them, so that they are there again after a restart.
  */
-import { API_PATHS, type ConnectionRef, type OpenConsoles } from '@agentable/shared';
+import { API_PATHS, type ConnectionRef, type OpenConsoles, type SavedQueryRef } from '@agentable/shared';
 import { useEffect, useRef, useState } from 'react';
 import { errorText, type FetchJson } from './api.ts';
 
@@ -14,17 +14,19 @@ export interface ConsoleTab {
   title: string;
   /** What its editor holds. `write` changes it in place: typing renders nothing but the editor. */
   text: string;
+  /** The Saved query it was opened from. */
+  saved?: SavedQueryRef;
 }
 
 // Not `randomUUID`, which a host's page served over plain http does not have.
 const newId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
-/** `console`, `console 2`, …: the first that no open tab has. */
-function titleAfter(tabs: ConsoleTab[]): string {
+/** `console`, `console 2`, …, or the same of a Saved query's name: the first that no open tab has. */
+function titleAfter(tabs: ConsoleTab[], name = 'console'): string {
   const taken = new Set(tabs.map(({ title }) => title));
   for (let number = 1; ; number++) {
-    const title = number === 1 ? 'console' : `console ${number}`;
+    const title = number === 1 ? name : `${name} ${number}`;
     if (!taken.has(title)) return title;
   }
 }
@@ -38,7 +40,7 @@ interface State {
 function toSave({ tabs, active }: State): string {
   const at = tabs.findIndex(({ id }) => id === active);
   const saved: OpenConsoles = {
-    tabs: tabs.map(({ connection, title, text }) => ({ connection, title, text })),
+    tabs: tabs.map(({ connection, title, text, saved }) => ({ connection, title, text, saved })),
     ...(at >= 0 && { active: at }),
   };
   return JSON.stringify(saved);
@@ -154,9 +156,12 @@ export function useConsoles(fetchJson: FetchJson) {
     loaded,
     /** Why the tabs are not kept, or not back. */
     problem,
-    open(connection: ConnectionRef, text = '') {
+    open(connection: ConnectionRef, text = '', saved?: SavedQueryRef) {
       const id = newId();
-      set((now) => ({ tabs: [...now.tabs, { id, connection, text, title: titleAfter(now.tabs) }], active: id }));
+      set((now) => {
+        const tab = { id, connection, text, saved, title: titleAfter(now.tabs, saved?.name) };
+        return { tabs: [...now.tabs, tab], active: id };
+      });
     },
     /** A tab's text is now this. */
     write(id: string, text: string) {
