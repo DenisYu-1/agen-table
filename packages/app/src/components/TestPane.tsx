@@ -12,7 +12,10 @@ import { HostKeyDialog } from './HostKeyDialog.tsx';
 import { PasswordDialog } from './PasswordDialog.tsx';
 
 /** What was typed or accepted for a test. */
-export type Answers = Pick<TestConnectionRequest, 'password' | 'sshSecret' | 'trustHostKey'>;
+export type Answers = Pick<
+  TestConnectionRequest,
+  'password' | 'sshSecret' | 'trustHostKey' | 'keep' | 'keepSshSecret'
+>;
 
 /** The server's answer, but for the steps of a test that did not run. */
 type Tried = Partial<TestConnectionResult> & {
@@ -120,6 +123,11 @@ export function TestPane({
       <p role="status" className="help m-0">
         {outcome}
       </p>
+      {tried?.passwordProblem && (
+        <p role="alert" className="banner-warn m-0">
+          {tried.passwordProblem}
+        </p>
+      )}
       {tried?.error && (
         <p role="alert" className="banner-danger m-0">
           {tried.error}
@@ -132,7 +140,8 @@ export function TestPane({
           title={`Password for ${server.user ? `${server.user}@` : ''}${server.host}`}
           why={tried.passwordNeeded}
           // Empty is an answer too: not every account has a password.
-          onSubmit={(password) => answer({ password })}
+          // What was asked for is to be asked for once: the server keeps it, if none is kept yet.
+          onSubmit={(password) => answer({ password, keep: true })}
           onCancel={test.reset}
         />
       )}
@@ -146,7 +155,7 @@ export function TestPane({
           }
           label={server.sshAuth === 'key' ? 'Passphrase' : 'Password'}
           why={tried.sshSecretNeeded}
-          onSubmit={(sshSecret) => answer({ sshSecret })}
+          onSubmit={(sshSecret) => answer({ sshSecret, keepSshSecret: true })}
           onCancel={test.reset}
         />
       )}

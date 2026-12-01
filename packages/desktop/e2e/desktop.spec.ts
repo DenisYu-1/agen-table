@@ -228,6 +228,22 @@ test("fills a certificate path from the system's file picker", async ({ desktop,
   await expect(input).toHaveValue(file);
 });
 
+test("opens a Project chosen in the system's folder picker", async ({ desktop, page, homeDir }) => {
+  const project = join(homeDir, 'shop');
+  mkdirSync(project);
+  await desktop.evaluate(({ dialog }, chosen) => {
+    dialog.showOpenDialog = async (...args: unknown[]) => {
+      // Only a folder is asked for.
+      const { properties } = args.at(-1) as { properties: string[] };
+      return { canceled: !properties.includes('openDirectory'), filePaths: [chosen] };
+    };
+  }, project);
+
+  await page.getByRole('button', { name: 'Open project folder…' }).click();
+  await expect(page.getByRole('list', { name: 'Projects' }).getByRole('listitem')).toContainText('shop');
+  await expect(page.getByRole('heading', { name: 'shop' })).toBeVisible();
+});
+
 test('closing the window quits the app and stops the server', async ({ desktop, page }) => {
   const { origin } = new URL(page.url());
   const child = desktop.process();

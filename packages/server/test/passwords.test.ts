@@ -141,6 +141,59 @@ describe('passwords', () => {
     expect((await api.test({ connection: { ...mysql(), ...change }, id: saved.id })).steps).toEqual([]);
   });
 
+  describe('none kept, as after pulling a Project', () => {
+    const unkept = async () => {
+      const api = await launch();
+      const { body: saved } = await api.create(mysql());
+      return { api, id: saved.id as string };
+    };
+
+    it('asks once, keeps what signs in, and does not ask again', async () => {
+      const { api, id } = await unkept();
+      expect(await api.test({ connection: mysql(), id })).toEqual({
+        steps: [],
+        passwordNeeded: expect.stringContaining('No password is kept'),
+      });
+
+      const answered = await api.test({ connection: mysql(), id, password: password(), keep: true });
+      expect(signedIn(answered)).toBe(true);
+      expect(answered.passwordProblem).toBeUndefined();
+      expect(signedIn(await api.test({ connection: mysql(), id }))).toBe(true);
+      expect(written()).not.toContain(`"password"`);
+    });
+
+    it('keeps no password that does not sign in', async () => {
+      const { api, id } = await unkept();
+      expect(signedIn(await api.test({ connection: mysql(), id, password: 'wrong', keep: true }))).toBe(false);
+      expect(secrets.held.size).toBe(0);
+    });
+
+    it('keeps nothing that was only typed to try, or for a connection not saved', async () => {
+      const { api, id } = await unkept();
+      await api.test({ connection: mysql(), id, password: password() });
+      await api.test({ connection: mysql(), password: password(), keep: true });
+      expect(secrets.held.size).toBe(0);
+    });
+
+    it('does not replace the password saved for another address', async () => {
+      const api = await launch();
+      const { body: saved } = await api.create({ ...mysql(), password: password() });
+      const before = [...secrets.held.values()];
+      const moved = { ...mysql(), host: 'localhost' };
+      await api.test({ connection: moved, id: saved.id, password: password(), keep: true });
+      expect([...secrets.held.values()]).toEqual(before);
+    });
+
+    it('says why it was not kept', async () => {
+      const full: SecretStore = { ...memorySecrets(), set: () => Promise.reject(new Error('keychain is full')) };
+      const api = await launch(full);
+      const { body: saved } = await api.create(mysql());
+      const answered = await api.test({ connection: mysql(), id: saved.id, password: password(), keep: true });
+      expect(signedIn(answered)).toBe(true);
+      expect(answered.passwordProblem).toContain('keychain is full');
+    });
+  });
+
   describe('asked every time', () => {
     const asking = () => ({ ...mysql(), askPassword: true });
 

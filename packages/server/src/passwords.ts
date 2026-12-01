@@ -18,6 +18,13 @@ interface Endpoint {
 /** What is kept under a Connection's key: the secret and the endpoint it was saved for, as JSON. */
 type Kept = Endpoint & { password: string };
 
+const NONE_KEPT: Record<SecretKind, string> = {
+  password: 'No password is kept for this connection on this machine. It is kept once it signs in.',
+  'ssh-password': 'No SSH password is kept for this connection on this machine. It is kept once it signs in.',
+  'ssh-passphrase':
+    'The private key is protected by a passphrase, and none is kept on this machine. It is kept once it works.',
+};
+
 const keyOf = (id: string, kind: SecretKind) => `${id}:${kind}`;
 const why = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -57,12 +64,15 @@ export function passwordsIn(secrets: SecretStore) {
   };
 
   return {
-    /** The secret to sign in with when none was typed, or why the user has to type it. */
+    /**
+     * The secret to sign in with when none was typed, or why the user has to type it. `missing`: because none
+     * is kept, so the one they type may be.
+     */
     async find(
       id: string | undefined,
       target: ConnectionInput,
       kind: SecretKind = 'password',
-    ): Promise<{ password?: string; needed?: string }> {
+    ): Promise<{ password?: string; needed?: string; missing?: true }> {
       if (target.engine === 'sqlite') return {};
       if (kind === 'password' ? target.askPassword : target.sshAskSecret) {
         return { needed: 'This connection asks for the password every time.' };
@@ -74,7 +84,9 @@ export function passwordsIn(secrets: SecretStore) {
       } catch (error) {
         return { needed: `The system keychain cannot be used, so no password is kept (${why(error)}).` };
       }
-      if (text === undefined) return {};
+      if (text === undefined) {
+        return { needed: NONE_KEPT[kind], missing: true };
+      }
       const kept = JSON.parse(text) as Kept;
       const asked = endpointOf(target, kind);
       if (said(kept) !== said(asked)) {

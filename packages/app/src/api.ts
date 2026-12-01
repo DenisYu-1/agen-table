@@ -1,7 +1,12 @@
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 
-/** Where one Connection is. A file written by hand may use any text as an id. */
-export const connectionPath = (id: string) => `${API_PATHS.connections}/${encodeURIComponent(id)}`;
+/**
+ * Where one Connection is, or what is done to it: among the Personal ones, or in `project`. A file written by
+ * hand may use any text as an id.
+ */
+export const connectionPath = (id: string, project?: string, action = '') =>
+  `${API_PATHS.connections}/${encodeURIComponent(id)}${action}` +
+  (project === undefined ? '' : `?${new URLSearchParams({ project })}`);
 
 /** How the components reach the Embedding API. They take it as a prop, so whoever shows them decides how. */
 export type FetchJson = (path: string, init?: { method?: string; body?: unknown }) => Promise<unknown>;

@@ -1,6 +1,6 @@
 # 07: Projects and Project connections
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/connections/spec.md` (stories 6, 7, 13)
 
@@ -8,10 +8,10 @@ Spec: `.scratch/connections/spec.md` (stories 6, 7, 13)
 
 **Blocked by:** 03.
 
-- [ ] Project connections live in `datasources.json` in the Store's project folder inside the Project (`.agentable/` for the Desktop app), same schema as Personal connections
-- [ ] No password, and nothing specific to this machine or user, is written into the Project file
-- [ ] Opened Projects are remembered in the data folder
-- [ ] The Project file is untrusted input: schema-validated, nothing in it is executed, unknown fields preserved
-- [ ] A missing password is asked for once, then kept in the keychain
-- [ ] Desktop app offers a native folder picker through a component callback; elsewhere the path is typed
-- [ ] A missing Project folder or broken file is reported, not fatal
+- [x] Project connections live in `datasources.json` in the Store's project folder inside the Project (`.agentable/` for the Desktop app), same schema as Personal connections
+- [x] No password, and nothing specific to this machine or user, is written into the Project file
+- [x] Opened Projects are remembered in the data folder
+- [x] The Project file is untrusted input: schema-validated, nothing in it is executed, unknown fields preserved
+- [x] A missing password is asked for once, then kept in the keychain
+- [x] Desktop app offers a native folder picker through a component callback; elsewhere the path is typed
+- [x] A missing Project folder or broken file is reported, not fatal

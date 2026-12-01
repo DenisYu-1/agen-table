@@ -290,6 +290,16 @@ describe('Test connection through an SSH tunnel', () => {
     return (server.address() as AddressInfo).port;
   }
 
+  it('keeps an SSH secret that was asked for, once it has opened the tunnel', async () => {
+    const connection = through(byPassword);
+    const { id } = await save(connection);
+    const asked = { id, keepSshSecret: true };
+    await test(connection, { ...asked, sshSecret: 'wrong', ...trusted() });
+    expect((await test(connection, { id })).sshSecretNeeded).toContain('No SSH password is kept');
+    await test(connection, { ...asked, sshSecret: SSH.password });
+    expect(outcome((await test(connection, { id })).steps)).toEqual(PASSED);
+  });
+
   it('asks every time when told to, and forgets what was saved', async () => {
     const connection = through(byPassword);
     const { id } = await save(connection, { sshSecret: SSH.password });
@@ -297,6 +307,6 @@ describe('Test connection through an SSH tunnel', () => {
     await send('PUT', `${API_PATHS.connections}/${id}`, { name: 'Shop', ...asking, sshSecret: SSH.password });
     expect((await test(asking, { id })).sshSecretNeeded).toBe('This connection asks for the password every time.');
     // Switched back, there is nothing to find.
-    expect((await test(connection, { id })).sshSecretNeeded).toBe('No SSH password is saved.');
+    expect((await test(connection, { id })).sshSecretNeeded).toContain('No SSH password is kept');
   });
 });

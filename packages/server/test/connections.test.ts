@@ -72,7 +72,7 @@ describe('Personal connections', () => {
   };
 
   it('has none to begin with, without writing a file', async () => {
-    expect(await (await launch()).list()).toEqual({ status: 200, body: { connections: [] } });
+    expect(await (await launch()).list()).toEqual({ status: 200, body: { connections: [], projects: [] } });
     expect(existsSync(file)).toBe(false);
   });
 
@@ -90,7 +90,7 @@ describe('Personal connections', () => {
     expect(readFileSync(file, 'utf8')).toContain('\n      "name": "Shop",\n');
 
     await stop();
-    expect((await (await launch()).list()).body).toEqual({ connections: [created, second] });
+    expect((await (await launch()).list()).body).toEqual({ connections: [created, second], projects: [] });
   });
 
   const old = '2020-01-01T00:00:00.000Z';
@@ -168,18 +168,20 @@ describe('Personal connections', () => {
     [holding(hand, hand), 'same id'],
   ])('reports a file holding %j and does not overwrite it', async (text, problem) => {
     const list = await refuses(text, 409, problem);
-    expect(list).toMatchObject({ status: 409, body: { message: expect.stringContaining(file) } });
-    expect(list.body.message).toContain(problem);
+    // Not an error: the Projects are listed beside it.
+    expect(list).toMatchObject({ status: 200, body: { connections: [], problem: expect.stringContaining(file) } });
+    expect(list.body.problem).toContain(problem);
   });
 
   it('shows what a newer version wrote, as far as it can read it, and does not overwrite it', async () => {
     const newer = JSON.stringify({ version: 2, connections: [hand] });
-    expect(await refuses(newer, 409, 'newer version')).toEqual({ status: 200, body: { connections: [hand] } });
+    const shown = { status: 200, body: { connections: [hand], projects: [] } };
+    expect(await refuses(newer, 409, 'newer version')).toEqual(shown);
   });
 
   it('says a newer version wrote a file it cannot read', async () => {
     const list = await refuses('{"version":2,"groups":[]}', 409, 'newer version');
-    expect(list).toMatchObject({ status: 409, body: { message: expect.stringContaining('newer version') } });
+    expect(list).toMatchObject({ status: 200, body: { problem: expect.stringContaining('newer version') } });
   });
 
   it.each([
@@ -239,7 +241,7 @@ describe('Personal connections', () => {
     const refused = { body: { message: expect.stringContaining(problem) } };
     expect(await api.create({ ...mysql, ...safety })).toMatchObject({ status: 400, ...refused });
     write(holding({ ...hand, ...safety }));
-    expect(await api.list()).toMatchObject({ status: 409, ...refused });
+    expect(await api.list()).toMatchObject({ status: 200, body: { connections: [], problem: expect.stringContaining(problem) } });
   });
 
   it('writes only the fields of the Engine, trimmed, and never a password', async () => {

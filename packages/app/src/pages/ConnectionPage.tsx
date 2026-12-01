@@ -8,6 +8,7 @@ import {
   type Connection,
   type ConnectionInput,
   type Engine,
+  type ProjectConnections,
   type SavedConnection,
   type SshAuth,
   type SshSettings,
@@ -23,6 +24,7 @@ import { PasteUrl } from '../components/PasteUrl.tsx';
 import { TestPane, useConnectionTest } from '../components/TestPane.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
 import { ENGINE_INFO } from '../engines.ts';
+import { projectName, type PickPath } from '../paths.ts';
 
 const TLS_MODE_NAMES: Record<TlsMode, string> = {
   disable: 'Disable',
@@ -32,15 +34,16 @@ const TLS_MODE_NAMES: Record<TlsMode, string> = {
   'verify-full': 'Verify full',
 };
 
-/** Asks for one of this machine's files and answers its absolute path, or nothing if the user gave up. */
-export type PickFile = () => Promise<string | undefined>;
-
 interface Props {
   /** The host's native file picker. Left out, paths are typed. */
-  pickFile?: PickFile;
+  pickFile?: PickPath;
   fetchJson: FetchJson;
   /** The one being edited. Left out, a new one is made. */
   connection?: Connection;
+  /** The Project it is in; left out, it is a Personal connection. */
+  project?: string;
+  /** The opened Projects, any of which it can be stored in. */
+  projects: ProjectConnections[];
   onToggleTheme: () => void;
   /** Back to the home page without saving. */
   onClose: () => void;
@@ -49,7 +52,8 @@ interface Props {
 }
 
 /** The design's New connection flow: paste a URL or pick the Engine, then its details. Editing starts at the details. */
-export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme, onClose, onSaved }: Props) {
+export function ConnectionPage(props: Props) {
+  const { fetchJson, pickFile, connection, project, projects, onToggleTheme, onClose, onSaved } = props;
   const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
   /** What a pasted URL said, to start the details with. */
   const [pasted, setPasted] = useState<ParsedConnectionUrl>();
@@ -103,6 +107,8 @@ export function ConnectionPage({ fetchJson, pickFile, connection, onToggleTheme,
           pickFile={pickFile}
           engine={engine}
           connection={connection}
+          project={project}
+          projects={projects}
           safety={safety}
           // A mode the URL asked for is as much the user's as one picked here: a Tier does not loosen it.
           onTier={(tier) =>
@@ -158,6 +164,8 @@ function Details({
   pickFile,
   engine,
   connection,
+  project,
+  projects,
   safety,
   onTier,
   onSafety,
@@ -165,7 +173,7 @@ function Details({
   onBack,
   onClose,
   onSaved,
-}: Pick<Props, 'fetchJson' | 'pickFile' | 'connection' | 'onClose' | 'onSaved'> & {
+}: Pick<Props, 'fetchJson' | 'pickFile' | 'connection' | 'project' | 'projects' | 'onClose' | 'onSaved'> & {
   engine: Engine;
   safety: Safety;
   onTier: (tier: Tier) => void;
@@ -204,6 +212,11 @@ function Details({
   );
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  // Where it is to be saved: a Project's path, or '' for this machine.
+  const [storedIn, setStoredIn] = useState(project ?? '');
+  // A broken or missing one takes nothing.
+  const targets = projects.filter(({ path, problem }) => !problem || path === project);
+  const target = targets.find(({ path }) => path === storedIn);
   // Apart from the values: it goes to the keychain, and the server never hands one back.
   const [password, setPassword] = useState(pasted?.password ?? '');
   const [askPassword, setAskPassword] = useState(
@@ -265,9 +278,9 @@ function Details({
   const save = (event: FormEvent) => {
     event.preventDefault();
     setSaving(true);
-    fetchJson(connection ? connectionPath(connection.id) : API_PATHS.connections, {
+    fetchJson(connection ? connectionPath(connection.id, project) : API_PATHS.connections, {
       method: connection ? 'PUT' : 'POST',
-      body: { ...input(), password: password || undefined, sshSecret: typedSshSecret() },
+      body: { ...input(), password: password || undefined, sshSecret: typedSshSecret(), project: storedIn || undefined },
     }).then(
       (saved) => onSaved((saved as SavedConnection).passwordProblem),
       (reason) => {
@@ -295,6 +308,7 @@ function Details({
               <h2 className="h m-0 text-[22px]">General</h2>
               <div className="frow">
                 <Field label="Name" required autoFocus {...bind('name')} />
+                <StoredIn projects={targets} value={storedIn} onChange={setStoredIn} />
                 <TierFields safety={safety} onTier={chooseTier} onChange={changeSafety} />
               </div>
             </section>
@@ -397,7 +411,9 @@ function Details({
         />
       </div>
       <footer className="flex h-14 flex-none items-center gap-2 border-t border-divider px-5">
-        <span className="help flex-1">Saved on this machine only.</span>
+        <span className="help flex-1 wrap-anywhere">
+          {target ? `Saved in ${target.file}. The password stays on this machine.` : 'Saved on this machine only.'}
+        </span>
         <button type="button" className="btn" onClick={onClose}>
           Cancel
         </button>
@@ -406,6 +422,34 @@ function Details({
         </button>
       </footer>
     </form>
+  );
+}
+
+/** Whether it is shared through a Project's files or stays on this machine. */
+function StoredIn({
+  projects,
+  value,
+  onChange,
+}: {
+  projects: ProjectConnections[];
+  value: string;
+  onChange: (project: string) => void;
+}) {
+  const id = useId();
+  return (
+    <>
+      <label className="lbl" htmlFor={id}>
+        Stored in
+      </label>
+      <select id={id} className="input max-w-[420px]" value={value} onChange={(event) => onChange(event.target.value)}>
+        <option value="">This machine</option>
+        {projects.map(({ path }) => (
+          <option key={path} value={path}>
+            {projectName(path)} · {path}
+          </option>
+        ))}
+      </select>
+    </>
   );
 }
 

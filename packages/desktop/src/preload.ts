@@ -3,4 +3,5 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 contextBridge.exposeInMainWorld('agentableDesktop', {
   pickFile: (): Promise<string | undefined> => ipcRenderer.invoke('pick-file'),
+  pickFolder: (): Promise<string | undefined> => ipcRenderer.invoke('pick-folder'),
 });

@@ -3,8 +3,13 @@
 export const API_PATHS = {
   info: '/api/info',
   settings: '/api/settings',
-  /** `GET` and `POST`; one Connection is at `<this>/<id>`, copied by `POST <this>/<id>/duplicate`. */
+  /**
+   * `GET` and `POST`; one Connection is at `<this>/<id>`, copied by `POST <this>/<id>/duplicate`. The id is
+   * looked for in the Personal connections, or with `?project=<path>` in that Project's.
+   */
   connections: '/api/connections',
+  /** `POST` an `OpenProjectRequest`; `DELETE <this>?path=<path>` forgets one, leaving its folder as it is. */
+  projects: '/api/projects',
   /** `POST` a `TestConnectionRequest`. */
   testConnection: '/api/test-connection',
 } as const;
@@ -134,7 +139,15 @@ export type Connection = ConnectionInput & {
  * the SSH server, with a tunnel), and is never answered back. `sshSecret` is the key's passphrase or the SSH
  * password, as `sshAuth` says, bound to the SSH server. Left out or empty, what is saved stays.
  */
-export type SaveConnectionRequest = ConnectionInput & { password?: string; sshSecret?: string };
+export type SaveConnectionRequest = ConnectionInput & {
+  password?: string;
+  sshSecret?: string;
+  /**
+   * The opened Project to store it in; left out, it is a Personal connection. A `PUT` naming another place
+   * than the one it is in moves it there.
+   */
+  project?: string;
+};
 
 /** What a change to the Connections says about their passwords. */
 export interface PasswordOutcome {
@@ -145,9 +158,35 @@ export interface PasswordOutcome {
 /** What `POST`, `PUT` and duplicate answer; `DELETE` answers a `PasswordOutcome`. */
 export type SavedConnection = Connection & PasswordOutcome;
 
+/**
+ * An opened Project and its Project connections. Paths inside it, which its file holds relative to the
+ * Project (or to the home folder as `~/…`), are given here as paths on this machine.
+ */
+export interface ProjectConnections {
+  /** The Project's folder. */
+  path: string;
+  /** Where its connections are saved, whether or not the file is there yet. */
+  file: string;
+  connections: Connection[];
+  /** Why they cannot be shown: the folder is not there, or the file is broken. */
+  problem?: string;
+}
+
 /** What `GET` on the connections path answers. */
 export interface ConnectionList {
+  /** The Personal connections. */
   connections: Connection[];
+  /** Why the Personal connections cannot be shown. */
+  problem?: string;
+  /** In the order they were opened. */
+  projects: ProjectConnections[];
+  /** Why the opened Projects cannot be told. */
+  projectsProblem?: string;
+}
+
+export interface OpenProjectRequest {
+  /** A full path on the server's machine; `~/` stands for the home folder. */
+  path: string;
 }
 
 /** What Test connection is asked to try. The name does not matter to it. */
@@ -157,6 +196,11 @@ export interface TestConnectionRequest {
   password?: string;
   /** The saved Connection being tried, whose password may be used. */
   id?: string;
+  /**
+   * The typed password answers a `passwordNeeded`: if it signs in and none is kept for `id`, it is kept in
+   * the keychain.
+   */
+  keep?: boolean;
   /** The SSH key's passphrase or the SSH password, typed for this test, like `password`. */
   sshSecret?: string;
   /**
@@ -164,6 +208,8 @@ export interface TestConnectionRequest {
    * key, it is remembered, in place of any other, and used.
    */
   trustHostKey?: string;
+  /** The same as `keep` for `sshSecret`, which is kept once the tunnel is open. */
+  keepSshSecret?: boolean;
 }
 
 /** A host key the user has not accepted. Nothing was sent to the server that presented it. */
@@ -201,6 +247,8 @@ export interface TestConnectionResult {
   sshSecretNeeded?: string;
   /** The tunnel stopped at this host key, for the user to decide. */
   hostKey?: SshHostKey;
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
 }
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */

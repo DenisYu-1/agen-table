@@ -34,6 +34,7 @@ function offerPickers(window: BrowserWindow, origin: string) {
     });
   // Keys and certificates are often kept in hidden folders.
   pick('pick-file', ['openFile', 'showHiddenFiles']);
+  pick('pick-folder', ['openDirectory']);
 }
 
 async function main() {

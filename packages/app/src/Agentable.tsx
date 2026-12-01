@@ -1,8 +1,9 @@
-import { API_PATHS, type AppInfo, type Connection, type Theme } from '@agentable/shared';
+import { API_PATHS, type AppInfo, type Connection, type ProjectConnections, type Theme } from '@agentable/shared';
 import { useEffect, useState } from 'react';
 import { errorText, type FetchJson } from './api.ts';
-import { ConnectionPage, type PickFile } from './pages/ConnectionPage.tsx';
+import { ConnectionPage } from './pages/ConnectionPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
+import type { PickPath } from './paths.ts';
 import { SettingsPage } from './pages/SettingsPage.tsx';
 import { useTheme } from './theme.ts';
 
@@ -13,7 +14,9 @@ export type AgentableProps = {
    * A native file picker, for the fields that take a path on the server's machine. Only a host that runs there
    * has one to give; left out, paths are typed.
    */
-  pickFile?: PickFile;
+  pickFile?: PickPath;
+  /** The same for a folder, to open a Project with. */
+  pickFolder?: PickPath;
 } & (
   | {
       /** Left out, the theme is the one saved in the data folder. */
@@ -30,10 +33,12 @@ export type AgentableProps = {
 );
 
 /** The whole app. It fills its parent, which therefore needs a height. */
-export function Agentable({ fetchJson, pickFile, theme: hostTheme, onThemeChange }: AgentableProps) {
+export function Agentable({ fetchJson, pickFile, pickFolder, theme: hostTheme, onThemeChange }: AgentableProps) {
   const { theme, dark, choose, error } = useTheme(fetchJson, hostTheme, onThemeChange);
   // Not in the page URL: a host owns that.
-  const [page, setPage] = useState<'home' | 'settings' | { connection?: Connection }>('home');
+  const [page, setPage] = useState<
+    'home' | 'settings' | { connection?: Connection; project?: string; projects: ProjectConnections[] }
+  >('home');
   /** What the user still has to know after leaving a page. */
   const [notice, setNotice] = useState<string>();
   const [status, setStatus] = useState('Connecting…');
@@ -59,8 +64,9 @@ export function Agentable({ fetchJson, pickFile, theme: hostTheme, onThemeChange
             onNotice={setNotice}
             onToggleTheme={toggle}
             onSettings={() => setPage('settings')}
-            onNew={() => setPage({})}
-            onEdit={(connection) => setPage({ connection })}
+            pickFolder={pickFolder}
+            onNew={(projects) => setPage({ projects })}
+            onEdit={(connection, project, projects) => setPage({ connection, project, projects })}
           />
         ) : page === 'settings' ? (
           <SettingsPage
@@ -75,6 +81,8 @@ export function Agentable({ fetchJson, pickFile, theme: hostTheme, onThemeChange
             fetchJson={fetchJson}
             pickFile={pickFile}
             connection={page.connection}
+            project={page.project}
+            projects={page.projects}
             onToggleTheme={toggle}
             onClose={() => setPage('home')}
             onSaved={(notice) => {
