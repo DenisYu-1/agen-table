@@ -3,6 +3,7 @@ import {
   type ConsoleExplainResult,
   type ConsoleMoreResult,
   type ConsoleRunResult,
+  type ConnectionInput,
   type ConnectionRef,
   type Engine,
   type RunOutcome,
@@ -11,6 +12,7 @@ import { classify, splitStatements } from '@agentable/shared/sql';
 import type { FastifyInstance } from 'fastify';
 import type { Session } from './drivers/driver.ts';
 import { leadingTo, type ExplorerDependencies } from './explorer.ts';
+import { isCancellation, type History } from './history.ts';
 import { httpError } from './jsonFile.ts';
 import { reason, type Opened } from './openSession.ts';
 
@@ -27,6 +29,8 @@ interface Own {
   of: string;
   opening: Promise<Opened & { serverVersion?: string }>;
   engine: Engine;
+  /** The Connection as it is saved now. */
+  target: ConnectionInput;
   /** There once it is open. */
   session?: Session;
   /** How often it was cancelled: a run that sees this change stops. */
@@ -38,7 +42,7 @@ interface Own {
 }
 
 /** The Consoles' sessions: one of its own for each, opened by its first run. */
-export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDependencies) {
+export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDependencies, history: History) {
   const { sessions, connectionOf, answersIn } = dependencies;
   const open = new Map<string, Own>();
 
@@ -87,10 +91,13 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     }
     const of = JSON.stringify([ref.id, ref.project ?? '', leadingTo(target)]);
     const there = open.get(id);
-    if (there?.of === of && !there.session?.lost()) return { own: there, opens: false };
+    if (there?.of === of && !there.session?.lost()) {
+      there.target = target!;
+      return { own: there, opens: false };
+    }
     drop(id);
     // Without a target, opening says what is wrong.
-    const own = { of, engine: target?.engine, cancels: 0, busy: 0 } as Own;
+    const own = { of, engine: target?.engine, target, cancels: 0, busy: 0 } as Own;
     own.opening = (async () => {
       const opened = await sessions.open(ref, answersIn(body));
       if (!opened.session) return opened;
@@ -178,15 +185,21 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
           if (open.get(id) !== own || cancelled()) break;
           const started = performance.now();
           const done = <T>(result: T) => ({ from, to, ms: Math.round(performance.now() - started), ...result });
+          const ran = { ref, target: own.target, sql: text };
           try {
             // Only a read is paged: a write that is read in part would be done in part.
             const result = done(await session.run(text, reads ? PAGE : undefined));
             outcomes.push(result);
+            history.record({ ...ran, outcome: result });
             holds(own, 'more' in result);
           } catch (error) {
             holds(own, false);
             const { at } = error as { at?: number };
-            outcomes.push(done({ error: reason(error), ...(at !== undefined && { at }) }));
+            const outcome = done({ error: reason(error), ...(at !== undefined && { at }) });
+            outcomes.push(outcome);
+            // Cancelling, and closing the Console, stop what it runs.
+            const stopped = cancelled() || open.get(id) !== own || isCancellation(error);
+            history.record({ ...ran, outcome, cancelled: stopped });
             break;
           }
         }

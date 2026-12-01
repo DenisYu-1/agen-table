@@ -295,6 +295,7 @@
 .agentable .query:hover:enabled { background: color-mix(in srgb, var(--color-accent) 8%, transparent); }
 .agentable .query:disabled { cursor: default; }
 .agentable .query .of { font-family: var(--font-mono); font-size: 10.5px; color: var(--color-neutral-600); }
+.agentable .query .of.failed { color: var(--color-danger); }
 /* What was just done, said in passing. */
 .agentable .toast { position: fixed; bottom: 36px; left: 50%; z-index: 50; transform: translateX(-50%); max-width: min(720px, 90%); margin: 0; padding: 7px 12px; border-radius: 6px; font-size: 12.5px; overflow-wrap: anywhere;
   background: var(--color-text); color: var(--color-bg); box-shadow: var(--shadow-lg); }
