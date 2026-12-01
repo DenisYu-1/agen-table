@@ -266,12 +266,14 @@ describe('Projects', () => {
         tlsCa: join(project, 'certs', 'ca.pem'),
         tlsCert: join(home, '.certs', 'me.pem'),
         tlsKey: '/etc/ssl/me.key',
+        ...{ sshHost: 'bastion', sshPort: 22, sshUser: 'deploy', sshAuth: 'key', sshKey: join(home, '.ssh', 'id') },
       };
       const { body } = await api.create({ ...server, project });
       expect(onDisk().connections[0]).toMatchObject({
         tlsCa: 'certs/ca.pem',
         tlsCert: '~/.certs/me.pem',
         tlsKey: '/etc/ssl/me.key',
+        sshKey: '~/.ssh/id',
       });
       await api.create({ ...sqlite, file: join(project, 'shop.sqlite'), project });
       expect(onDisk().connections[1].file).toBe('shop.sqlite');

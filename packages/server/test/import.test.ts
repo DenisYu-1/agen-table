@@ -105,6 +105,14 @@ describe('importing a Project’s .env and test configuration', () => {
     expect((await candidates()).map(({ added }) => added)).toEqual([true, true]);
   });
 
+  it('does not take a connection through an SSH tunnel for the direct one the files describe', async () => {
+    await open();
+    const [main] = await candidates();
+    const tunnelled = { ...main!.connection, sshHost: 'bastion.example', sshUser: 'me', sshAuth: 'agent' };
+    expect((await send('POST', API_PATHS.connections, tunnelled)).status).toBe(200);
+    expect((await candidates())[0]).not.toHaveProperty('added');
+  });
+
   it('saves nothing when the files have changed since the review, or one is already added', async () => {
     await open();
     const [main, testing] = await candidates();

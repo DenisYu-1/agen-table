@@ -1,4 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { setMaxListeners } from 'node:events';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { join } from 'node:path';
 import {
@@ -13,14 +14,17 @@ import {
   type SavedConnection,
   type Settings,
   type TestConnectionResult,
+  type TestStepId,
 } from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { connectionsFile, inputOf } from './connections.ts';
 import { scanEnv } from './envImport.ts';
 import { importRoutes } from './importing.ts';
-import { passwordsIn } from './passwords.ts';
+import { knownHostsFile } from './knownHosts.ts';
+import { passwordsIn, secretsKeptBy, sshSecretOf } from './passwords.ts';
 import { projectsIn } from './projects.ts';
+import { needsPassphrase } from './ssh.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
 import { httpError } from './jsonFile.ts';
 import { settingsFile } from './settings.ts';
@@ -151,53 +155,83 @@ export function createHandler(options: HandlerOptions): Handler {
     projects.close(req.query.path);
     return {};
   });
-  /** The password a body carries, apart from the Connection: it never goes into a file. */
-  const typed = ({ password }: Record<string, unknown>): string | undefined => {
-    if (password !== undefined && typeof password !== 'string') throw httpError(400, 'password must be text');
-    return password;
+  /** A text a body carries apart from the Connection: a secret never goes into a file. */
+  const typed = (body: Record<string, unknown>, field = 'password'): string | undefined => {
+    const text = body[field];
+    if (text !== undefined && typeof text !== 'string') throw httpError(400, `${field} must be text`);
+    return text;
   };
-  /** After a Connection was written: its password follows what was decided. */
-  const keep = async (saved: Connection, password: string | undefined, isNew = false): Promise<SavedConnection> => {
+  const secretsIn = (body: Record<string, unknown>) => ({
+    password: typed(body),
+    sshSecret: typed(body, 'sshSecret'),
+  });
+  /** The first thing that went wrong with the keychain, of changes made one after the other. */
+  const inTurn = async (changes: (() => Promise<string | undefined>)[]) => {
     let problem;
-    if (saved.engine !== 'sqlite') {
-      // A new one has no password to remove.
-      if (saved.askPassword) problem = isNew ? undefined : await passwords.remove(saved.id);
-      else if (password) problem = await passwords.save(saved.id, saved, password);
+    for (const change of changes) {
+      const failed = await change();
+      problem ??= failed;
     }
+    return problem;
+  };
+  /** After a Connection was written: its secrets follow what was decided. `before` is what it was. */
+  const keep = async (
+    saved: Connection,
+    { password, sshSecret }: ReturnType<typeof secretsIn>,
+    before?: Connection,
+  ): Promise<SavedConnection> => {
+    const kept = secretsKeptBy(saved);
+    const problem = await inTurn([
+      // What is no longer kept goes; a new one has nothing to remove.
+      ...(before ? secretsKeptBy(before) : [])
+        .filter((kind) => !kept.includes(kind))
+        .map((kind) => () => passwords.remove(saved.id, kind)),
+      ...kept.flatMap((kind) => {
+        const secret = kind === 'password' ? password : sshSecret;
+        return secret ? [() => passwords.save(saved.id, saved, secret, kind)] : [];
+      }),
+    ]);
     return { ...saved, ...outcome(problem) };
   };
   importRoutes(app, API_PATHS.importEnv, scanEnv, { personal, projectFile: projects.file, keep });
   app.post<Body>(API_PATHS.connections, withBody, async (req) => {
-    const password = typed(req.body);
-    return keep(fileOf(req.body.project).create(req.body), password, true);
+    const given = secretsIn(req.body);
+    return keep(fileOf(req.body.project).create(req.body), given);
   });
   app.put<One & Body>(one, withBody, async (req) => {
-    const password = typed(req.body);
+    const given = secretsIn(req.body);
     const { id } = req.params;
     const { project: from } = req.query;
     const { project: to } = req.body;
-    if (to === from) return keep(fileOf(from).update(id, req.body), password);
-    // Written where it goes first: a failure in between leaves two of it rather than none.
     const source = fileOf(from);
+    const before = source.list().find((connection) => connection.id === id);
+    if (to === from) return keep(source.update(id, req.body), given, before);
+    // Written where it goes first: a failure in between leaves two of it rather than none.
     const moved = fileOf(to).adopt(source.entry(id), req.body);
     source.remove(id);
-    return keep(moved, password);
+    return keep(moved, given, before);
   });
-  /** Whether a password may be kept for it. */
-  const keeps = (connection: Connection) => connection.engine !== 'sqlite' && !connection.askPassword;
   app.delete<One>(one, async (req) => {
     const gone = fileOf(req.query.project).remove(req.params.id);
-    return outcome(keeps(gone) ? await passwords.remove(gone.id) : undefined);
+    return outcome(await inTurn(secretsKeptBy(gone).map((kind) => () => passwords.remove(gone.id, kind))));
   });
   app.post<One>(`${one}/duplicate`, async (req): Promise<SavedConnection> => {
     const copy = fileOf(req.query.project).duplicate(req.params.id);
-    return { ...copy, ...outcome(keeps(copy) ? await passwords.copy(req.params.id, copy.id) : undefined) };
+    const copies = secretsKeptBy(copy).map((kind) => () => passwords.copy(req.params.id, copy.id, kind));
+    return { ...copy, ...outcome(await inTurn(copies)) };
   });
+  const knownHosts = knownHostsFile(join(dataDir, 'known-hosts.json'));
+  // Aborted when the handler closes: no tunnel outlives it.
+  const closing = new AbortController();
+  // Each tunnel listens until it closes, and many may be open.
+  setMaxListeners(0, closing.signal);
+  app.addHook('onClose', async () => closing.abort(new Error('Agentable is closing')));
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
-    const { connection, id, keep: toKeep } = req.body;
-    const entered = typed(req.body);
-    let password = entered;
+    const { connection, id, keep: toKeep, keepSshSecret } = req.body;
+    const entered = secretsIn(req.body);
+    let { password, sshSecret } = entered;
+    const trustHostKey = typed(req.body, 'trustHostKey');
     if (id !== undefined && typeof id !== 'string') throw httpError(400, 'id must be text');
     let target;
     try {
@@ -211,14 +245,38 @@ export function createHandler(options: HandlerOptions): Handler {
       if (found.needed) return { steps: [], passwordNeeded: found.needed };
       password = found.password;
     }
-    const result = await testConnection(target, password);
-    // Asked for once: what the user typed because none was kept is kept, if it turned out to be right.
-    const signedIn = result.steps.some((step) => step.id === 'signIn' && step.status === 'ok');
-    if (toKeep !== true || !signedIn || id === undefined || entered === undefined || target.engine === 'sqlite') {
-      return result;
+    const kind = sshSecretOf(target);
+    // A key without a passphrase needs nothing, whatever the keychain says.
+    const wanted =
+      kind === 'ssh-password' ||
+      (kind === 'ssh-passphrase' && target.engine !== 'sqlite' && needsPassphrase(target.sshKey!));
+    if (sshSecret === undefined && wanted) {
+      const found = await passwords.find(id, target, kind);
+      sshSecret = found.password;
+      if (sshSecret === undefined) {
+        const none =
+          kind === 'ssh-password'
+            ? 'No SSH password is saved.'
+            : 'The private key is protected by a passphrase, and none is saved.';
+        return { steps: [], sshSecretNeeded: found.needed ?? none };
+      }
     }
-    if (!(await passwords.find(id, target)).missing) return result;
-    return { ...result, ...outcome(await passwords.save(id, target, entered)) };
+    const ssh = { secret: sshSecret, knownHosts, trustHostKey, signal: closing.signal };
+    const result = await testConnection(target, { password, ssh });
+    if (id === undefined || target.engine === 'sqlite') return result;
+    const passed = (step: TestStepId) => result.steps.some((done) => done.id === step && done.status === 'ok');
+    // Asked for once: what the user typed because none was kept is kept, if it turned out to be right.
+    const problem = await inTurn(
+      [
+        { asked: toKeep, step: 'signIn' as const, typed: entered.password, secret: 'password' as const },
+        { asked: keepSshSecret, step: 'tunnel' as const, typed: entered.sshSecret, secret: kind },
+      ].map(({ asked, step, typed, secret }) => async () => {
+        if (asked !== true || typed === undefined || !secret || !passed(step)) return undefined;
+        if (!(await passwords.find(id, target, secret)).missing) return undefined;
+        return passwords.save(id, target, typed, secret);
+      }),
+    );
+    return { ...result, ...outcome(problem) };
   });
   const ready = app.ready();
   // A failure to start is answered request by request; before the first one it must not end the process.

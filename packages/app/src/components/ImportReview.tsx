@@ -154,6 +154,9 @@ function Details({ connection, source, hasPassword, note }: ImportCandidate) {
       : [
           `${connection.user ? `${connection.user}@` : ''}${connection.host}:${connection.port}` +
             (connection.database ? `/${connection.database}` : ''),
+          connection.sshHost &&
+            `SSH tunnel: ${connection.sshUser ?? ''}@${connection.sshHost}:${connection.sshPort ?? 22}`,
+          connection.sshKey && `SSH key: ${connection.sshKey}`,
           connection.tlsMode && `TLS: ${connection.tlsMode}`,
           connection.tlsCa && `CA certificate: ${connection.tlsCa}`,
           connection.tlsCert && `Client certificate: ${connection.tlsCert}`,

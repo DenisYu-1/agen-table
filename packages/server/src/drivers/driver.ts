@@ -1,3 +1,4 @@
+import type { Duplex } from 'node:stream';
 import type { ConnectionInput } from '@agentable/shared';
 
 /** What an Engine, and so its Driver, can do. */
@@ -30,6 +31,11 @@ export interface ConnectOptions {
   password?: string;
   /** How long signing in, and then each question, may take. */
   timeoutMs: number;
+  /**
+   * With a tunnel: a new stream to the database, to speak over instead of connecting. The target's host stays
+   * the database's own, which is what its certificate is checked against.
+   */
+  stream?: () => Promise<Duplex>;
 }
 
 /** Runs one piece of work at a time: what is asked on one connection must not get in each other's way. */

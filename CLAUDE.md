@@ -9,7 +9,7 @@ pnpm workspaces: `packages/{shared,server,app,desktop}`. Node 22.13+.
 - `pnpm install`
 - `pnpm dev`: the app in the browser, with the server in the same process (random port and token, printed and opened). Restart after server changes; `BROWSER=none` skips opening.
 - `pnpm desktop`: builds and opens the Desktop app (Electron; data in `~/.agentable/`). The first run downloads Electron.
-- `pnpm engines:up`: start the test engines (Docker; MySQL 43306, MariaDB 43307, PostgreSQL 45432) and set up TLS on them; rerun after a container is recreated. Needed by `pnpm test` and `pnpm test:e2e`. All checkouts and worktrees share them; leave them running.
+- `pnpm engines:up`: start the test engines (Docker; MySQL 43306, MariaDB 43307, PostgreSQL 45432) and the SSH container (127.0.0.1:42222), and set up TLS and SSH keys on them; rerun after a container is recreated. Needed by `pnpm test` and `pnpm test:e2e`. All checkouts and worktrees share them; leave them running.
 - `pnpm check`: everything below, in order.
 - `pnpm lint`, `pnpm typecheck`, `pnpm depcruise` (architecture rules), `pnpm test` (Vitest).
 - `pnpm test:e2e` (builds the app, runs Playwright with system Chrome; `AGENTABLE_E2E_WORKERS` sets the worker count).

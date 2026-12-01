@@ -59,6 +59,22 @@ export interface TlsSettings {
   tlsKey?: string;
 }
 
+/** How the SSH tunnel is signed in to: a key file, the running SSH agent, or a password. */
+export const SSH_AUTHS = ['key', 'agent', 'password'] as const;
+export type SshAuth = (typeof SSH_AUTHS)[number];
+
+/** The SSH tunnel of a server Connection. There is one when `sshHost` is there; the rest then belong to it. */
+export interface SshSettings {
+  sshHost?: string;
+  sshPort?: number;
+  sshUser?: string;
+  sshAuth?: SshAuth;
+  /** For `key`: the absolute path of the private key file on the server's machine; the file stays there. */
+  sshKey?: string;
+  /** The key's passphrase, or the SSH password, is asked for on each connect, and never stored. */
+  sshAskSecret?: true;
+}
+
 /** How dangerous a Connection is, from the least to the most. */
 export const TIERS = ['local', 'test', 'staging', 'production'] as const;
 export type Tier = (typeof TIERS)[number];
@@ -100,7 +116,7 @@ export function safetyOf({ tier = 'local', readOnly, confirmWrites, tlsMode }: S
 
 /** What the user decides about a Connection. It never carries a password. */
 export type ConnectionInput = SafetySettings & { name: string } & (
-  | (TlsSettings & {
+  | (TlsSettings & SshSettings & {
       engine: (typeof SERVER_ENGINES)[number];
       host: string;
       port: number;
@@ -124,11 +140,13 @@ export type Connection = ConnectionInput & {
 };
 
 /**
- * What `POST` and `PUT` carry. The password goes to the keychain, bound to the host and port beside it, and
- * is never answered back. Left out or empty, what is saved stays.
+ * What `POST` and `PUT` carry. The password goes to the keychain, bound to the host and port beside it (and
+ * the SSH server, with a tunnel), and is never answered back. `sshSecret` is the key's passphrase or the SSH
+ * password, as `sshAuth` says, bound to the SSH server. Left out or empty, what is saved stays.
  */
 export type SaveConnectionRequest = ConnectionInput & {
   password?: string;
+  sshSecret?: string;
   /**
    * The opened Project to store it in; left out, it is a Personal connection. A `PUT` naming another place
    * than the one it is in moves it there.
@@ -224,10 +242,34 @@ export interface TestConnectionRequest {
    * the keychain.
    */
   keep?: boolean;
+  /** The SSH key's passphrase or the SSH password, typed for this test, like `password`. */
+  sshSecret?: string;
+  /**
+   * The fingerprint of an SSH host key the user has just accepted. If the SSH server presents exactly that
+   * key, it is remembered, in place of any other, and used.
+   */
+  trustHostKey?: string;
+  /** The same as `keep` for `sshSecret`, which is kept once the tunnel is open. */
+  keepSshSecret?: boolean;
 }
 
-/** `open` is SQLite's, whose file has nothing to resolve, reach or sign in to. */
-export type TestStepId = 'resolve' | 'reach' | 'signIn' | 'open' | 'version';
+/** A host key the user has not accepted. Nothing was sent to the server that presented it. */
+export interface SshHostKey {
+  host: string;
+  port: number;
+  /** Such as `ssh-ed25519`. */
+  type: string;
+  /** As OpenSSH writes it: `SHA256:…`. */
+  fingerprint: string;
+  /** The fingerprint accepted before, when this is another key: the server changed, or is not that server. */
+  previous?: string;
+}
+
+/**
+ * `open` is SQLite's, whose file has nothing to resolve, reach or sign in to. `tunnel` is there with an SSH
+ * tunnel: `resolve` is then about the SSH server, and `reach` goes through it.
+ */
+export type TestStepId = 'resolve' | 'tunnel' | 'reach' | 'signIn' | 'open' | 'version';
 
 export interface TestStep {
   id: TestStepId;
@@ -242,7 +284,11 @@ export interface TestConnectionResult {
   steps: TestStep[];
   /** Nothing was tried: the user has to type the password, and this says why. */
   passwordNeeded?: string;
-  /** Why a password that was to be kept was not. */
+  /** The same for the SSH key's passphrase or the SSH password. */
+  sshSecretNeeded?: string;
+  /** The tunnel stopped at this host key, for the user to decide. */
+  hostKey?: SshHostKey;
+  /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
 }
 

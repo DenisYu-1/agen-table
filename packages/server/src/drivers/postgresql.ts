@@ -1,15 +1,28 @@
+import type { Duplex } from 'node:stream';
 import type { ConnectionOptions } from 'node:tls';
 import { safetyOf } from '@agentable/shared';
 import pg from 'pg';
 import { oneAtATime, type Driver, type ServerTarget } from './driver.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
+/** pg connects whatever stream it is given, as it would a socket; this one is connected already. */
+const asSocket = (stream: Duplex) =>
+  Object.assign(stream, {
+    connect: () => process.nextTick(() => stream.emit('connect')),
+    setNoDelay: () => {},
+    setKeepAlive: () => {},
+    ref: () => {},
+    unref: () => {},
+  });
+
 export const postgresql: Driver<ServerTarget> = {
   capabilities: { schemas: true, triggers: true, events: false, routines: true, grants: true, tls: true, ssh: true },
-  async connect(target, { password, timeoutMs }) {
+  async connect(target, { password, timeoutMs, stream }) {
     const { host, port, user, database } = target;
     const open = async (tls: ConnectionOptions | false) => {
+      const through = stream && asSocket(await stream());
       const client = new pg.Client({
+        ...(through && { stream: () => through }),
         host,
         port,
         user,

@@ -40,6 +40,9 @@ const target = (connection: ConnectionInput) =>
           connection.port,
           connection.user ?? '',
           connection.database ?? '',
+          // Through a tunnel, the same host and port are another machine's.
+          connection.sshHost?.toLowerCase() ?? '',
+          connection.sshHost ? (connection.sshPort ?? 22) : '',
         ],
   );
 
@@ -56,8 +59,11 @@ interface Places {
   personal: File;
   /** Throws for a Project that is not open. */
   projectFile: (project: unknown) => File;
-  /** Puts the password of a new Connection where passwords go. */
-  keep: (saved: Connection, password: string | undefined, isNew: boolean) => Promise<SavedConnection>;
+  /** Puts the secrets of a new Connection where secrets go. */
+  keep: (
+    saved: Connection,
+    secrets: { password: string | undefined; sshSecret: string | undefined },
+  ) => Promise<SavedConnection>;
 }
 
 /** What is already saved on this machine or in the Project. A file that cannot be read has nothing to compare. */
@@ -129,7 +135,7 @@ export function importRoutes(app: FastifyInstance, path: string, scan: (project:
       });
       let passwordProblem: string | undefined;
       for (const { file, entry } of writes) {
-        const kept = await keep(file.create(entry.connection), entry.password, true);
+        const kept = await keep(file.create(entry.connection), { password: entry.password, sshSecret: undefined });
         passwordProblem ??= kept.passwordProblem;
       }
       return passwordProblem ? { passwordProblem } : {};
