@@ -1,8 +1,9 @@
 import { API_PATHS, type ProjectConnections } from '@agentable/shared';
-import { FolderOpen, X } from 'lucide-react';
+import { Download, FolderOpen, X } from 'lucide-react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { projectName, type PickPath } from '../paths.ts';
+import { ImportReview } from './ImportReview.tsx';
 
 interface Props {
   fetchJson: FetchJson;
@@ -17,6 +18,8 @@ interface Props {
 /** The opened Projects, in the design's Groups aside. */
 export function ProjectsNav({ fetchJson, pickFolder, projects, onChange, onProblem }: Props) {
   const [typing, setTyping] = useState(false);
+  /** The Project whose files are being reviewed for import. */
+  const [importing, setImporting] = useState<string>();
 
   const open = (path: string) =>
     fetchJson(API_PATHS.projects, { method: 'POST', body: { path } }).then(onChange);
@@ -57,6 +60,18 @@ export function ProjectsNav({ fetchJson, pickFolder, projects, onChange, onProbl
             <button
               type="button"
               className="ib"
+              onClick={() => {
+                onProblem('');
+                setImporting(path);
+              }}
+              aria-label={`Import from ${projectName(path)}`}
+              title="Import from .env and test configuration…"
+            >
+              <Download size={13} strokeWidth={1.5} aria-hidden />
+            </button>
+            <button
+              type="button"
+              className="ib"
               onClick={() => close(path)}
               aria-label={`Close project ${projectName(path)}`}
               title="Close project. Its files stay."
@@ -67,6 +82,20 @@ export function ProjectsNav({ fetchJson, pickFolder, projects, onChange, onProbl
         ))}
       </ul>
       {typing && <OpenProject open={open} onClose={() => setTyping(false)} />}
+      {importing !== undefined && (
+        <ImportReview
+          fetchJson={fetchJson}
+          source={API_PATHS.importEnv}
+          project={importing}
+          about="Read from .env and the test configuration."
+          onClose={() => setImporting(undefined)}
+          onSaved={({ passwordProblem }) => {
+            setImporting(undefined);
+            if (passwordProblem) onProblem(passwordProblem);
+            onChange();
+          }}
+        />
+      )}
     </div>
   );
 }

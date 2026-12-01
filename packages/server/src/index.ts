@@ -20,6 +20,8 @@ import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
+import { scanEnv } from './envImport.ts';
+import { importRoutes } from './importing.ts';
 import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, sshSecretOf, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
@@ -202,6 +204,7 @@ export function createHandler(options: HandlerOptions): Handler {
     ]);
     return { ...saved, ...outcome(problem) };
   };
+  importRoutes(app, API_PATHS.importEnv, scanEnv, { personal, projectFile: projects.file, keep });
   app.post<Body>(API_PATHS.connections, withBody, async (req) => {
     const given = secretsIn(req.body);
     return keep(fileOf(req.body.project).create(req.body), req.body.project, given);

@@ -8,7 +8,7 @@ const VERSION = 1;
 const isFolder = (path: string) => statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
 
 /** `path` as seen from `folder`, with `/` on every system, or undefined when it is not inside. */
-function within(folder: string, path: string): string | undefined {
+export function within(folder: string, path: string): string | undefined {
   const rest = relative(folder, path);
   if (!rest || rest === '..' || rest.startsWith(`..${sep}`) || isAbsolute(rest)) return undefined;
   return rest.split(sep).join('/');
