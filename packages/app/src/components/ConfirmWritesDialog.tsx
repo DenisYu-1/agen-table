@@ -1,4 +1,4 @@
-import type { Engine, WritesToConfirm, WriteToConfirm } from '@agentable/shared';
+import type { Engine, WritesToConfirm } from '@agentable/shared';
 import { useId } from 'react';
 import { Dialog } from './Dialog.tsx';
 import { TierTag } from './Safety.tsx';

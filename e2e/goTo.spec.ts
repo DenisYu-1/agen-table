@@ -1,9 +1,9 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
-import type { APIRequestContext, Page } from '@playwright/test';
-import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { expect, test, type TestServer } from './fixtures.ts';
+import { API_PATHS } from '@agentable/shared';
+import type { Page } from '@playwright/test';
+import { ENGINES } from '../test/engines.ts';
+import { button, connectionTo, editor, expect, item, NAMES, post, tabs, test, type TestServer } from './fixtures.ts';
 
 // The worker's server, and so its files, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
@@ -12,7 +12,6 @@ test.beforeEach(({ server }) => {
   }
 });
 
-const NAMES: Record<Engine, string> = { mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL', sqlite: 'SQLite' };
 const TABLE = 'goto_orders';
 
 test.beforeAll(async ({ databases }) => {
@@ -22,28 +21,11 @@ test.beforeAll(async ({ databases }) => {
   await databases.query('postgresql', 'CREATE TABLE IF NOT EXISTS goto_far.goto_hidden (id INTEGER)');
 });
 
-/** A saved Connection to the worker's database on an Engine. */
-function connectionTo(engine: Engine, databases: WorkerDatabases) {
-  if (engine === 'sqlite') return { engine, file: databases.sqlite.file };
-  const { host, port, user, database } = databases[engine];
-  return { engine, host, port, user, database };
-}
-
-async function post(request: APIRequestContext, server: TestServer, path: string, data: object) {
-  const res = await request.post(server.origin + path, { headers: { [TOKEN_HEADER]: server.token }, data });
-  expect(res.ok()).toBe(true);
-}
-
 async function openWorkbench(page: Page, server: TestServer) {
   await page.goto(server.url);
   await page.getByRole('button', { name: 'Workbench', exact: true }).click();
 }
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const tree = (page: Page) => page.getByRole('tree', { name: 'Database objects' });
-const item = (page: Page, name: string) => tree(page).getByRole('treeitem', { name, exact: true });
-const editor = (page: Page) => page.getByRole('textbox', { name: 'SQL' });
-const tabs = (page: Page) => page.getByRole('tablist', { name: 'Open editors' }).getByRole('tab');
 const dialog = (page: Page) => page.getByRole('dialog', { name: 'Go to' });
 const search = (page: Page) => dialog(page).getByRole('combobox');
 const options = (page: Page) => dialog(page).getByRole('option');

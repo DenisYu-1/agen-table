@@ -1,13 +1,10 @@
 import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures.ts';
+import { DARK, expect, LIGHT, shell, test } from './fixtures.ts';
 
 // The design's page backgrounds.
-const LIGHT = 'rgb(242, 242, 243)';
-const DARK = 'rgb(21, 23, 26)';
 
-const shell = (page: Page) => page.locator('.agentable');
 const choice = (page: Page, name: string) =>
   page.getByRole('group', { name: 'Theme' }).getByRole('button', { name });
 

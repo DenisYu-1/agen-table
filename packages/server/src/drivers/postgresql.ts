@@ -210,24 +210,24 @@ export const postgresql: Driver<ServerTarget> = {
      * transaction of its own, or inside the session's open one.
      */
     const planned = async <T>(ask: () => Promise<T>): Promise<T> => {
-        let inside = true;
-        try {
-          await client.query('SAVEPOINT agentable_explain');
-        } catch (error) {
-          // `no_active_sql_transaction`: there is none to be inside of.
-          if ((error as { code?: string }).code !== '25P01') throw error;
-          inside = false;
-          await client.query('BEGIN TRANSACTION READ ONLY');
-        }
-        try {
-          if (inside) await client.query('SET LOCAL transaction_read_only = on');
-          return await ask();
-        } finally {
-          const undo = inside
-            ? ['ROLLBACK TO SAVEPOINT agentable_explain', 'RELEASE SAVEPOINT agentable_explain']
-            : ['ROLLBACK'];
-          for (const sql of undo) await client.query(sql).catch(() => {});
-        }
+      let inside = true;
+      try {
+        await client.query('SAVEPOINT agentable_explain');
+      } catch (error) {
+        // `no_active_sql_transaction`: there is none to be inside of.
+        if ((error as { code?: string }).code !== '25P01') throw error;
+        inside = false;
+        await client.query('BEGIN TRANSACTION READ ONLY');
+      }
+      try {
+        if (inside) await client.query('SET LOCAL transaction_read_only = on');
+        return await ask();
+      } finally {
+        const undo = inside
+          ? ['ROLLBACK TO SAVEPOINT agentable_explain', 'RELEASE SAVEPOINT agentable_explain']
+          : ['ROLLBACK'];
+        for (const sql of undo) await client.query(sql).catch(() => {});
+      }
     };
     const listed = (sql: string, values: string[] = []) => turn(async () => (await client.query(sql, values)).rows);
     return {

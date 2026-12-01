@@ -14,3 +14,7 @@ Spec: `.scratch/workbench/spec.md` (stories 13, 14). Design board: "Workbench ·
 - [x] Quitting the Desktop app (and closing the browser page) with an open transaction warns first
 - [x] Idle sessions are closed, never one with an open transaction
 - [x] Driver contract tests cover transactions; e2e per Engine: manual rollback
+
+## Limit (review)
+
+Unmounting `<Agentable>` in a library host closes its Console sessions, which rolls back an open transaction; the app cannot stop its own unmounting. `onTransactions(count)` on `<Agentable>` tells the host how many Consoles have one open, so it can ask before it navigates away. Closing the page (browser, Desktop app) is guarded by the unload prompt, as before.

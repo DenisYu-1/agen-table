@@ -2,7 +2,7 @@ import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER, type OpenConsoles } from '@agentable/shared';
 import type { APIRequestContext, Page } from '@playwright/test';
-import { expect, test, type TestServer } from './fixtures.ts';
+import { button, editor, expect, tabs, test, type TestServer } from './fixtures.ts';
 
 // The worker's server, and so its files, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
@@ -25,9 +25,6 @@ const saved = (request: APIRequestContext, server: TestServer, texts: string[]) 
     })
     .toEqual(texts);
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const editor = (page: Page) => page.getByRole('textbox', { name: 'SQL' });
-const tabs = (page: Page) => page.getByRole('tablist', { name: 'Open editors' }).getByRole('tab');
 const cells = (page: Page) => page.getByRole('table', { name: 'Result' }).locator('tbody td:not(.rn)');
 
 /** The app as it is after a start: nothing of the page before is left, its storage included. */

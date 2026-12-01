@@ -1,19 +1,16 @@
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures.ts';
+import { button, expect, field, mode, test } from './fixtures.ts';
 
 // The worker's server, and so its connections file, is shared by the tests it runs.
 test.beforeEach(({ server }) => rmSync(join(server.dataDir, 'connections.json'), { force: true }));
 
-const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const group = (page: Page, name: string) => page.getByRole('group', { name, exact: true });
 const pressed = (page: Page, name: string) => group(page, name).locator('[aria-pressed="true"]');
 const choose = (page: Page, name: string, option: string) =>
   group(page, name).getByRole('button', { name: option, exact: true }).click();
 const readOnly = (page: Page) => page.getByRole('switch', { name: 'Read-only' });
-const mode = (page: Page) => page.getByRole('combobox', { name: 'Mode' });
 const saved = (page: Page) => page.getByRole('list', { name: 'Saved connections' }).getByRole('listitem');
 
 async function start(page: Page, url: string, engine = 'PostgreSQL') {

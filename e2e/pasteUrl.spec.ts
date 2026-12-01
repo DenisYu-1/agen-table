@@ -1,7 +1,7 @@
-import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures.ts';
+import { button, expect, field, test, written } from './fixtures.ts';
 
 // The worker's server, and so its connections file, is shared by the tests it runs.
 test.beforeEach(({ server }) => rmSync(join(server.dataDir, 'connections.json'), { force: true }));
@@ -11,8 +11,6 @@ test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 const PASSWORD = 'e2e-pasted@pa55-91ac';
 const ENCODED = encodeURIComponent(PASSWORD);
 
-const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const urlField = (page: Page) => field(page, 'Connection URL');
 
 async function paste(page: Page, text: string) {
@@ -21,13 +19,6 @@ async function paste(page: Page, text: string) {
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.press('ControlOrMeta+V');
 }
-
-/** The text of every file below a folder. */
-const written = (dir: string) =>
-  readdirSync(dir, { recursive: true, encoding: 'utf8' })
-    .map((path) => join(dir, path))
-    .filter((path) => statSync(path).isFile())
-    .map((path) => readFileSync(path, 'utf8'));
 
 test('a pasted URL fills the form; its password is hidden at once, saved, and in no written file', async ({
   page,

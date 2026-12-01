@@ -1,7 +1,7 @@
-import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures.ts';
+import { aside, button, expect, field, test, written } from './fixtures.ts';
 
 // The worker's server, and so its connections file, is shared by the tests it runs.
 test.beforeEach(({ server }) => rmSync(join(server.dataDir, 'connections.json'), { force: true }));
@@ -9,9 +9,6 @@ test.beforeEach(({ server }) => rmSync(join(server.dataDir, 'connections.json'),
 // Looked for in every file, so unlike the engines' own password it can be nothing else.
 const PASSWORD = 'e2e-kept-pa55-d83f';
 
-const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const aside = (page: Page) => page.getByRole('complementary', { name: 'Connection test' });
 const outcome = (page: Page) => aside(page).getByRole('status');
 const password = (page: Page) => page.getByRole('main').getByLabel('Password', { exact: true });
 const askEveryTime = (page: Page) => page.getByRole('checkbox', { name: 'Ask every time' });
@@ -38,13 +35,6 @@ async function fill(page: Page, url: string, server: { host: string; port: numbe
   await field(page, 'User').fill(user);
   await field(page, 'Database').fill(server.database);
 }
-
-/** The text of every file below a folder. */
-const written = (dir: string) =>
-  readdirSync(dir, { recursive: true, encoding: 'utf8' })
-    .map((path) => join(dir, path))
-    .filter((path) => statSync(path).isFile())
-    .map((path) => readFileSync(path, 'utf8'));
 
 test('create, test, save: the saved password signs in again, and is in no written file', async ({
   page,

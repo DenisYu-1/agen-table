@@ -1,14 +1,11 @@
 import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures.ts';
+import { aside, button, expect, field, test } from './fixtures.ts';
 
 // The worker's server, and so its connections file, is shared by the tests it runs.
 test.beforeEach(({ server }) => rmSync(join(server.dataDir, 'connections.json'), { force: true }));
 
-const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const aside = (page: Page) => page.getByRole('complementary', { name: 'Connection test' });
 const steps = (page: Page) => aside(page).getByRole('listitem');
 const password = (page: Page) => page.getByLabel('Password', { exact: true });
 

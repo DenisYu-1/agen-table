@@ -1,16 +1,13 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures.ts';
+import { button, expect, field, list, test } from './fixtures.ts';
 
 // The worker's server, and so its data folder, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
   for (const file of ['connections.json', 'projects.json']) rmSync(join(server.dataDir, file), { force: true });
 });
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
-const list = (page: Page, name: string) => page.getByRole('list', { name, exact: true }).getByRole('listitem');
 const projectsList = (page: Page) =>
   page.getByRole('complementary', { name: 'Groups' }).getByRole('list', { name: 'Projects' }).getByRole('listitem');
 const openDialog = (page: Page) => page.getByRole('dialog', { name: 'Open project folder' });

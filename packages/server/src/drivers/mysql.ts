@@ -285,24 +285,24 @@ export const mysql: Driver<ServerTarget> = {
      * one. What a table without transactions took stays taken where the transaction could not be read only.
      */
     const planned = async <T>(statement: string, ask: () => Promise<T>): Promise<T> => {
+      try {
+        const inside = (((await run('DO 0')) as ResultSetHeader).serverStatus & IN_TRANSACTION) !== 0;
+        // A Read-only connection keeps to it whatever the statement says.
+        const reads = readOnly || (classify(target.engine, statement) === 'read' && !LOCKS.test(statement));
+        if (inside) await run('SAVEPOINT agentable_explain');
+        else await run(reads ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION');
         try {
-          const inside = (((await run('DO 0')) as ResultSetHeader).serverStatus & IN_TRANSACTION) !== 0;
-          // A Read-only connection keeps to it whatever the statement says.
-          const reads = readOnly || (classify(target.engine, statement) === 'read' && !LOCKS.test(statement));
-          if (inside) await run('SAVEPOINT agentable_explain');
-          else await run(reads ? 'START TRANSACTION READ ONLY' : 'START TRANSACTION');
-          try {
-            return await ask();
-          } finally {
-            const undo = inside
-              ? ['ROLLBACK TO SAVEPOINT agentable_explain', 'RELEASE SAVEPOINT agentable_explain']
-              : ['ROLLBACK'];
-            for (const sql of undo) await run(sql).catch(() => {});
-          }
-        } catch (error) {
-          noteFailure(error);
-          throw error;
+          return await ask();
+        } finally {
+          const undo = inside
+            ? ['ROLLBACK TO SAVEPOINT agentable_explain', 'RELEASE SAVEPOINT agentable_explain']
+            : ['ROLLBACK'];
+          for (const sql of undo) await run(sql).catch(() => {});
         }
+      } catch (error) {
+        noteFailure(error);
+        throw error;
+      }
     };
     /** A listing's rows. Prepared by the server, so that a name stays a value whatever its `sql_mode` is. */
     const listed = (sql: string, values: string[] = []) =>
