@@ -10,11 +10,14 @@
   "main": "dist/main.cjs",
   "desktopName": "agentable.desktop",
   "scripts": {
-    "build": "pnpm --filter @agentable/app build && esbuild src/main.ts --bundle --platform=node --target=node24 --external:electron --outfile=dist/main.cjs && esbuild src/preload.ts --bundle --platform=node --target=node24 --external:electron --outfile=dist/preload.cjs && node -e \"fs.rmSync('dist/page',{recursive:true,force:true});fs.cpSync('../app/dist','dist/page',{recursive:true})\"",
+    "build": "pnpm --filter @agentable/app build && esbuild src/main.ts --bundle --platform=node --target=node24 --external:electron --external:@napi-rs/keyring --outfile=dist/main.cjs && esbuild src/preload.ts --bundle --platform=node --target=node24 --external:electron --outfile=dist/preload.cjs && node -e \"fs.rmSync('dist/page',{recursive:true,force:true});fs.cpSync('../app/dist','dist/page',{recursive:true})\"",
     "start": "pnpm build && electron .",
     "dist": "pnpm build && electron-builder --config electron-builder.config.js --publish never",
     "typecheck": "tsc --noEmit",
     "test:e2e": "pnpm build && install-electron && playwright test"
+  },
+  "dependencies": {
+    "@napi-rs/keyring": "^2.1.2"
   },
   "devDependencies": {
     "@agentable/server": "workspace:*",
