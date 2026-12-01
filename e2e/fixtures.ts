@@ -1,15 +1,15 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHandler, launchToken, memorySecrets } from '@agentable/server';
-import { AGENTABLE_STORE, TOKEN_QUERY_PARAM } from '@agentable/shared';
-import { test as base } from '@playwright/test';
+import { AGENTABLE_STORE, TOKEN_HEADER, TOKEN_QUERY_PARAM, type Engine } from '@agentable/shared';
+import { expect, test as base, type APIRequestContext, type Page } from '@playwright/test';
 import { preview } from 'vite';
 import { createWorkerDatabases, type WorkerDatabases } from '../test/engines.ts';
 
-export { expect } from '@playwright/test';
+export { expect };
 
 export interface TestServer {
   /** The page, with this server's token. */
@@ -22,7 +22,16 @@ export interface TestServer {
 
 const appRoot = fileURLToPath(new URL('../packages/app', import.meta.url));
 
-export const test = base.extend<object, { server: TestServer; databases: WorkerDatabases }>({
+export const test = base.extend<{ noOpenTabs: void }, { server: TestServer; databases: WorkerDatabases }>({
+  /** The Console tabs a test left open would be there again in the next one of its worker. */
+  noOpenTabs: [
+    async ({ server }, use) => {
+      rmSync(join(server.dataDir, 'consoles.json'), { force: true });
+      await use();
+    },
+    { auto: true },
+  ],
+
   /** One per worker: a database of its own on every Engine. Needs the test engines (`pnpm engines:up`). */
   databases: [
     // eslint-disable-next-line no-empty-pattern
@@ -71,3 +80,50 @@ export const test = base.extend<object, { server: TestServer; databases: WorkerD
     { scope: 'worker' },
   ],
 });
+
+export const NAMES: Record<Engine, string> = { mysql: 'MySQL', mariadb: 'MariaDB', postgresql: 'PostgreSQL', sqlite: 'SQLite' };
+
+/** A saved Connection to the worker's database on an Engine. */
+export function connectionTo(engine: Engine, databases: WorkerDatabases) {
+  if (engine === 'sqlite') return { engine, file: databases.sqlite.file };
+  const { host, port, user, database } = databases[engine];
+  return { engine, host, port, user, database };
+}
+
+export const tree = (page: Page) => page.getByRole('tree', { name: 'Database objects' });
+
+export const item = (page: Page, name: string) => tree(page).getByRole('treeitem', { name, exact: true });
+
+export const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
+
+export const editor = (page: Page) => page.getByRole('textbox', { name: 'SQL' });
+
+export const status = (page: Page) => page.getByRole('status', { name: 'Run status' });
+
+export const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
+
+export async function post(request: APIRequestContext, server: TestServer, path: string, data: object) {
+  const res = await request.post(server.origin + path, { headers: { [TOKEN_HEADER]: server.token }, data });
+  expect(res.ok()).toBe(true);
+}
+
+export const tabs = (page: Page) => page.getByRole('tablist', { name: 'Open editors' }).getByRole('tab');
+
+/** The text of every file below a folder. */
+export const written = (dir: string) =>
+  readdirSync(dir, { recursive: true, encoding: 'utf8' })
+    .map((path) => join(dir, path))
+    .filter((path) => statSync(path).isFile())
+    .map((path) => readFileSync(path, 'utf8'));
+
+export const mode = (page: Page) => page.getByRole('combobox', { name: 'Mode' });
+
+export const LIGHT = 'rgb(242, 242, 243)';
+
+export const DARK = 'rgb(21, 23, 26)';
+
+export const shell = (page: Page) => page.locator('.agentable');
+
+export const list = (page: Page, name: string) => page.getByRole('list', { name, exact: true }).getByRole('listitem');
+
+export const aside = (page: Page) => page.getByRole('complementary', { name: 'Connection test' });

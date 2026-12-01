@@ -1,5 +1,6 @@
 import {
   API_PATHS,
+  type ConnectAnswers as Answers,
   type ConnectionInput,
   type TestConnectionRequest,
   type TestConnectionResult,
@@ -8,22 +9,7 @@ import {
 import { Check, X } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
-import { FilesDialog } from './FilesDialog.tsx';
-import { HostKeyDialog } from './HostKeyDialog.tsx';
-import { PasswordDialog } from './PasswordDialog.tsx';
-
-/** What was typed or accepted for a test. */
-export type Answers = Pick<
-  TestConnectionRequest,
-  | 'password'
-  | 'sshSecret'
-  | 'trustHostKey'
-  | 'keep'
-  | 'keepSshSecret'
-  | 'allowFiles'
-  | 'sendSaved'
-  | 'sendSavedSshSecret'
->;
+import { ConnectQuestionDialogs } from './ConnectQuestionDialogs.tsx';
 
 /** The server's answer, but for the steps of a test that did not run. */
 type Tried = Partial<TestConnectionResult> & {
@@ -97,7 +83,6 @@ export function TestPane({
   const asking = tried?.passwordNeeded ?? tried?.sshSecretNeeded ?? tried?.filesToAllow;
   const running = tried !== undefined && !tried.steps && !tried.error && !asking;
   const answer = (more: Answers) => onTest({ ...tried!.answers, ...more });
-  const server = tried && tried.target.engine !== 'sqlite' ? tried.target : undefined;
   const failed = tried?.steps?.find((step) => step.status === 'failed');
   let outcome = '';
   if (running) outcome = 'Testing…';
@@ -142,61 +127,13 @@ export function TestPane({
           {tried.error}
         </p>
       )}
-      {tried?.filesToAllow && server && (
-        <FilesDialog
-          filesToAllow={tried.filesToAllow}
-          connection={server}
-          onAllow={() => answer({ allowFiles: tried.filesToAllow!.approval })}
+      {tried && (
+        <ConnectQuestionDialogs
+          questions={tried}
+          connection={tried.target}
+          onAnswer={answer}
           onCancel={test.reset}
-        />
-      )}
-      {tried?.passwordNeeded && server && (
-        <PasswordDialog
-          // One dialog after the other: neither starts with what was typed into the one before.
-          key="password"
-          title={`Password for ${server.user ? `${server.user}@` : ''}${server.host}`}
-          why={tried.passwordNeeded}
-          // Empty is an answer too: not every account has a password.
-          // What was asked for is to be asked for once: the server keeps it, if none is kept yet.
-          onSubmit={(password) => answer({ password, keep: true })}
-          saved={
-            tried.passwordApproval === undefined
-              ? undefined
-              : {
-                  label: 'Send the saved password',
-                  onUse: () => answer({ sendSaved: tried.passwordApproval, keep: true }),
-                }
-          }
-          onCancel={test.reset}
-        />
-      )}
-      {tried?.sshSecretNeeded && server && (
-        <PasswordDialog
-          key="sshSecret"
-          title={
-            server.sshAuth === 'key'
-              ? `Passphrase for ${server.sshKey}`
-              : `SSH password for ${server.sshUser}@${server.sshHost}`
-          }
-          label={server.sshAuth === 'key' ? 'Passphrase' : 'Password'}
-          why={tried.sshSecretNeeded}
-          onSubmit={(sshSecret) => answer({ sshSecret, keepSshSecret: true })}
-          saved={
-            tried.sshSecretApproval === undefined
-              ? undefined
-              : {
-                  label: server.sshAuth === 'key' ? 'Use the saved passphrase' : 'Send the saved password',
-                  onUse: () => answer({ sendSavedSshSecret: tried.sshSecretApproval, keepSshSecret: true }),
-                }
-          }
-          onCancel={test.reset}
-        />
-      )}
-      {tried?.hostKey && (
-        <HostKeyDialog
-          hostKey={tried.hostKey}
-          onTrust={() => answer({ trustHostKey: tried.hostKey!.fingerprint })}
-          onCancel={test.dismissHostKey}
+          onDismissHostKey={test.dismissHostKey}
         />
       )}
     </aside>

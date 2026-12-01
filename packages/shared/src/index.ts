@@ -32,6 +32,61 @@ export const API_PATHS = {
    * remembered.
    */
   crossCheck: '/api/cross-check',
+  /**
+   * The explorer's sessions, one for each connected Connection. `GET` answers an `ExplorerState`; `POST` a
+   * `ConnectRequest`, which answers a `ConnectResult`; `DELETE <this>?id=<id>&project=<path>` disconnects.
+   */
+  explorer: '/api/explorer',
+  /** `GET <this>?id=<id>&project=<path>` of a connected Connection answers its `SchemaInfo[]`. */
+  explorerSchemas: '/api/explorer/schemas',
+  /** The same with `&schema=<name>` answers that schema's `TableInfo[]`. */
+  explorerTables: '/api/explorer/tables',
+  /**
+   * The same with `&schema=<name>&kind=<ObjectKind>` answers what `SchemaObjects` says for that kind. An Engine
+   * without the kind answers 404; one that will not say, its error.
+   */
+  explorerObjects: '/api/explorer/objects',
+  /** The same with `&schema=<name>&table=<name>` answers a `TableStructure`. */
+  explorerTable: '/api/explorer/table',
+  /**
+   * The same with `&schema=<name>` and the fields of a `DdlObject` answers an `ObjectDdl`; for what is not
+   * there, or may not be seen, its error.
+   */
+  explorerDdl: '/api/explorer/ddl',
+  /** `DELETE` forgets what was introspected through every explorer session; it is read again when asked for. */
+  explorerCache: '/api/explorer/cache',
+  /**
+   * The Consoles' sessions, one for each Console that has run something. `DELETE <this>?console=<id>` closes one.
+   */
+  consoles: '/api/consoles',
+  /** `POST` a `ConsoleRunRequest`, which answers a `ConsoleRunResult`. */
+  consoleRun: '/api/consoles/run',
+  /** The open Console tabs, to be there again after a restart. `GET` and `PUT` carry `OpenConsoles`. */
+  consoleTabs: '/api/consoles/tabs',
+  /**
+   * `POST` a `ConsoleRunRequest` of one statement, which answers a `ConsoleExplainResult`: its plan, in the
+   * Console's session. The statement is not run.
+   */
+  consoleExplain: '/api/consoles/explain',
+  /**
+   * `POST` `{ console }` for the next rows of the result that its last statement left unread, which answers a
+   * `ConsoleMoreResult`.
+   */
+  consoleMore: '/api/consoles/more',
+  /** `POST` `{ console }` stops what the Console runs, in the database too. */
+  consoleCancel: '/api/consoles/cancel',
+  /** `POST` a `ConsoleTransactionRequest`, which answers a `ConsoleTransactionResult`. */
+  consoleTransaction: '/api/consoles/transaction',
+  /**
+   * `GET` answers a `SavedQueryList`; `GET <this>?name=<name>&project=<path>` one `SavedQuery`; `POST` a
+   * `SaveQueryRequest`, which answers a `SaveQueryResult`.
+   */
+  savedQueries: '/api/saved-queries',
+  /**
+   * `GET` answers a `HistoryList`, with `?search=<text>` only what has that text; `GET <this>?id=<id>` one
+   * `HistoryEntry` with all of its statement.
+   */
+  history: '/api/history',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -256,25 +311,21 @@ export interface ImportRequest {
   accept: { key: string; inProject: boolean }[];
 }
 
-/** What Test connection is asked to try. The name does not matter to it. */
-export interface TestConnectionRequest {
-  connection: ConnectionInput;
-  /** Typed for this test only: it is not stored. Left out, the saved one is used, if it may be. */
+/** What the user gives, beyond the saved Connection, for it to be connected to. */
+export interface ConnectAnswers {
+  /** Typed this time: it is stored only as `keep` says. Left out, the saved one is used, if it may be. */
   password?: string;
-  /** The saved Connection being tried, whose password may be used. */
-  id?: string;
-  /** The opened Project that Connection is in; left out, it is a Personal one. */
-  project?: string;
   /**
    * The password sent answers a `passwordNeeded`: if it signs in, it is kept in the keychain, where none is
-   * kept for `id`, or where the kept one is for another address and the Connection is saved with this one.
+   * kept for the Connection, or where the kept one is for another address and the Connection is saved with this
+   * one.
    */
   keep?: boolean;
   /** The `passwordApproval` the user has just agreed to: the saved password is sent to where it says. */
   sendSaved?: string;
   /** The same for `sshSecret`, with an `sshSecretApproval`. */
   sendSavedSshSecret?: string;
-  /** The SSH key's passphrase or the SSH password, typed for this test, like `password`. */
+  /** The SSH key's passphrase or the SSH password, typed this time, like `password`. */
   sshSecret?: string;
   /**
    * The fingerprint of an SSH host key the user has just accepted. If the SSH server presents exactly that
@@ -285,6 +336,15 @@ export interface TestConnectionRequest {
   keepSshSecret?: boolean;
   /** The `approval` of a `filesToAllow` the user has just agreed to. */
   allowFiles?: string;
+}
+
+/** What Test connection is asked to try. The name does not matter to it. */
+export interface TestConnectionRequest extends ConnectAnswers {
+  connection: ConnectionInput;
+  /** The saved Connection being tried, whose password may be used. */
+  id?: string;
+  /** The opened Project that Connection is in; left out, it is a Personal one. */
+  project?: string;
 }
 
 /** A key or certificate file a Connection names. */
@@ -332,9 +392,8 @@ export interface TestStep {
   detail?: string;
 }
 
-/** The steps that apply to the Engine, in the order they run. */
-export interface TestConnectionResult {
-  steps: TestStep[];
+/** What the user has to be asked for before a Connection can be connected to. */
+export interface ConnectQuestions {
   /** Nothing was tried: the user has to type the password, and this says why. */
   passwordNeeded?: string;
   /** The same for the SSH key's passphrase or the SSH password. */
@@ -350,6 +409,176 @@ export interface TestConnectionResult {
   filesToAllow?: FilesToAllow;
   /** The tunnel stopped at this host key, for the user to decide. */
   hostKey?: SshHostKey;
+}
+
+/** What an Engine, and so its Driver, can do. */
+export interface Capabilities {
+  /** A level of named schemas inside a database. */
+  schemas: boolean;
+  triggers: boolean;
+  events: boolean;
+  routines: boolean;
+  grants: boolean;
+  tls: boolean;
+  /** Reached over the network, so possibly through an SSH tunnel. */
+  ssh: boolean;
+}
+
+/**
+ * A named set of tables: a database on MySQL and MariaDB, a schema of the connected database on PostgreSQL,
+ * and `main` on SQLite.
+ */
+export interface SchemaInfo {
+  name: string;
+  /** The one a statement means when it names none. */
+  isDefault?: true;
+}
+
+export interface TableInfo {
+  name: string;
+}
+
+export interface ViewInfo {
+  name: string;
+}
+
+/** What has DDL of its own. Indexes, keys and checks are part of their table's. */
+export const DDL_KINDS = ['table', 'view', 'function', 'procedure', 'event', 'trigger'] as const;
+
+/** One object of a schema, as far as it takes to tell it from the others. */
+export type DdlObject =
+  | { kind: 'table' | 'view' | 'event'; name: string }
+  /** `args` as `RoutineInfo` says them: they tell overloads apart. */
+  | { kind: 'function' | 'procedure'; name: string; args: string }
+  | { kind: 'trigger'; name: string; table: string };
+
+export interface ObjectDdl {
+  /** The statements that make the object, as the Engine says them or as its catalog tells. */
+  ddl: string;
+}
+
+/** A function or procedure. Where an Engine overloads, one for each set of parameters. */
+export interface RoutineInfo {
+  name: string;
+  kind: 'function' | 'procedure';
+  /** The parameters as the Engine writes them, without the brackets. */
+  args: string;
+  /** A function's result type. */
+  returns?: string;
+  /** `SQL`, `plpgsql`, … */
+  language: string;
+  /** Whose rights it runs with. */
+  security: 'DEFINER' | 'INVOKER';
+}
+
+export interface EventInfo {
+  name: string;
+  /** `EVERY 1 DAY`, or `AT <date and time>`. */
+  schedule: string;
+  /** As the Engine says it: `ENABLED`, `DISABLED`, … */
+  status: string;
+}
+
+export interface UserInfo {
+  /** `name@host` on MySQL and MariaDB, a role's name on PostgreSQL. */
+  name: string;
+  /** What it may do in the schema asked about, server-wide rights included; empty for nothing. */
+  grants: string;
+}
+
+/** What a schema holds beside its tables. */
+export interface SchemaObjects {
+  views: ViewInfo[];
+  routines: RoutineInfo[];
+  events: EventInfo[];
+  users: UserInfo[];
+}
+
+export type ObjectKind = keyof SchemaObjects;
+
+export const OBJECT_KINDS = ['views', 'routines', 'events', 'users'] as const satisfies readonly ObjectKind[];
+
+export interface ColumnInfo {
+  name: string;
+  /** As the Engine writes it; empty where a column may have none (SQLite). */
+  type: string;
+  nullable: boolean;
+}
+
+/** The primary key or a unique key. */
+export interface KeyInfo {
+  name: string;
+  primary?: true;
+  columns: string[];
+}
+
+export interface ForeignKeyInfo {
+  /** SQLite does not name them: its columns then. */
+  name: string;
+  columns: string[];
+  references: { schema: string; table: string; columns: string[] };
+  /** `NO ACTION`, `CASCADE`, … */
+  onDelete: string;
+  onUpdate: string;
+}
+
+/** An index that is not a key's. */
+export interface IndexInfo {
+  name: string;
+  /** Column names, or the expressions indexed. */
+  columns: string[];
+  unique?: true;
+  /** `BTREE`, `hash`, …; left out where the Engine has one kind only. */
+  method?: string;
+}
+
+export interface CheckInfo {
+  name: string;
+  expression: string;
+}
+
+export interface TriggerInfo {
+  name: string;
+  /** `BEFORE INSERT`, `AFTER UPDATE OR DELETE`, … */
+  timing: string;
+}
+
+/** What a table is made of. */
+export interface TableStructure {
+  /** In the table's order. */
+  columns: ColumnInfo[];
+  /** The primary key first. */
+  keys: KeyInfo[];
+  foreignKeys: ForeignKeyInfo[];
+  indexes: IndexInfo[];
+  checks: CheckInfo[];
+  triggers: TriggerInfo[];
+}
+
+/** A Connection the explorer has a session of. */
+export type ExplorerConnection = ConnectionRef & {
+  /** As the server says it. */
+  serverVersion: string;
+  capabilities: Capabilities;
+};
+
+export interface ExplorerState {
+  connected: ExplorerConnection[];
+}
+
+/** The saved Connection to connect to, and what the user gave for it. */
+export type ConnectRequest = ConnectionRef & ConnectAnswers;
+
+/** Either it is connected, or the user has to be asked for what the questions say. */
+export interface ConnectResult extends ConnectQuestions {
+  connected?: ExplorerConnection;
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
+}
+
+/** The steps that apply to the Engine, in the order they run. */
+export interface TestConnectionResult extends ConnectQuestions {
+  steps: TestStep[];
   /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
 }
@@ -414,8 +643,20 @@ export interface Difference {
   deleted?: 'here' | 'there';
 }
 
+/** A Saved query that is not the same in this install's Store and another's. Queries are matched by name. */
+export interface QueryDifference extends Pick<Difference, 'key' | 'store' | 'deleted'> {
+  name: string;
+  /** The Project it is in; left out, it is only the user's own. */
+  project?: string;
+  here?: { text: string };
+  there?: { text: string };
+}
+
 export interface CrossCheck {
+  /** Of Connections. */
   differences: Difference[];
+  /** Of Saved queries. */
+  queries: QueryDifference[];
   /** What could not be compared, and why. */
   notices: string[];
   /** Whether the user chose to always take the newest. */
@@ -430,7 +671,7 @@ export interface CrossCheckSettings {
   /**
    * Of two Connections that differ, the one with the later `updatedAt` is copied over the other without asking.
    * Never an addition or a deletion, nor what would loosen safety, send a password somewhere else or change
-   * which key or certificate files are used.
+   * which key or certificate files are used. Never a Saved query: what would be written over cannot be had back.
    */
   takeNewest: boolean;
 }
@@ -455,3 +696,235 @@ export interface CrossCheckOutcome extends PasswordOutcome {
 
 /** The Store of the Desktop app and `pnpm dev`, which share `~/.agentable/`. */
 export const AGENTABLE_STORE = { id: 'agentable', label: 'Agentable', projectFolder: '.agentable' };
+
+/**
+ * One value, as the database wrote it: text, so that no number, date or time zone changes on the way. `null`
+ * is NULL, and bytes are in hex.
+ */
+export type Value = string | null | { hex: string };
+
+/**
+ * What a session has open. `failed`: a statement failed and the Engine (PostgreSQL) takes nothing more in this
+ * transaction but a rollback.
+ */
+export type TransactionState = 'open' | 'failed';
+
+export interface ResultColumn {
+  name: string;
+  /** It holds numbers. */
+  numeric?: true;
+}
+
+/**
+ * What a statement answered: rows, or how many rows it affected, where the Engine says. With `more`, these are
+ * the first rows only, and the rest is unread.
+ */
+export type StatementResult = { columns: ResultColumn[]; rows: Value[][]; more?: true } | { affected?: number };
+
+/**
+ * One statement that was run: where it is in the SQL that was sent, what it answered or the database's
+ * message, and how long it took. `at` is the place in the statement the database found fault with.
+ */
+export type RunOutcome = { from: number; to: number; ms: number } & (StatementResult | { error: string; at?: number });
+
+/**
+ * SQL to run in a Console. `console` is the id its page gave it: the first run opens a session of its own for
+ * the Connection, and later runs use it. Its statements are run in order until one fails or the run is
+ * cancelled. A statement that reads answers its first rows only, and `more` if there are others: those of the
+ * last statement can be read on, until something else is run in the Console, another Console of the Connection
+ * writes, or they are left alone for some minutes. `delimiter` is what ends statements where the SQL begins, if
+ * `DELIMITER` set it to other than `;` before.
+ */
+export type ConsoleRunRequest = ConnectionRef &
+  ConnectAnswers & {
+    console: string;
+    sql: string;
+    delimiter?: string;
+    /**
+     * Manual transaction mode: a statement that finds no transaction open has one begun before it, unless it is
+     * itself about transactions or settings. Nothing is committed but by Commit or the SQL. Without it, each
+     * statement is committed by itself, unless the SQL began a transaction. A Read-only connection has none.
+     */
+    manual?: boolean;
+    /** The `approval` of a `confirm` the user has just agreed to: what it listed runs without being asked about. */
+    confirmed?: string;
+  };
+
+/** One statement the user is to confirm: where it is in the SQL that was sent. */
+export interface WriteToConfirm {
+  from: number;
+  to: number;
+  /** An `UPDATE` or `DELETE` without `WHERE`. */
+  noWhere?: true;
+  /**
+   * How many rows the Engine's planner expects it to write; MySQL and MariaDB say how many it is expected to
+   * look at. Left out where no estimate can be had.
+   */
+  rows?: string;
+}
+
+/**
+ * Statements of a run that the user has to confirm, as the Connection's Confirm writes says, or because an
+ * update or delete has no `WHERE`. Nothing was run.
+ */
+export interface WritesToConfirm {
+  /** The Connection's name and Tier. */
+  connection: string;
+  tier: Tier;
+  statements: WriteToConfirm[];
+  /** Sent back as `confirmed` with the same SQL, it runs. */
+  approval: string;
+}
+
+/** What a Console's session has open, as every answer from it says. */
+export interface ConsoleTransaction {
+  /** Open now; left out, none is. */
+  transaction?: TransactionState;
+  /**
+   * A transaction that was open went with its session, which ended or no longer leads where the Connection
+   * does: what it had not committed is gone. A run or explain that finds this does nothing else.
+   */
+  transactionLost?: true;
+}
+
+/** Either it ran, or the user has to be asked for what the questions say. */
+export interface ConsoleRunResult extends ConnectQuestions, ConsoleTransaction {
+  /** Of the Console's session, as the server says it. */
+  serverVersion?: string;
+  /** One for each statement that was run, in order; only the last can be an error. */
+  outcomes?: RunOutcome[];
+  /** How many statements after a failed one, or after cancelling, were left. */
+  notRun?: number;
+  /** It was cancelled: what had run by then stands. */
+  cancelled?: true;
+  /** Nothing was run: the user has to confirm first. */
+  confirm?: WritesToConfirm;
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
+}
+
+/** Commit or Rollback of what a Console has open. */
+export interface ConsoleTransactionRequest {
+  console: string;
+  action: 'commit' | 'rollback';
+}
+
+export interface ConsoleTransactionResult extends ConsoleTransaction {
+  /** Why it was not done; `transaction` says what is left. */
+  failure?: string;
+}
+
+/** The next rows of a result, and how long they took. With `more`, rows are still unread. */
+export interface ConsoleMoreResult extends ConsoleTransaction {
+  rows: Value[][];
+  more?: true;
+  ms: number;
+}
+
+/** One step of a plan, with the steps it takes its rows from. */
+export interface PlanNode {
+  /** What the step does, as the Engine calls it. */
+  type: string;
+  /** The table or index it works on. */
+  object?: string;
+  /** Conditions and the like. */
+  note?: string;
+  /** How many rows the Engine expects, where it says. */
+  rows?: string;
+  children: PlanNode[];
+}
+
+/** Either the plan or why there is none, or the user has to be asked for what the questions say. */
+export interface ConsoleExplainResult extends ConnectQuestions, ConsoleTransaction {
+  /** Of the Console's session, as the server says it. */
+  serverVersion?: string;
+  plan?: PlanNode[];
+  /** `at` is the place in the SQL that was sent the database found fault with. */
+  failure?: { error: string; at?: number };
+  ms?: number;
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
+}
+
+/** One Saved query: its name, and the Project it is in unless it is only the user's own. */
+export interface SavedQueryRef {
+  name: string;
+  project?: string;
+}
+
+/** A Saved query as it is listed: `sql` is how it begins, on one line. */
+export type SavedQuerySummary = SavedQueryRef & { sql: string };
+
+export interface SavedQueryList {
+  /** The user's own first, then each opened Project's, each by name. */
+  queries: SavedQuerySummary[];
+  /** Why some are not listed. */
+  problems: string[];
+}
+
+/** A Saved query and all its text. */
+export type SavedQuery = SavedQueryRef & { text: string };
+
+/** A query to save. Without `overwrite`, one that is already there is left as it is. */
+export type SaveQueryRequest = SavedQuery & { overwrite?: boolean };
+
+export interface SaveQueryResult {
+  /** The `.sql` file. */
+  file: string;
+  /** Nothing was written: there is a query of that name already. */
+  exists?: boolean;
+}
+
+/** What is kept of one open Console tab. Its session is not. */
+export interface OpenConsole {
+  connection: ConnectionRef;
+  title: string;
+  text: string;
+  /** The Saved query it was opened from. */
+  saved?: SavedQueryRef;
+  /** It is in manual transaction mode. */
+  manual?: boolean;
+}
+
+export interface OpenConsoles {
+  /** In the order they are shown. */
+  tabs: OpenConsole[];
+  /** The index of the one that shows. */
+  active?: number;
+}
+
+/** One statement that was run in a Console. */
+export interface HistoryEntry {
+  id: number;
+  /** When it ran, as an ISO 8601 time. */
+  at: string;
+  /** Who ran it. */
+  actor: 'you';
+  connection: ConnectionRef;
+  /** What the Connection was called, and its database, when it ran. */
+  connectionName: string;
+  database?: string;
+  /** In a list, only how it begins. */
+  sql: string;
+  ms: number;
+  status: 'ok' | 'failed' | 'cancelled';
+  /** How many rows it answered; with `more`, that many had been read. */
+  rows?: number;
+  more?: true;
+  affected?: number;
+  /** The database's message. Not kept for a redacted statement. */
+  error?: string;
+  /** It sets or holds a password: `sql` stops before that. */
+  redacted?: true;
+  /** It was too long to be kept whole. */
+  cut?: true;
+}
+
+export interface HistoryList {
+  /** The newest first. */
+  entries: HistoryEntry[];
+  /** There are older ones, which only a search brings up. */
+  more?: true;
+  /** Why there is no history. */
+  problem?: string;
+}

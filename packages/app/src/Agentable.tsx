@@ -5,6 +5,7 @@ import { ConnectionPage } from './pages/ConnectionPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import type { PickPath } from './paths.ts';
 import { SettingsPage } from './pages/SettingsPage.tsx';
+import { WorkbenchPage, type WorkbenchRequest } from './pages/WorkbenchPage.tsx';
 import { useTheme } from './theme.ts';
 
 export type AgentableProps = {
@@ -17,6 +18,11 @@ export type AgentableProps = {
   pickFile?: PickPath;
   /** The same for a folder, to open a Project with. */
   pickFolder?: PickPath;
+  /**
+   * Told how many Consoles have a transaction open, whenever that changes. Unmounting the app rolls those
+   * back, which it cannot stop: a host that can lose its page to something else asks first while this is above 0.
+   */
+  onTransactions?: (count: number) => void;
 } & (
   | {
       /** Left out, the theme is the one saved in the data folder. */
@@ -33,12 +39,25 @@ export type AgentableProps = {
 );
 
 /** The whole app. It fills its parent, which therefore needs a height. */
-export function Agentable({ fetchJson, pickFile, pickFolder, theme: hostTheme, onThemeChange }: AgentableProps) {
+export function Agentable({ fetchJson, pickFile, pickFolder, onTransactions, theme: hostTheme, onThemeChange }: AgentableProps) {
   const { theme, dark, choose, error } = useTheme(fetchJson, hostTheme, onThemeChange);
   // Not in the page URL: a host owns that.
   const [page, setPage] = useState<
-    'home' | 'settings' | { connection?: Connection; project?: string; projects: ProjectConnections[] }
+    'home' | 'workbench' | 'settings' | { connection?: Connection; project?: string; projects: ProjectConnections[] }
   >('home');
+  /** Where Settings and the connection form lead back to. */
+  const [from, setFrom] = useState<'home' | 'workbench'>('home');
+  /** There once the workbench was first opened. */
+  const [workbench, setWorkbench] = useState<WorkbenchRequest>();
+  const openWorkbench = (request: WorkbenchRequest) => {
+    setWorkbench(request);
+    setFrom('workbench');
+    setPage('workbench');
+  };
+  const goHome = () => {
+    setFrom('home');
+    setPage('home');
+  };
   /** What the user still has to know after leaving a page. */
   const [notice, setNotice] = useState<string>();
   const [status, setStatus] = useState('Connecting…');
@@ -64,6 +83,7 @@ export function Agentable({ fetchJson, pickFile, pickFolder, theme: hostTheme, o
             onNotice={setNotice}
             onToggleTheme={toggle}
             onSettings={() => setPage('settings')}
+            onWorkbench={(on) => openWorkbench({ on })}
             pickFolder={pickFolder}
             onNew={(projects) => setPage({ projects })}
             onEdit={(connection, project, projects) => setPage({ connection, project, projects })}
@@ -74,9 +94,10 @@ export function Agentable({ fetchJson, pickFile, pickFolder, theme: hostTheme, o
             error={error}
             onTheme={choose}
             onToggleTheme={toggle}
-            onBack={() => setPage('home')}
+            back={from}
+            onBack={() => setPage(from)}
           />
-        ) : (
+        ) : page === 'workbench' ? null : (
           <ConnectionPage
             fetchJson={fetchJson}
             pickFile={pickFile}
@@ -84,13 +105,28 @@ export function Agentable({ fetchJson, pickFile, pickFolder, theme: hostTheme, o
             project={page.project}
             projects={page.projects}
             onToggleTheme={toggle}
-            onClose={() => setPage('home')}
+            onClose={() => setPage(from)}
             onSaved={(notice) => {
               setNotice(notice);
-              setPage('home');
+              // What there is to say is said on the home page.
+              if (notice) goHome();
+              else setPage(from);
             }}
           />
         ))}
+      {theme && workbench && (
+        <WorkbenchPage
+          fetchJson={fetchJson}
+          status={status}
+          shown={page === 'workbench'}
+          request={workbench}
+          onHome={goHome}
+          onSettings={() => setPage('settings')}
+          onToggleTheme={toggle}
+          onNew={(projects) => setPage({ projects })}
+          onTransactions={onTransactions}
+        />
+      )}
     </div>
   );
 }

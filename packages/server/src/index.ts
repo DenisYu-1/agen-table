@@ -8,8 +8,10 @@ import {
   THEMES,
   TOKEN_HEADER,
   type AppInfo,
+  type ConnectAnswers,
   type Connection,
   type ConnectionList,
+  type ConnectionRef,
   type HomeChange,
   type PasswordOutcome,
   type ProjectConnections,
@@ -22,16 +24,21 @@ import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
+import { consoleRoutes } from './consoles.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
+import { explorerRoutes } from './explorer.ts';
 import { scanEnv } from './envImport.ts';
+import { historyIn, historyRoutes } from './history.ts';
 import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
+import { openConsoleRoutes } from './openConsoles.ts';
 import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
-import { boundAlike, passwordsIn, secretsKeptBy, sshSecretOf, type Owner, type SecretKind } from './passwords.ts';
+import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
+import { savedQueryRoutes } from './savedQueries.ts';
+import { sessionsFor } from './openSession.ts';
 import { openSample } from './sample.ts';
-import { needsPassphrase } from './ssh.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
 import { httpError } from './jsonFile.ts';
 import { settingsFile } from './settings.ts';
@@ -287,6 +294,7 @@ export function createHandler(options: HandlerOptions): Handler {
     );
     return { ...copy, ...outcome(await inTurn(copies)) };
   });
+  savedQueryRoutes(app, { dataDir, projects, projectFolder: store.projectFolder });
   const knownHosts = knownHostsFile(join(dataDir, 'known-hosts.json'));
   const allowedFiles = allowedFilesIn(join(dataDir, 'allowed-files.json'));
   crossCheckRoutes(app, API_PATHS.crossCheck, {
@@ -305,17 +313,36 @@ export function createHandler(options: HandlerOptions): Handler {
   // Each tunnel listens until it closes, and many may be open.
   setMaxListeners(0, closing.signal);
   app.addHook('onClose', async () => closing.abort(new Error('Agentable is closing')));
+  const sessions = sessionsFor({ fileOf, passwords, knownHosts, allowedFiles, signal: closing.signal });
+  /** What a body says the user gave for connecting. */
+  const answersIn = (body: Record<string, unknown>): ConnectAnswers => ({
+    ...secretsIn(body),
+    trustHostKey: typed(body, 'trustHostKey'),
+    sendSaved: typed(body, 'sendSaved'),
+    sendSavedSshSecret: typed(body, 'sendSavedSshSecret'),
+    allowFiles: typed(body, 'allowFiles'),
+    keep: body.keep === true,
+    keepSshSecret: body.keepSshSecret === true,
+  });
+  const connectionOf = ({ id, project }: ConnectionRef) => {
+    const found = fileOf(project)
+      .list()
+      .find((connection) => connection.id === id);
+    return found && inputOf(found);
+  };
+  explorerRoutes(app, { sessions, connectionOf, answersIn });
+  const history = historyIn(dataDir);
+  historyRoutes(app, history);
+  consoleRoutes(app, { sessions, connectionOf, answersIn }, history);
+  openConsoleRoutes(app, API_PATHS.consoleTabs, dataDir);
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
-    const { connection, id, project, keep: toKeep, keepSshSecret } = req.body;
-    const entered = secretsIn(req.body);
-    let { password, sshSecret } = entered;
-    const trustHostKey = typed(req.body, 'trustHostKey');
+    const { connection, id, project } = req.body;
+    const answers = answersIn(req.body);
     if (id !== undefined && typeof id !== 'string') throw httpError(400, 'id must be text');
     // Only a Connection that is where the request says it is has anything of its own. A Project must be open.
     const saved = id === undefined ? undefined : inputOf(fileOf(project).entry(id));
     if (id === undefined && project !== undefined) projects.file(project);
-    const owner = id === undefined ? undefined : ownerOf(id, project);
     let target;
     try {
       // A test needs no name.
@@ -323,53 +350,12 @@ export function createHandler(options: HandlerOptions): Handler {
     } catch (error) {
       throw httpError(400, (error as Error).message);
     }
-    // A Project file is somebody else's: ahead of anything that reads a file it names, or goes anywhere.
-    const allow = typed(req.body, 'allowFiles');
-    const filesToAllow = project === undefined ? undefined : allowedFiles.ask(project as string, id, target, allow);
-    if (filesToAllow) return { steps: [], filesToAllow };
-    if (password === undefined && target.engine !== 'sqlite') {
-      const found = await passwords.find(owner, target, 'password', typed(req.body, 'sendSaved'));
-      if (found.needed) {
-        const { needed: passwordNeeded, approval: passwordApproval } = found;
-        return { steps: [], passwordNeeded, ...(passwordApproval && { passwordApproval }) };
-      }
-      password = found.password;
-    }
-    const kind = sshSecretOf(target);
-    // A key without a passphrase needs nothing, whatever the keychain says.
-    const wanted =
-      kind === 'ssh-password' ||
-      (kind === 'ssh-passphrase' && target.engine !== 'sqlite' && needsPassphrase(target.sshKey!));
-    if (sshSecret === undefined && wanted) {
-      const found = await passwords.find(owner, target, kind, typed(req.body, 'sendSavedSshSecret'));
-      sshSecret = found.password;
-      if (sshSecret === undefined) {
-        const none =
-          kind === 'ssh-password'
-            ? 'No SSH password is saved.'
-            : 'The private key is protected by a passphrase, and none is saved.';
-        const { approval: sshSecretApproval } = found;
-        return { steps: [], sshSecretNeeded: found.needed ?? none, ...(sshSecretApproval && { sshSecretApproval }) };
-      }
-    }
-    const ssh = { secret: sshSecret, knownHosts, trustHostKey, signal: closing.signal };
-    const result = await testConnection(target, { password, ssh });
-    if (owner === undefined || target.engine === 'sqlite') return result;
+    const wanted = { target, id, project: project as string | undefined, saved };
+    const prepared = await sessions.prepare(wanted, answers);
+    if (!prepared.link) return { steps: [], ...prepared.asked };
+    const result = await testConnection(target, prepared.link);
     const passed = (step: TestStepId) => result.steps.some((done) => done.id === step && done.status === 'ok');
-    // Asked for once: what the user answered with is kept, if it turned out to be right. One kept for elsewhere
-    // is replaced only where the Connection is saved: what is merely being tried out must not take its place.
-    const problem = await inTurn(
-      [
-        { asked: toKeep, step: 'signIn' as const, sent: password, secret: 'password' as const },
-        { asked: keepSshSecret, step: 'tunnel' as const, sent: sshSecret, secret: kind },
-      ].map(({ asked, step, sent, secret }) => async () => {
-        if (asked !== true || sent === undefined || !secret || !passed(step)) return undefined;
-        const { missing, approval } = await passwords.find(owner, target, secret);
-        if (!missing && !(approval && boundAlike(saved!, target, secret))) return undefined;
-        return passwords.save(owner, target, sent, secret);
-      }),
-    );
-    return { ...result, ...outcome(problem) };
+    return { ...result, ...outcome(await prepared.keep({ tunnel: passed('tunnel'), signIn: passed('signIn') })) };
   });
   const ready = app.ready();
   // A failure to start is answered request by request; before the first one it must not end the process.

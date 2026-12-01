@@ -1,15 +1,11 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures.ts';
+import { button, expect, list, test } from './fixtures.ts';
 
 // The worker's server, and so its data folder, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
   for (const file of ['connections.json', 'projects.json']) rmSync(join(server.dataDir, file), { force: true });
 });
-
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
-const list = (page: Page, name: string) => page.getByRole('list', { name, exact: true }).getByRole('listitem');
 
 test('reviews what .env and phpunit.xml describe, and saves only what is accepted', async ({ page, server }) => {
   const path = join(server.homeDir, 'importing');

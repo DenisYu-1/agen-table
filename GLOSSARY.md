@@ -57,6 +57,10 @@ _Avoid_: Sync (alone: nothing is synced without a Cross-check)
 An editor where the user writes and runs SQL against one Connection.
 _Avoid_: Query tab, scratch
 
+**History**:
+The record of the statements run in Consoles: what, where, when, how long, with what result and by whom.
+_Avoid_: Log, audit log
+
 **Saved query**:
 A named SQL file the user can run again.
 _Avoid_: Snippet, bookmark

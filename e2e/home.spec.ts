@@ -1,7 +1,7 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
-import { expect, test } from './fixtures.ts';
+import { button, expect, test } from './fixtures.ts';
 
 const holding = (...connections: { id: string }[]) =>
   JSON.stringify({
@@ -51,7 +51,6 @@ test.beforeEach(({ server }) => {
   }
 });
 
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const search = (page: Page) => page.getByRole('searchbox', { name: 'Search connections' });
 const nav = (page: Page) => page.getByRole('complementary', { name: 'Groups' });
 /** A view, Project or Tier in the aside, by its label; the count is part of its name. */

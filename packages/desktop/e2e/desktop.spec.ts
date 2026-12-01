@@ -95,7 +95,40 @@ test("the policy blocks nothing of the app's own", async ({ page }) => {
   await page.reload();
   await page.getByRole('button', { name: 'Settings' }).click();
   await page.getByRole('group', { name: 'Theme' }).getByRole('button', { name: 'Dark' }).click();
+  // The editor brings styles of its own, which the policy would refuse as a `<style>` element or attribute.
+  await page.evaluate(
+    (path) =>
+      fetch(path, { method: 'POST', headers: { 'x-agentable-token': sessionStorage.getItem('agentable-token')! } }),
+    API_PATHS.sample,
+  );
+  await page.getByRole('button', { name: /^Back/ }).click();
+  await page.getByRole('button', { name: 'Workbench', exact: true }).click();
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'SQL' });
+  await editor.fill('SELECT 1 AS one');
+  await editor.press('ControlOrMeta+Enter');
+  await expect(page.getByRole('table', { name: 'Result' })).toContainText('one');
+  await expect(editor).toHaveCSS('white-space', 'pre');
+  expect(await editor.evaluate((element) => getComputedStyle(element).fontFamily)).toContain('JetBrains Mono');
   await page.evaluate(() => Promise.all([...document.fonts].map((font) => font.load())));
+  expect(complaints).toEqual([]);
+  // Typing over highlighted text, as a user does: left to itself, Chromium would try an inline style.
+  await editor.press('ControlOrMeta+a');
+  await editor.pressSequentially('SEL');
+  // The completion popup, and the formatter, bring nothing the policy refuses either.
+  await expect(page.getByRole('listbox')).toBeVisible();
+  await editor.press('Escape');
+  await editor.press('ControlOrMeta+a');
+  await editor.pressSequentially('select 2 as two');
+  await page.getByRole('button', { name: 'Format' }).click();
+  await expect(editor.locator('.cm-line')).toHaveText(['select', '  2 as two']);
+  expect(complaints).toEqual([]);
+  // SQLite runs in a process of its own, here Electron's, and reads a result page by page.
+  await editor.press('ControlOrMeta+a');
+  await editor.fill('WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 600) SELECT n FROM c');
+  await editor.press('ControlOrMeta+Enter');
+  await page.getByRole('button', { name: 'Load more rows' }).click();
+  await expect(page.getByRole('status', { name: 'Run status' })).toHaveText(/^600 rows · /);
   expect(complaints).toEqual([]);
 });
 
@@ -193,8 +226,8 @@ test('the keyring library loads from where the main process looks for it', async
   expect(loaded).toBe('function');
 });
 
-// The main process is one bundled file: the SQLite Driver's worker has to start from inside it.
-test('tests a SQLite connection in a worker', async ({ page, homeDir }) => {
+// The main process is one bundled file: the SQLite Driver's child process has to start from inside it.
+test('tests a SQLite connection in a child process', async ({ page, homeDir }) => {
   const file = join(homeDir, 'probe.sqlite');
   new DatabaseSync(file).exec('CREATE TABLE t (id INTEGER)');
 
@@ -252,6 +285,64 @@ test("opens a Project chosen in the system's folder picker", async ({ desktop, p
   await page.getByRole('button', { name: 'Open project folder…' }).click();
   await expect(page.getByRole('list', { name: 'Projects' }).getByRole('listitem')).toContainText('shop');
   await expect(page.getByRole('heading', { name: 'shop' })).toBeVisible();
+});
+
+// A new launch is another port, so another Origin: nothing the page itself stored would be found.
+test('has the open Console tabs and their text back after a restart', async ({ desktop, page, homeDir }) => {
+  await page.evaluate(
+    (path) =>
+      fetch(path, { method: 'POST', headers: { 'x-agentable-token': sessionStorage.getItem('agentable-token')! } }),
+    API_PATHS.sample,
+  );
+  await page.getByRole('button', { name: 'Workbench', exact: true }).click();
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  await page.getByRole('textbox', { name: 'SQL' }).fill('SELECT 1 AS kept');
+  // Closed at once, as a user may: what was just typed must not be lost.
+  const exited = once(desktop.process(), 'exit');
+  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  await exited;
+
+  const again = await _electron.launch({ ...launch(homeDir), chromiumSandbox: true });
+  try {
+    const window = await again.firstWindow();
+    await window.getByRole('button', { name: 'Workbench', exact: true }).click();
+    await expect(window.getByRole('tablist', { name: 'Open editors' }).getByRole('tab')).toHaveCount(1);
+    await expect(window.getByRole('textbox', { name: 'SQL' })).toHaveText('SELECT 1 AS kept');
+    await expect(window.getByRole('table', { name: 'Result' })).toBeHidden();
+  } finally {
+    await again.close();
+  }
+});
+
+test('asks before it quits with an open transaction', async ({ desktop, page }) => {
+  await page.evaluate(
+    (path) =>
+      fetch(path, { method: 'POST', headers: { 'x-agentable-token': sessionStorage.getItem('agentable-token')! } }),
+    API_PATHS.sample,
+  );
+  await page.getByRole('button', { name: 'Workbench', exact: true }).click();
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  await page.getByRole('textbox', { name: 'SQL' }).fill('BEGIN');
+  await page.getByRole('textbox', { name: 'SQL' }).press('ControlOrMeta+Enter');
+  await expect(page.getByRole('status', { name: 'Transaction' })).toHaveText('Transaction open');
+  // The question is the system's and cannot be driven: it answers what the user would, first to stay.
+  await desktop.evaluate(({ dialog }) => {
+    const asked: string[] = [];
+    Object.assign(globalThis, { asked });
+    dialog.showMessageBoxSync = (...args: unknown[]) => {
+      asked.push((args.at(-1) as { message: string }).message);
+      return asked.length === 1 ? 1 : 0;
+    };
+  });
+  const asked = () => desktop.evaluate(() => (globalThis as unknown as { asked: string[] }).asked);
+
+  await desktop.evaluate(({ app }) => app.quit());
+  await expect.poll(asked).toEqual(['A transaction is open']);
+  await expect(page.getByRole('status', { name: 'Transaction' })).toHaveText('Transaction open');
+
+  const exited = once(desktop.process(), 'exit');
+  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  expect((await exited)[0]).toBe(0);
 });
 
 test('closing the window quits the app and stops the server', async ({ desktop, page }) => {

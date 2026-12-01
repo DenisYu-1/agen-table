@@ -7,10 +7,9 @@ import { createHandler, launchToken, memorySecrets } from '@agentable/server';
 import { API_PATHS } from '@agentable/shared';
 import { test as base, expect, type ElementHandle, type Page } from '@playwright/test';
 import { build, preview } from 'vite';
+import { DARK, LIGHT, shell } from './fixtures.ts';
 
 // The design's page backgrounds.
-const LIGHT = 'rgb(242, 242, 243)';
-const DARK = 'rgb(21, 23, 26)';
 
 const repo = fileURLToPath(new URL('..', import.meta.url));
 const { version } = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
@@ -75,8 +74,6 @@ const test = base.extend<object, { host: Host }>({
     { scope: 'worker' },
   ],
 });
-
-const shell = (page: Page) => page.locator('.agentable');
 
 async function open(page: Page, url: string) {
   await page.goto(url);

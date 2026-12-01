@@ -36,7 +36,7 @@ async function make(file: string) {
     // An empty file is an empty database.
     writeFileSync(aside, '', { flag: 'wx' });
     const target = { name: 'Sample', engine: 'sqlite' as const, file: aside, readOnly: false };
-    const session = await sqlite.connect(target, { timeoutMs: 10_000 });
+    const session = await sqlite.connect(target, { timeoutMs: 10_000, queryTimeoutMs: 10_000 });
     try {
       for (const statement of STATEMENTS) await session.query(statement);
     } finally {

@@ -6,6 +6,7 @@ import {
   TIERS,
   type Connection,
   type ConnectionList as Connections,
+  type ConnectionRef,
   type HomeChange,
   type HomeState,
   type Layout,
@@ -37,6 +38,8 @@ interface Props {
   onNotice: (notice?: string) => void;
   onToggleTheme: () => void;
   onSettings: () => void;
+  /** Opens the workbench, on that Connection if there is one. */
+  onWorkbench: (on?: ConnectionRef) => void;
   pickFolder?: PickPath;
   onNew: (projects: ProjectConnections[]) => void;
   /** `project`: the one it is in, if it is not a Personal connection. */
@@ -66,7 +69,7 @@ interface Section {
 
 /** The design's home: the filters, the Connections by where they are stored, and the selected one's details. */
 export function HomePage(props: Props) {
-  const { fetchJson, pickFolder, status, error, notice, onNotice, onToggleTheme, onSettings, onNew, onEdit } = props;
+  const { fetchJson, pickFolder, status, error, notice, onNotice, onToggleTheme, onSettings, onWorkbench, onNew, onEdit } = props;
   const [list, setList] = useState<Connections>();
   /** What this install remembers of the home page. */
   const [home, setHome] = useState<HomeState>();
@@ -213,6 +216,7 @@ export function HomePage(props: Props) {
   }
 
   const edit = ({ connection, project }: Item) => onEdit(connection, project?.path, projects);
+  const refOf = ({ connection, project }: Item) => ({ id: connection.id, project: project?.path });
   const actions: ItemActions = {
     onSelect: ({ key }) => setPicked(key),
     onPin: ({ connection, project, entry }) =>
@@ -241,7 +245,11 @@ export function HomePage(props: Props) {
           <button type="button" className="navlink h-7! w-auto!" aria-current="page">
             Connections
           </button>
-          <button type="button" className="navlink h-7! w-auto!" disabled title="Not built yet">
+          <button
+            type="button"
+            className="navlink h-7! w-auto!"
+            onClick={() => onWorkbench(selected && refOf(selected))}
+          >
             Workbench
           </button>
         </nav>
@@ -404,6 +412,7 @@ export function HomePage(props: Props) {
                 item={selected}
                 personalFile={home?.personalFile ?? 'Agentable'}
                 onEdit={() => edit(selected)}
+                onOpen={() => onWorkbench(refOf(selected))}
               />
             )}
           </div>

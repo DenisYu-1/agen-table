@@ -2,15 +2,13 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Page } from '@playwright/test';
 import { SSH, SSH_PASSPHRASE, sshKeys } from '../test/engines.ts';
-import { expect, test } from './fixtures.ts';
+import { button, expect, field, test } from './fixtures.ts';
 
 // The worker's server, and so its files, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
   for (const file of ['connections.json', 'known-hosts.json']) rmSync(join(server.dataDir, file), { force: true });
 });
 
-const field = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true });
-const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true });
 const steps = (page: Page) => page.getByRole('complementary', { name: 'Connection test' }).getByRole('listitem');
 
 test('tests through an SSH tunnel after the user accepts its host key', async ({ page, server, databases }, testInfo) => {
