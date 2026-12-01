@@ -41,6 +41,13 @@ export const API_PATHS = {
   explorerSchemas: '/api/explorer/schemas',
   /** The same with `&schema=<name>` answers that schema's `TableInfo[]`. */
   explorerTables: '/api/explorer/tables',
+  /**
+   * The same with `&schema=<name>&kind=<ObjectKind>` answers what `SchemaObjects` says for that kind. An Engine
+   * without the kind answers 404; one that will not say, its error.
+   */
+  explorerObjects: '/api/explorer/objects',
+  /** The same with `&schema=<name>&table=<name>` answers a `TableStructure`. */
+  explorerTable: '/api/explorer/table',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -390,6 +397,104 @@ export interface SchemaInfo {
 
 export interface TableInfo {
   name: string;
+}
+
+export interface ViewInfo {
+  name: string;
+}
+
+/** A function or procedure. Where an Engine overloads, one for each set of parameters. */
+export interface RoutineInfo {
+  name: string;
+  kind: 'function' | 'procedure';
+  /** The parameters as the Engine writes them, without the brackets. */
+  args: string;
+  /** A function's result type. */
+  returns?: string;
+}
+
+export interface EventInfo {
+  name: string;
+  /** `EVERY 1 DAY`, or `AT <date and time>`. */
+  schedule: string;
+  /** As the Engine says it: `ENABLED`, `DISABLED`, … */
+  status: string;
+}
+
+export interface UserInfo {
+  /** `name@host` on MySQL and MariaDB, a role's name on PostgreSQL. */
+  name: string;
+  /** What it may do in the schema asked about, server-wide rights included; empty for nothing. */
+  grants: string;
+}
+
+/** What a schema holds beside its tables. */
+export interface SchemaObjects {
+  views: ViewInfo[];
+  routines: RoutineInfo[];
+  events: EventInfo[];
+  users: UserInfo[];
+}
+
+export type ObjectKind = keyof SchemaObjects;
+
+export const OBJECT_KINDS = ['views', 'routines', 'events', 'users'] as const satisfies readonly ObjectKind[];
+
+export interface ColumnInfo {
+  name: string;
+  /** As the Engine writes it; empty where a column may have none (SQLite). */
+  type: string;
+  nullable: boolean;
+}
+
+/** The primary key or a unique key. */
+export interface KeyInfo {
+  name: string;
+  primary?: true;
+  columns: string[];
+}
+
+export interface ForeignKeyInfo {
+  /** SQLite does not name them: its columns then. */
+  name: string;
+  columns: string[];
+  references: { schema: string; table: string; columns: string[] };
+  /** `NO ACTION`, `CASCADE`, … */
+  onDelete: string;
+  onUpdate: string;
+}
+
+/** An index that is not a key's. */
+export interface IndexInfo {
+  name: string;
+  /** Column names, or the expressions indexed. */
+  columns: string[];
+  unique?: true;
+  /** `BTREE`, `hash`, …; left out where the Engine has one kind only. */
+  method?: string;
+}
+
+export interface CheckInfo {
+  name: string;
+  expression: string;
+}
+
+export interface TriggerInfo {
+  name: string;
+  /** `BEFORE INSERT`, `AFTER UPDATE OR DELETE`, … */
+  timing: string;
+}
+
+/** What a table is made of. */
+export interface TableStructure {
+  /** In the table's order. */
+  columns: ColumnInfo[];
+  /** The primary key first. */
+  keys: KeyInfo[];
+  foreignKeys: ForeignKeyInfo[];
+  indexes: IndexInfo[];
+  checks: CheckInfo[];
+  triggers: TriggerInfo[];
 }
 
 /** A Connection the explorer has a session of. */

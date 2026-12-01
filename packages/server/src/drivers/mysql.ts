@@ -2,6 +2,7 @@ import { connect as openSocket, isIP } from 'node:net';
 import { safetyOf } from '@agentable/shared';
 import { createConnection, type RowDataPacket, type SslOptions } from 'mysql2/promise';
 import { byName, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { mysqlObjects } from './mysqlObjects.ts';
 import { tlsVersion, withTls } from './tls.ts';
 
 /**
@@ -111,6 +112,7 @@ export const mysql: Driver<ServerTarget> = {
             )
           ).map(({ name }) => ({ name: String(name) })),
         ),
+      ...mysqlObjects(listed),
       // A goodbye would wait behind a question still running, or one the server never answered.
       async close() {
         if (!broken && !waiting.size) return connection.end();

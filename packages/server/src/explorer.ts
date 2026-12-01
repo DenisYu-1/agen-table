@@ -1,5 +1,6 @@
 import {
   API_PATHS,
+  OBJECT_KINDS,
   safetyOf,
   type ConnectAnswers,
   type ConnectionInput,
@@ -7,8 +8,11 @@ import {
   type ConnectResult,
   type ExplorerConnection,
   type ExplorerState,
+  type ObjectKind,
   type SchemaInfo,
+  type SchemaObjects,
   type TableInfo,
+  type TableStructure,
 } from '@agentable/shared';
 import type { FastifyInstance } from 'fastify';
 import type { Session } from './drivers/driver.ts';
@@ -127,7 +131,7 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
   const refOf = (...more: string[]) => ({
     type: 'object',
     required: ['id', ...more],
-    properties: { id: text, project: text, schema: text },
+    properties: { id: text, project: text, schema: text, table: text, kind: { enum: OBJECT_KINDS } },
   });
   const refIn = ({ id, project }: ConnectionRef): ConnectionRef => ({ id, ...(project !== undefined && { project }) });
 
@@ -170,6 +174,27 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
     async (req): Promise<TableInfo[]> => {
       const { schema } = req.query;
       return introspected(refIn(req.query), JSON.stringify(['tables', schema]), (session) => session.tables(schema));
+    },
+  );
+  app.get<{ Querystring: Query['Querystring'] & { kind: ObjectKind } }>(
+    API_PATHS.explorerObjects,
+    { schema: { querystring: refOf('schema', 'kind') } },
+    async (req): Promise<SchemaObjects[ObjectKind]> => {
+      const { schema, kind } = req.query;
+      return introspected(refIn(req.query), JSON.stringify([kind, schema]), (session) => {
+        if (!session[kind]) throw httpError(404, `This Engine has no ${kind}`);
+        return session[kind](schema);
+      });
+    },
+  );
+  app.get<{ Querystring: Query['Querystring'] & { table: string } }>(
+    API_PATHS.explorerTable,
+    { schema: { querystring: refOf('schema', 'table') } },
+    async (req): Promise<TableStructure> => {
+      const { schema, table } = req.query;
+      return introspected(refIn(req.query), JSON.stringify(['table', schema, table]), (session) =>
+        session.table(schema, table),
+      );
     },
   );
 }
