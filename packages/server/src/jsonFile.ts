@@ -11,12 +11,12 @@ export const newerVersionError = (path: string) =>
 const MAX_BYTES = 5_000_000;
 
 /** The file's text, or undefined when there is no file. One that cannot be read throws. */
-export function readText(path: string): string | undefined {
+export function readText(path: string, maxBytes = MAX_BYTES): string | undefined {
   try {
     // Some of these files come from others: a link to a device or an endless file must not be read.
     const stats = statSync(path);
     if (!stats.isFile()) throw httpError(409, `${path} is not a file`);
-    if (stats.size > MAX_BYTES) throw httpError(409, `${path} is too large to be read`);
+    if (stats.size > maxBytes) throw httpError(409, `${path} is too large to be read`);
     return readFileSync(path, 'utf8');
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
@@ -44,10 +44,11 @@ export function versionedFile<T extends { version: number }>(
   path: string,
   empty: () => T,
   valid: (data: Partial<T>) => boolean,
+  maxBytes?: number,
 ) {
   return {
     read(): T {
-      const text = readText(path);
+      const text = readText(path, maxBytes);
       if (text === undefined) return empty();
       let data: Partial<T> | null = null;
       try {

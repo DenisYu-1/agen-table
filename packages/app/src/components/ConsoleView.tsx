@@ -25,6 +25,8 @@ interface Props {
   item?: Item;
   /** It is the Console on screen. The others stay mounted, so that nothing in them is lost. */
   shown: boolean;
+  /** The editor's text is now this. */
+  onChange: (text: string) => void;
   /** The server said which version the Console is connected to. */
   onConnected: (serverVersion: string) => void;
 }
@@ -44,7 +46,7 @@ const databaseOf = ({ connection }: Item) =>
   connection.engine === 'sqlite' ? connection.file.split(/[/\\]/).at(-1) : connection.database;
 
 /** One Console: its toolbar, its editor and what the last run answered. */
-export function ConsoleView({ fetchJson, tab, item, shown, onConnected }: Props) {
+export function ConsoleView({ fetchJson, tab, item, shown, onChange, onConnected }: Props) {
   const [run, setRun] = useState<Run>({});
   const editor = useRef<SqlEditorHandle>(null);
   /** What the user gave for connecting so far, sent again with the next answer. */
@@ -136,7 +138,7 @@ export function ConsoleView({ fetchJson, tab, item, shown, onConnected }: Props)
           <span className="help">Its connection is gone.</span>
         )}
       </div>
-      <SqlEditor ref={editor} engine={engine} initialText={tab.text} onRun={runNow} />
+      <SqlEditor ref={editor} engine={engine} initialText={tab.text} onRun={runNow} onChange={onChange} />
       <ResultPane running={!!run.running} outcome={run.outcome} failure={run.failure} warning={run.warning} />
       {/* A modal dialog in a hidden page would show nothing and block everything. */}
       {shown && item && run.questions && (

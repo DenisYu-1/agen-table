@@ -54,6 +54,8 @@ export const API_PATHS = {
   consoles: '/api/consoles',
   /** `POST` a `ConsoleRunRequest`, which answers a `ConsoleRunResult`. */
   consoleRun: '/api/consoles/run',
+  /** The open Console tabs, to be there again after a restart. `GET` and `PUT` carry `OpenConsoles`. */
+  consoleTabs: '/api/consoles/tabs',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -664,4 +666,18 @@ export interface ConsoleRunResult extends ConnectQuestions {
   outcome?: RunOutcome;
   /** Why a secret that was to be kept was not. */
   passwordProblem?: string;
+}
+
+/** What is kept of one open Console tab. Its session is not. */
+export interface OpenConsole {
+  connection: ConnectionRef;
+  title: string;
+  text: string;
+}
+
+export interface OpenConsoles {
+  /** In the order they are shown. */
+  tabs: OpenConsole[];
+  /** The index of the one that shows. */
+  active?: number;
 }

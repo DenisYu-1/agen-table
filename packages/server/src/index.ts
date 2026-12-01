@@ -30,6 +30,7 @@ import { explorerRoutes } from './explorer.ts';
 import { scanEnv } from './envImport.ts';
 import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
+import { openConsoleRoutes } from './openConsoles.ts';
 import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
@@ -328,6 +329,7 @@ export function createHandler(options: HandlerOptions): Handler {
   };
   explorerRoutes(app, { sessions, connectionOf, answersIn });
   consoleRoutes(app, { sessions, connectionOf, answersIn });
+  openConsoleRoutes(app, API_PATHS.consoleTabs, dataDir);
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
     const { connection, id, project } = req.body;

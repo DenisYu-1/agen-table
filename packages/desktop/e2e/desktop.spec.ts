@@ -269,6 +269,33 @@ test("opens a Project chosen in the system's folder picker", async ({ desktop, p
   await expect(page.getByRole('heading', { name: 'shop' })).toBeVisible();
 });
 
+// A new launch is another port, so another Origin: nothing the page itself stored would be found.
+test('has the open Console tabs and their text back after a restart', async ({ desktop, page, homeDir }) => {
+  await page.evaluate(
+    (path) =>
+      fetch(path, { method: 'POST', headers: { 'x-agentable-token': sessionStorage.getItem('agentable-token')! } }),
+    API_PATHS.sample,
+  );
+  await page.getByRole('button', { name: 'Workbench', exact: true }).click();
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  await page.getByRole('textbox', { name: 'SQL' }).fill('SELECT 1 AS kept');
+  // Closed at once, as a user may: what was just typed must not be lost.
+  const exited = once(desktop.process(), 'exit');
+  await desktop.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.close());
+  await exited;
+
+  const again = await _electron.launch({ ...launch(homeDir), chromiumSandbox: true });
+  try {
+    const window = await again.firstWindow();
+    await window.getByRole('button', { name: 'Workbench', exact: true }).click();
+    await expect(window.getByRole('tablist', { name: 'Open editors' }).getByRole('tab')).toHaveCount(1);
+    await expect(window.getByRole('textbox', { name: 'SQL' })).toHaveText('SELECT 1 AS kept');
+    await expect(window.getByRole('table', { name: 'Result' })).toBeHidden();
+  } finally {
+    await again.close();
+  }
+});
+
 test('closing the window quits the app and stops the server', async ({ desktop, page }) => {
   const { origin } = new URL(page.url());
   const child = desktop.process();
