@@ -1,5 +1,12 @@
 import type { Duplex } from 'node:stream';
-import type { Capabilities, ConnectionInput, SchemaInfo, TableInfo } from '@agentable/shared';
+import type {
+  Capabilities,
+  ConnectionInput,
+  SchemaInfo,
+  StatementResult,
+  TableInfo,
+  Value,
+} from '@agentable/shared';
 
 export type { Capabilities };
 
@@ -13,6 +20,13 @@ export interface Session {
    * the Engine itself cannot write.
    */
   query(sql: string): Promise<unknown[]>;
+  /**
+   * Runs one statement as the user wrote it, and answers its values as the database writes them. What one
+   * statement leaves in the session, the next one finds. Read-only is kept as by `query`.
+   */
+  run(sql: string): Promise<StatementResult>;
+  /** The connection is gone: nothing more can be asked. */
+  lost(): boolean;
   /** The schemas that can be browsed, by name. The Engine's own are left out, unless one is the default. */
   schemas(): Promise<SchemaInfo[]>;
   /** The tables of a schema, by name; none for a schema that is not there. Views are not tables. */
@@ -62,6 +76,9 @@ export const schemasFrom = (rows: unknown[]): SchemaInfo[] =>
       ...(Number(is_default) === 1 && { isDefault: true as const }),
     })),
   );
+
+/** Bytes as a `Value`. */
+export const hex = (bytes: Uint8Array): Value => ({ hex: Buffer.from(bytes).toString('hex') });
 
 export type ServerTarget = Exclude<ConnectionInput, { engine: 'sqlite' }>;
 export type FileTarget = Extract<ConnectionInput, { engine: 'sqlite' }>;

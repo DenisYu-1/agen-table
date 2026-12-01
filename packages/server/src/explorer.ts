@@ -38,7 +38,7 @@ interface Open {
  * Of a Connection, what a session of it depends on: all but what it is called and how it is marked, with what
  * it leaves to its Tier filled in.
  */
-function leadingTo(connection: ConnectionInput | undefined): string | undefined {
+export function leadingTo(connection: ConnectionInput | undefined): string | undefined {
   if (!connection) return undefined;
   const session = { ...connection, ...safetyOf(connection), name: undefined, color: undefined, tier: undefined };
   // In one order, however it was written.

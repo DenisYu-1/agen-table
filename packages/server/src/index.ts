@@ -24,6 +24,7 @@ import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
+import { consoleRoutes } from './consoles.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
 import { explorerRoutes } from './explorer.ts';
 import { scanEnv } from './envImport.ts';
@@ -326,6 +327,7 @@ export function createHandler(options: HandlerOptions): Handler {
     return found && inputOf(found);
   };
   explorerRoutes(app, { sessions, connectionOf, answersIn });
+  consoleRoutes(app, { sessions, connectionOf, answersIn });
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
     const { connection, id, project } = req.body;

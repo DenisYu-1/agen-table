@@ -51,15 +51,15 @@ export function guarded<Target extends ConnectionInput>(driver: Driver<Target>):
     async connect(target, options) {
       const session = await driver.connect(target, options);
       if (!safetyOf(target).readOnly) return session;
-      return {
-        ...session,
-        async query(sql) {
+      const only =
+        <T>(ask: (sql: string) => Promise<T>) =>
+        async (sql: string): Promise<T> => {
           if (!reads(target.engine, sql)) {
             throw new Error('This connection is read only; only a single statement that reads is allowed');
           }
-          return session.query(sql);
-        },
-      };
+          return ask(sql);
+        };
+      return { ...session, query: only(session.query), run: only(session.run) };
     },
   };
 }
