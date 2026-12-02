@@ -97,15 +97,16 @@ export function WorkbenchPage(props: Props) {
   const activeTable = tables.find(({ id }) => id === tableShown);
   const tableItemOf = ({ connection }: TableTabRef) =>
     items.find(({ key }) => key === keyOf(connection.id, connection.project));
-  const openTable = (item: Item, schema: string, table: string) => {
+  const openTable = (item: Item, schema: string, table: string, where?: string) => {
     const connection = refOf(item);
     const same = (tab: TableTabRef) =>
       tab.connection.id === connection.id &&
       tab.connection.project === connection.project &&
       tab.schema === schema &&
-      tab.table === table;
+      tab.table === table &&
+      tab.where === where;
     const found = tables.find(same);
-    const tab = found ?? { id: newId(), connection, schema, table };
+    const tab = found ?? { id: newId(), connection, schema, table, ...(where !== undefined && { where }) };
     if (!found) setTables((now) => [...now, tab]);
     setTableShown(tab.id);
     setChosen(item.key);
@@ -436,6 +437,7 @@ export function WorkbenchPage(props: Props) {
               tab={tab}
               item={tableItemOf(tab)}
               shown={shown && tab === activeTable}
+              onOpenTable={openTable}
             />
           ))}
           {consoles.loaded && !consoles.tabs.length && !tables.length && (

@@ -1,5 +1,5 @@
 import type { CellValue, GridEditable, Value } from '@agentable/shared';
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import {
   addRow,
   cellOf,
@@ -28,6 +28,7 @@ export function useGridEditing(columns: string[], rowAt: (index: number) => Valu
   const [active, setActive] = useState<{ target: number; column: number }>();
   const [typing, setTyping] = useState<{ target: number; column: number; text: string; initial: string }>();
 
+  const activate = useCallback((target: number, column: number) => setActive({ target, column }), []);
   const readOf = (target: number) => (target < 0 ? undefined : rowAt(target));
   const commit = () => {
     if (!typing) return;
@@ -44,7 +45,7 @@ export function useGridEditing(columns: string[], rowAt: (index: number) => Valu
       added: pending.inserts.length,
       active,
       editing: typing,
-      onActivate: (target, column) => setActive({ target, column }),
+      onActivate: activate,
       onEdit: (target, column, read) => {
         const { value } = cellOf(pending, target, column, read);
         // Binary is not typed.
@@ -58,7 +59,7 @@ export function useGridEditing(columns: string[], rowAt: (index: number) => Valu
       onCancel: () => setTyping(undefined),
     };
     // `commit` reads `typing`, which is in the list.
-  }, [editable, pending, active, typing]);
+  }, [editable, pending, active, typing, activate]);
 
   const onActive = (change: (target: number, column: number) => void) => active && change(active.target, active.column);
   return {
