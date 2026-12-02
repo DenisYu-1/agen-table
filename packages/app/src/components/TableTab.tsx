@@ -17,6 +17,7 @@ import { DataGrid, type GridColumn } from './DataGrid.tsx';
 import { GridEditBar } from './GridEditBar.tsx';
 import { ReviewDialog } from './ReviewDialog.tsx';
 import { useGridEditing } from './useGridEditing.ts';
+import { ExportButton } from './ExportButton.tsx';
 
 /** One table that is open in a tab. */
 export interface TableTabRef {
@@ -329,6 +330,13 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable }: Props) {
         <span role="status" aria-label="Row count" className="help">
           {loading && !columns.length ? 'Loading…' : totalText(total, rowCount)}
         </span>
+        <span className="flex-1" />
+        <ExportButton
+          fetchJson={fetchJson}
+          connection={ref}
+          what={applied.where.trim() ? `filtered ${table}` : table}
+          source={{ schema, table, where: applied.where, orderBy: applied.orderBy }}
+        />
       </div>
       {reviewing && engine && (
         <ReviewDialog

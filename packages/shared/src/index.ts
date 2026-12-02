@@ -62,6 +62,11 @@ export const API_PATHS = {
   /** `POST` a `GridChangesRequest` answers a `GridChangesResult`: the SQL of the changes, and with `apply` their effect. */
   gridChanges: '/api/grid/changes',
   /**
+   * `POST` an `ExportRequest` answers an `ExportResult`: the rows of a table, a filter of it or a Console
+   * statement, written to a file on the server's machine as they are read.
+   */
+  export: '/api/export',
+  /**
    * The Consoles' sessions, one for each Console that has run something. `DELETE <this>?console=<id>` closes one.
    */
   consoles: '/api/consoles',
@@ -857,6 +862,29 @@ export interface GridPage {
   columns?: ResultColumn[];
   rows?: Value[][];
   total?: GridTotal;
+}
+
+export const EXPORT_FORMATS = ['csv', 'json', 'sql', 'markdown'] as const;
+export type ExportFormat = (typeof EXPORT_FORMATS)[number];
+
+/**
+ * What to export: all rows of a table (or those `where` keeps), or the rows one statement reads. The rows are
+ * read again, not taken from what the grid has loaded.
+ */
+export type ExportSource = { schema: string; table: string; where?: string; orderBy?: string } | { sql: string };
+
+export type ExportRequest = ConnectionRef & {
+  format: ExportFormat;
+  source: ExportSource;
+  /** CSV only: leave text that a spreadsheet would run as a formula as it is. */
+  raw?: boolean;
+  /** The file to write, an absolute path that is not there yet. Left out, a new file in the Downloads folder. */
+  path?: string;
+};
+
+export interface ExportResult {
+  path: string;
+  rows: number;
 }
 
 /** The table whose rows are asked about. */

@@ -27,6 +27,7 @@ import { connectionsFile, inputOf } from './connections.ts';
 import { consoleRoutes } from './consoles.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
 import { explorerRoutes } from './explorer.ts';
+import { exportRoutes } from './export.ts';
 import { gridRoutes } from './grid.ts';
 import { changeRoutes } from './gridChanges.ts';
 import { scanEnv } from './envImport.ts';
@@ -334,6 +335,7 @@ export function createHandler(options: HandlerOptions): Handler {
   };
   const { sessionOf } = explorerRoutes(app, { sessions, connectionOf, answersIn });
   gridRoutes(app, sessionOf);
+  exportRoutes(app, homeDir, sessionOf);
   changeRoutes(app, sessionOf);
   const history = historyIn(dataDir);
   historyRoutes(app, history);
