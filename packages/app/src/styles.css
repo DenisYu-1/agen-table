@@ -305,6 +305,11 @@
 .agentable .dg th .ty { margin-left: 6px; font-weight: 400; font-size: 10.5px; color: var(--color-neutral-600); }
 .agentable .dg th svg { margin-left: 4px; vertical-align: -1px; color: var(--color-neutral-700); }
 .agentable .dg .sortbtn { display: inline-flex; align-items: center; border: 0; padding: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
+.agentable .dg td.chg { background: color-mix(in srgb, var(--color-warn) 18%, transparent); box-shadow: inset 2px 0 0 var(--color-warn); }
+.agentable .dg td.act { outline: 1px solid var(--color-accent); outline-offset: -1px; }
+.agentable .dg tr.del td:not(.rn) { background: var(--color-danger-bg); color: var(--color-danger); text-decoration: line-through; }
+.agentable .dg tr.new td.rn { color: var(--color-ok); font-weight: 600; }
+.agentable .dg .cellinput { width: 100%; min-width: 80px; height: 22px; box-sizing: border-box; font: inherit; padding: 0 4px; }
 .agentable .gridbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; border-bottom: 1px solid var(--color-divider); }
 .agentable .gridbar label { display: flex; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 0; }
 .agentable .gridbar input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; }

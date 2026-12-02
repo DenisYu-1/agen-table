@@ -1,6 +1,7 @@
 import {
   API_PATHS,
   type ConnectionRef,
+  type GridEditable,
   type GridPage,
   type GridRequest,
   type GridTotal,
@@ -12,6 +13,9 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Item } from '../home.ts';
 import { DataGrid, type GridColumn } from './DataGrid.tsx';
+import { GridEditBar } from './GridEditBar.tsx';
+import { ReviewDialog } from './ReviewDialog.tsx';
+import { useGridEditing } from './useGridEditing.ts';
 
 /** One table that is open in a tab. */
 export interface TableTabRef {
@@ -66,6 +70,8 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
   const [rowCount, setRowCount] = useState(0);
   const [structure, setStructure] = useState<TableStructure>();
   const [version, setVersion] = useState(0);
+  const [editable, setEditable] = useState<GridEditable>();
+  const [reviewing, setReviewing] = useState(false);
 
   /** The rows read, by page. */
   const pages = useRef(new Map<number, Value[][]>());
@@ -142,6 +148,10 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
       (found) => setStructure(found as TableStructure),
       () => {},
     );
+    fetchJson(API_PATHS.gridEdit, { method: 'POST', body: { ...ref, schema, table } }).then(
+      (found) => setEditable(found as GridEditable),
+      () => {},
+    );
     return () => {
       // What is on its way is no longer wanted.
       attempt.current++;
@@ -203,6 +213,19 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
     });
   }, [columns, structure]);
 
+  const edits = useGridEditing(
+    useMemo(() => columns.map(({ name }) => name), [columns]),
+    rowAt,
+    editable,
+  );
+  /** Pending changes are told by row place, so they are asked about before the rows are read again. */
+  const discards = () => !edits.count || window.confirm(`Discard ${edits.count} pending ${edits.count === 1 ? 'change' : 'changes'}?`);
+  const reapply = (query: Query) => {
+    if (!discards()) return;
+    edits.revertAll();
+    void apply(query);
+  };
+
   /** Clicking a header: ascending, then descending, then not sorted by it. */
   const sortBy = (column: string) => {
     if (!engine) return;
@@ -210,7 +233,7 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
     const next = applied.orderBy === name ? `${name} DESC` : applied.orderBy === `${name} DESC` ? '' : name;
     const query = { where: draft.where, orderBy: next };
     setDraft(query);
-    void apply(query);
+    reapply(query);
   };
   const sorted = useMemo(() => {
     if (!engine) return undefined;
@@ -223,7 +246,7 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
   }, [engine, columns, applied.orderBy]);
 
   const submit = (event: KeyboardEvent) => {
-    if (event.key === 'Enter') void apply(draft);
+    if (event.key === 'Enter') reapply(draft);
   };
 
   if (!item) return <p className="help m-3" hidden={!shown}>This connection is gone.</p>;
@@ -254,7 +277,7 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
             onKeyDown={submit}
           />
         </label>
-        <button type="button" className="btn btn-sm" onClick={() => void apply(draft)} disabled={loading}>
+        <button type="button" className="btn btn-sm" onClick={() => reapply(draft)} disabled={loading}>
           Apply
         </button>
       </div>
@@ -266,6 +289,7 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
           {error}
         </p>
       )}
+      <GridEditBar editable={editable} edits={edits} onReview={() => setReviewing(true)} />
       <DataGrid
         label={`Rows of ${table}`}
         columns={marked}
@@ -275,12 +299,29 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
         onSort={sortBy}
         sorted={sorted}
         version={version}
+        editing={edits.editing}
       />
       <div className="flex h-7 flex-none items-center gap-3 border-t border-divider px-2">
         <span role="status" aria-label="Row count" className="help">
           {loading && !columns.length ? 'Loading…' : totalText(total, rowCount)}
         </span>
       </div>
+      {reviewing && engine && (
+        <ReviewDialog
+          fetchJson={fetchJson}
+          connection={ref}
+          engine={engine}
+          schema={schema}
+          table={table}
+          changes={edits.changes()}
+          onClose={() => setReviewing(false)}
+          onApplied={() => {
+            setReviewing(false);
+            edits.revertAll();
+            void apply(queryRef.current);
+          }}
+        />
+      )}
     </section>
   );
 }

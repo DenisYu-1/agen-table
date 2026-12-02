@@ -9,11 +9,14 @@ import {
   type GridChangesResult,
   type GridEditable,
   type GridEditRequest,
+  type WritesToConfirm,
+  safetyOf,
   type RowChange,
   type TableStructure,
   type Value,
 } from '@agentable/shared';
-import { quoteName } from '@agentable/shared/sql';
+import { quoteName, toConfirm } from '@agentable/shared/sql';
+import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type { Session, Step } from './drivers/driver.ts';
 import { literal } from './grid.ts';
@@ -175,8 +178,10 @@ export function buildChanges(engine: Engine, structure: TableStructure, key: str
 export async function changeTable(
   engine: Engine,
   session: Session,
-  request: Pick<GridChangesRequest, 'schema' | 'table' | 'changes' | 'apply'>,
+  request: Pick<GridChangesRequest, 'schema' | 'table' | 'changes' | 'apply' | 'confirmed'>,
   readOnly: boolean,
+  /** The Connection, for its Confirm writes; without it nothing is asked. */
+  target?: Parameters<typeof safetyOf>[0] & { name: string },
 ): Promise<GridChangesResult> {
   const { schema, table, changes } = request;
   const structure = await session.table(schema, table);
@@ -191,6 +196,31 @@ export async function changeTable(
   }
   const { review } = built;
   if (!request.apply) return { statements: review };
+  if (target) {
+    const { confirmWrites, tier } = safetyOf(target);
+    const sql = review.join('\n');
+    const asked = toConfirm(engine, review, { confirmWrites, manual: false, inTransaction: false });
+    if (asked.length) {
+      const approval = createHash('sha256')
+        .update(JSON.stringify([target.name, tier, schema, table, sql, asked]))
+        .digest('base64url');
+      if (request.confirmed !== approval) {
+        let from = 0;
+        const places = review.map((statement) => {
+          const place = { from, to: from + statement.length };
+          from = place.to + 1;
+          return place;
+        });
+        const confirm: WritesToConfirm = {
+          connection: target.name,
+          tier,
+          statements: asked.map(({ index, noWhere }) => ({ ...places[index]!, ...(noWhere && { noWhere }) })),
+          approval,
+        };
+        return { statements: review, confirm };
+      }
+    }
+  }
   const outcome = await session.apply(built.steps.map(({ sql, params, expect, probe }) => ({ sql, params, expect, probe })));
   if (outcome.done) return { statements: review, applied: true };
   const change = changes[outcome.at]!;
@@ -210,7 +240,7 @@ export async function changeTable(
 /** `POST /api/grid/edit` and `POST /api/grid/changes`: what can be changed in a table, and changing it. */
 export function changeRoutes(
   app: FastifyInstance,
-  sessionOf: (ref: ConnectionRef) => { session: Session; engine: Engine; readOnly: boolean },
+  sessionOf: (ref: ConnectionRef) => { session: Session; engine: Engine; readOnly: boolean; target?: Parameters<typeof safetyOf>[0] & { name: string } },
 ) {
   const text = { type: 'string' };
   const where = { id: text, project: text, schema: text, table: text };
@@ -237,6 +267,7 @@ export function changeRoutes(
           properties: {
             ...where,
             apply: { type: 'boolean' },
+            confirmed: text,
             changes: {
               type: 'array',
               items: {
@@ -250,8 +281,8 @@ export function changeRoutes(
       },
     },
     async (req): Promise<GridChangesResult> => {
-      const { session, engine, readOnly } = found(req.body);
-      return changeTable(engine, session, req.body, readOnly);
+      const { session, engine, readOnly, target } = found(req.body);
+      return changeTable(engine, session, req.body, readOnly, target);
     },
   );
 }

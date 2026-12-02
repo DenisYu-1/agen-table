@@ -87,6 +87,33 @@ describe('the grid changes routes', () => {
     expect(result.body.failure?.kind).toBe('notEditable');
   });
 
+  it('asks to confirm the writes of a Connection that confirms them, and applies what was agreed to', async () => {
+    const id = await connect({ confirmWrites: 'always' });
+    const changes = [{ kind: 'update', key: { id: '3' }, original: { item: 'c' }, set: { item: 'y' } }];
+    const asked = await call<GridChangesResult>(API_PATHS.gridChanges, { id, ...where, changes, apply: true });
+    expect(asked.body.applied).toBeUndefined();
+    const { confirm } = asked.body;
+    expect(confirm).toMatchObject({ connection: 'Shop', statements: [{ from: 0, to: asked.body.statements[0]!.length }] });
+    // Not what was asked about: asked again.
+    const other = [{ kind: 'update', key: { id: '3' }, original: { item: 'c' }, set: { item: 'q' } }];
+    const again = await call<GridChangesResult>(API_PATHS.gridChanges, {
+      id, ...where, changes: other, apply: true, confirmed: confirm!.approval,
+    });
+    expect(again.body.confirm).toBeDefined();
+    const applied = await call<GridChangesResult>(API_PATHS.gridChanges, {
+      id, ...where, changes, apply: true, confirmed: confirm!.approval,
+    });
+    expect(applied.body.applied).toBe(true);
+  });
+
+  it('applies without asking where the Connection does not confirm writes', async () => {
+    const id = await connect({ confirmWrites: 'never' });
+    const result = await call<GridChangesResult>(API_PATHS.gridChanges, {
+      id, ...where, apply: true, changes: [{ kind: 'update', key: { id: '2' }, original: { item: 'b' }, set: { item: 'w' } }],
+    });
+    expect(result.body.applied).toBe(true);
+  });
+
   it('refuses a body that is not changes', async () => {
     const id = await connect();
     expect((await call(API_PATHS.gridChanges, { id, ...where, changes: [{ kind: 'drop' }] })).status).toBe(400);

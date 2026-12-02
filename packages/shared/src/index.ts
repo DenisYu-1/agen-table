@@ -890,6 +890,8 @@ export type GridChangesRequest = ConnectionRef & {
   table: string;
   changes: RowChange[];
   apply?: boolean;
+  /** The `approval` of a `confirm` the user has just agreed to: these same changes are applied without asking again. */
+  confirmed?: string;
 };
 
 /**
@@ -910,6 +912,11 @@ export interface GridChangesResult {
   applied?: true;
   /** Nothing was applied. */
   failure?: GridChangeFailure;
+  /**
+   * Nothing was applied: the Connection's Confirm writes has the user agree first. The statements it lists are
+   * places in `statements` joined by a line break. Sent back as `confirmed` with the same changes, they apply.
+   */
+  confirm?: WritesToConfirm;
 }
 
 /** One step of a plan, with the steps it takes its rows from. */
