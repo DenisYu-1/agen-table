@@ -7,6 +7,20 @@ type Listed = (sql: string, values?: string[]) => Promise<Record<string, unknown
 
 const text = (value: unknown) => String(value);
 
+/**
+ * A column's default as SQL to write after `DEFAULT`. MariaDB says it so; MySQL says a literal without its
+ * quotes and an expression (`DEFAULT_GENERATED`) as it is, so those are told apart here.
+ */
+function defaultOf(value: unknown, extra: string): { default?: string } {
+  if (value === null || value === undefined) return {};
+  const said = text(value);
+  if (/\bDEFAULT_GENERATED\b/i.test(extra)) return { default: /^current_timestamp/i.test(said) ? said : `(${said})` };
+  if (/^(?:NULL|-?\d+(?:\.\d+)?|current_timestamp(?:\(\d*\))?|'(?:[^']|'')*')$/i.test(said)) {
+    return said.toUpperCase() === 'NULL' ? {} : { default: said };
+  }
+  return { default: `'${said.replaceAll("'", "''")}'` };
+}
+
 export function mysqlObjects(listed: Listed) {
   return {
     views: async (schema) =>
@@ -108,7 +122,8 @@ export function mysqlObjects(listed: Listed) {
     async table(schema, table) {
       const of = [schema, table];
       const columns = await listed(
-        `SELECT column_name AS name, column_type AS type, is_nullable AS nullable FROM information_schema.columns
+        `SELECT column_name AS name, column_type AS type, is_nullable AS nullable,
+                column_default AS fallback, extra FROM information_schema.columns
           WHERE table_schema = ? AND table_name = ? ORDER BY ordinal_position`,
         of,
       );
@@ -152,10 +167,11 @@ export function mysqlObjects(listed: Listed) {
         columns: rows.map((row) => text(row.COLUMN_NAME ?? row.EXPRESSION)),
       }));
       return inOrder({
-        columns: columns.map(({ name, type, nullable }) => ({
+        columns: columns.map(({ name, type, nullable, fallback, extra }) => ({
           name: text(name),
           type: text(type),
           nullable: nullable === 'YES',
+          ...defaultOf(fallback, text(extra)),
         })),
         // Here a unique index is a unique key.
         keys: indexes

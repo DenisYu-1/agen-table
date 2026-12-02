@@ -1,8 +1,9 @@
 /** What the explorer says of its selected object: facts about it, and the statements that make it. */
-import { API_PATHS, type DdlObject, type ObjectDdl, type TableStructure } from '@agentable/shared';
+import { API_PATHS, type DdlObject, type Engine, type ObjectDdl, type TableStructure } from '@agentable/shared';
 import { useEffect, useState } from 'react';
 import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Listing, Live } from '../explorer.ts';
+import { EditColumns } from './EditColumns.tsx';
 
 export interface About {
   title: string;
@@ -11,6 +12,8 @@ export interface About {
   facts: (readonly [label: string, value: string])[];
   /** A table whose parts are counted among the facts. */
   counted?: { schema: string; table: string };
+  /** The Engine of a table's Connection: its columns can be edited where this is given. */
+  engine?: Engine;
   /** Whose DDL is shown; `of` names it when it is not the selected object's own. */
   ddl?: { schema: string; object: DdlObject; of?: string };
 }
@@ -47,7 +50,8 @@ function useRead<T>(fetchJson: FetchJson, serial: number | undefined, path: stri
 
 /** `live`: the session to read through; without one only the facts are shown. */
 export function DetailsPanel({ fetchJson, live, about }: { fetchJson: FetchJson; live?: Live; about: About }) {
-  const { title, kind, facts, counted, ddl } = about;
+  const { title, kind, facts, counted, ddl, engine } = about;
+  const [editing, setEditing] = useState(false);
   const ref = live && { id: live.id, project: live.project };
   const structure = useRead<TableStructure>(
     fetchJson,
@@ -67,7 +71,21 @@ export function DetailsPanel({ fetchJson, live, about }: { fetchJson: FetchJson;
       <div className="flex items-baseline gap-1.5">
         <h2 className="h m-0 min-w-0 flex-1 truncate text-[16px]">{title}</h2>
         <span className="cap">{kind}</span>
+        {engine && engine !== 'sqlite' && counted && structure.value && (
+          <button type="button" className="btn btn-sm" onClick={() => setEditing(true)}>
+            Edit
+          </button>
+        )}
       </div>
+      {editing && engine && counted && structure.value && (
+        <EditColumns
+          engine={engine}
+          schema={counted.schema}
+          table={counted.table}
+          structure={structure.value}
+          onClose={() => setEditing(false)}
+        />
+      )}
       {all.length > 0 && (
         <dl className="facts">
           {all.map(([label, value]) => (

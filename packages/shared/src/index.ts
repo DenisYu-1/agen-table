@@ -514,6 +514,8 @@ export interface ColumnInfo {
   /** As the Engine writes it; empty where a column may have none (SQLite). */
   type: string;
   nullable: boolean;
+  /** The SQL expression of its default, as written after `DEFAULT`; none for a column that has none. */
+  default?: string;
 }
 
 /** The primary key or a unique key. */

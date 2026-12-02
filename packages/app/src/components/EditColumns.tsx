@@ -1,0 +1,133 @@
+/** Table details' Edit form: change a table's columns and see the SQL it would take. Nothing is applied here. */
+import type { Engine, TableStructure } from '@agentable/shared';
+import { changesOf, columnSql, rowChanges, rowsOf, type ColumnDraft, type ColumnRow } from '@agentable/shared/schemaChanges';
+import { useId, useMemo, useState } from 'react';
+import { Dialog } from './Dialog.tsx';
+
+/** What a row is marked as, if it is pending. */
+export function markOf(row: ColumnRow): 'added' | 'removed' | 'changed' | undefined {
+  if (!row.original) return row.removed ? undefined : 'added';
+  if (row.removed) return 'removed';
+  return rowChanges(row).length ? 'changed' : undefined;
+}
+
+export function EditColumns({
+  engine,
+  schema,
+  table,
+  structure,
+  onClose,
+}: {
+  engine: Engine;
+  schema: string;
+  table: string;
+  structure: TableStructure;
+  onClose: () => void;
+}) {
+  const id = useId();
+  const [rows, setRows] = useState<ColumnRow[]>(() => rowsOf(structure.columns));
+  // An added row that is removed is simply gone.
+  const shown = rows.filter((row) => row.original || !row.removed);
+  const statements = useMemo(() => columnSql(engine, { schema, table }, changesOf(rows)), [engine, schema, table, rows]);
+
+  const update = (row: ColumnRow, change: Partial<ColumnRow>) =>
+    setRows((all) => all.map((one) => (one === row ? { ...one, ...change } : one)));
+  const edit = (row: ColumnRow, draft: Partial<ColumnDraft>) => update(row, { draft: { ...row.draft, ...draft } });
+  const discard = (row: ColumnRow) =>
+    setRows((all) => {
+      const { original } = row;
+      return original
+        ? all.map((one) => (one === row ? { original, draft: original } : one))
+        : all.filter((one) => one !== row);
+    });
+  const pending = shown.filter(markOf).length;
+
+  return (
+    <Dialog wide aria-labelledby={`${id}-title`} onClose={onClose}>
+      <div className="flex flex-col gap-3 wrap-anywhere">
+        <h2 id={`${id}-title`} className="h m-0 text-[20px]">
+          Edit columns of {table}
+        </h2>
+        <div className="flex max-h-[40vh] flex-col gap-1.5 overflow-auto" role="list" aria-label="Columns">
+          {shown.map((row, index) => {
+            const mark = markOf(row);
+            const gone = mark === 'removed';
+            const label = row.original?.name ?? (row.draft.name || `new column ${index + 1}`);
+            return (
+              <div
+                key={row.original?.name ?? `new-${rows.indexOf(row)}`}
+                role="listitem"
+                aria-label={label}
+                data-mark={mark}
+                className="flex items-center gap-1.5"
+              >
+                <input
+                  className="input mono"
+                  aria-label={`Name of ${label}`}
+                  value={row.draft.name}
+                  disabled={gone}
+                  onChange={(event) => edit(row, { name: event.target.value })}
+                />
+                <input
+                  className="input mono"
+                  aria-label={`Type of ${label}`}
+                  value={row.draft.type}
+                  disabled={gone}
+                  onChange={(event) => edit(row, { type: event.target.value })}
+                />
+                <label className="lbl flex items-center gap-1 whitespace-nowrap">
+                  <input
+                    type="checkbox"
+                    checked={row.draft.nullable}
+                    disabled={gone}
+                    onChange={(event) => edit(row, { nullable: event.target.checked })}
+                  />
+                  Null
+                </label>
+                <input
+                  className="input mono"
+                  aria-label={`Default of ${label}`}
+                  placeholder="No default"
+                  value={row.draft.default ?? ''}
+                  disabled={gone}
+                  onChange={(event) => edit(row, { default: event.target.value })}
+                />
+                <span className="cap w-[60px] flex-none">{mark ?? ''}</span>
+                {mark ? (
+                  <button type="button" className="btn btn-sm" aria-label={`Discard ${label}`} onClick={() => discard(row)}>
+                    Discard
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn-sm" aria-label={`Remove ${label}`} onClick={() => update(row, { removed: true })}>
+                    Remove
+                  </button>
+                )}
+              </div>
+            );
+          })}
+        </div>
+        <div className="flex gap-2">
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setRows((all) => [...all, { draft: { name: '', type: '', nullable: true } }])}
+          >
+            Add column
+          </button>
+          <button type="button" className="btn btn-sm" disabled={!pending} onClick={() => setRows(rowsOf(structure.columns))}>
+            Discard all
+          </button>
+        </div>
+        <span className="cap">SQL</span>
+        <pre aria-label="SQL" className="m-0 max-h-[30vh] overflow-auto rounded-md border border-divider p-2 font-mono text-[12px] whitespace-pre-wrap">
+          {statements.length ? statements.join('\n') : '-- No changes'}
+        </pre>
+        <div className="flex justify-end gap-2">
+          <button type="button" className="btn" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </div>
+    </Dialog>
+  );
+}
