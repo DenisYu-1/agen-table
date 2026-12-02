@@ -9,11 +9,13 @@ import {
 } from '@agentable/shared';
 import { changesOf, rowChanges, rowsOf, type ColumnDraft, type ColumnRow } from '@agentable/shared/schemaChanges';
 import { indexChangesOf, indexRowsOf, schemaSql, type IndexRow } from '@agentable/shared/indexChanges';
+import { impactOf, losesData } from '@agentable/shared/schemaImpact';
 import { useId, useMemo, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { ConfirmWritesDialog } from './ConfirmWritesDialog.tsx';
 import { Dialog } from './Dialog.tsx';
 import { EditIndexes, indexMarkOf } from './EditIndexes.tsx';
+import { DataLossDialog, ImpactList } from './SchemaImpact.tsx';
 
 /** What a row is marked as, if it is pending. */
 export function markOf(row: ColumnRow): 'added' | 'removed' | 'changed' | undefined {
@@ -52,6 +54,11 @@ export function EditColumns({
     [engine, schema, table, rows, indexRows],
   );
 
+  const impacts = useMemo(
+    () => impactOf(engine, changesOf(rows), indexChangesOf(indexRows)),
+    [engine, rows, indexRows],
+  );
+  const [askLoss, setAskLoss] = useState(false);
   const [applying, setApplying] = useState(false);
   const [problem, setProblem] = useState<string>();
   const [confirm, setConfirm] = useState<SchemaApplyResult['confirm']>();
@@ -178,6 +185,7 @@ export function EditColumns({
           <pre aria-label="SQL" className="m-0 max-h-[30vh] overflow-auto rounded-md border border-divider p-2 font-mono text-[12px] whitespace-pre-wrap">
             {statements.length ? sql : '-- No changes'}
           </pre>
+          <ImpactList impacts={impacts} />
           {problem !== undefined && (
             <p role="alert" className="banner-danger m-0 whitespace-pre-wrap">
               {problem} Your changes are kept.
@@ -187,12 +195,24 @@ export function EditColumns({
             <button type="button" className="btn" onClick={onClose}>
               Close
             </button>
-            <button type="button" className="btn btn-primary" disabled={!statements.length || applying} onClick={() => apply()}>
+            <button type="button" className="btn btn-primary" disabled={!statements.length || applying}
+              onClick={() => (losesData(impacts) ? setAskLoss(true) : apply())}
+            >
               Apply
             </button>
           </div>
         </div>
       </Dialog>
+      {askLoss && (
+        <DataLossDialog
+          impacts={impacts}
+          onCancel={() => setAskLoss(false)}
+          onApply={() => {
+            setAskLoss(false);
+            apply();
+          }}
+        />
+      )}
       {confirm && (
         <ConfirmWritesDialog
           confirm={confirm}

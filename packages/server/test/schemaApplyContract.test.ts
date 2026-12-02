@@ -1,5 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { changesOf, columnSql, rowsOf, type ColumnRow } from '@agentable/shared/schemaChanges';
+import { indexChangesOf, indexRowsOf, schemaSql, type IndexRow } from '@agentable/shared/indexChanges';
 import { applySchema } from '../src/schemaApply.ts';
 import { describeEveryEngine } from './contract.ts';
 
@@ -68,6 +69,42 @@ describe('the Driver contract: applying schema changes', () => {
       // MySQL and MariaDB commit each ALTER as it runs.
       expect(has).toBe(mysqlLike);
       if (mysqlLike) expect(second.failure?.message).toMatch(/earlier statements were applied/i);
+    });
+
+    const indexesOf = async (table: string) => {
+      const session = await contract.connect();
+      const { indexes, keys } = await session.table(home(), table);
+      // MySQL and MariaDB list a unique index as a key.
+      return [...indexes, ...(mysqlLike ? keys.filter(({ primary }) => !primary).map((key) => ({ ...key, unique: true as const })) : [])];
+    };
+    const indexStatements = async (table: string, edit: (rows: IndexRow[]) => IndexRow[]) =>
+      schemaSql(engine, { schema: home(), table }, [], indexChangesOf(edit(indexRowsOf(await indexesOf(table)))));
+
+    supported('adds a unique multi-column index, renames it, and drops it on a real table', async () => {
+      await sql(`CREATE TABLE sa_idx (id ${int} NOT NULL, note ${text} NULL, qty ${int} NOT NULL)`);
+      const added = await indexStatements('sa_idx', (rows) => [
+        ...rows,
+        { draft: { name: 'sa_idx_nq', columns: ['note', 'qty'], unique: true } },
+      ]);
+      expect(await apply('sa_idx', added)).toEqual({ applied: true });
+      expect((await indexesOf('sa_idx')).find(({ name }) => name === 'sa_idx_nq')).toMatchObject({
+        columns: ['note', 'qty'],
+        unique: true,
+      });
+
+      const renamed = await indexStatements('sa_idx', (rows) =>
+        rows.map((row) => (row.original?.name === 'sa_idx_nq' ? { ...row, draft: { ...row.draft, name: 'sa_idx_renamed' } } : row)),
+      );
+      expect(await apply('sa_idx', renamed)).toEqual({ applied: true });
+      const names = (await indexesOf('sa_idx')).map(({ name }) => name);
+      expect(names).toContain('sa_idx_renamed');
+      expect(names).not.toContain('sa_idx_nq');
+
+      const dropped = await indexStatements('sa_idx', (rows) =>
+        rows.map((row) => (row.original?.name === 'sa_idx_renamed' ? { ...row, removed: true as const } : row)),
+      );
+      expect(await apply('sa_idx', dropped)).toEqual({ applied: true });
+      expect((await indexesOf('sa_idx')).map(({ name }) => name)).not.toContain('sa_idx_renamed');
     });
 
     it('refuses on a Read-only connection', async () => {
