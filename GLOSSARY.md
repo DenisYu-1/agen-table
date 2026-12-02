@@ -69,6 +69,10 @@ _Avoid_: Snippet, bookmark
 The table of rows that shows a table's rows or a Console's result. In a table it can be edited; in a Console it is read only.
 _Avoid_: Data table, spreadsheet
 
+**UUID column**:
+A `BINARY(16)` column. The Grid shows its bytes as a UUID in the usual dashed form, in plain byte order.
+_Avoid_: GUID column, binary id
+
 **Table tab**:
 A tab that shows one table of a Connection in a Grid, with its filter and sort, and where its rows are changed.
 _Avoid_: Data editor, table view

@@ -131,6 +131,25 @@ for (const engine of ENGINES) {
     // It is a second tab, for another row.
     await expect(grid(page, PARENTS).locator('tbody td:not(.rn):visible')).toHaveText(['1', 'one']);
   });
+
+  test(`${NAMES[engine]}: a selected foreign key cell has a shortcut to the row it points at`, async ({ page, server, databases }) => {
+    await openTable(page, server, engine, databases);
+    // A NULL points at nothing.
+    await cell(page, 1, 3).click();
+    await expect(cell(page, 1, 3).getByRole('button', { name: 'Follow foreign key' })).toHaveCount(0);
+    // Only the selected cell shows it.
+    await cell(page, 0, 3).click();
+    await expect(cell(page, 2, 3).getByRole('button', { name: 'Follow foreign key' })).toHaveCount(0);
+    await cell(page, 0, 3).getByRole('button', { name: 'Follow foreign key' }).click();
+    const followed = page.getByRole('region', { name: `Table ${PARENTS}` });
+    await expect(followed.getByLabel('WHERE')).toHaveValue(/id.* = '2'/);
+    await expect(grid(page, PARENTS).locator('tbody td:not(.rn)')).toHaveText(['2', 'two']);
+
+    // Ctrl/Cmd+click does the same.
+    await page.getByRole('tab', { name: new RegExp(TABLE) }).click();
+    await cell(page, 2, 3).click({ modifiers: ['ControlOrMeta'] });
+    await expect(grid(page, PARENTS).locator('tbody td:not(.rn):visible')).toHaveText(['1', 'one']);
+  });
 }
 
 test('the value panel shows binary as hex', async ({ page, server, databases }) => {

@@ -10,6 +10,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
+import { fromPickerValue, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
 import { moveSelection, selectedRange, toTsv, valueView, type Selection } from '../gridModel.ts';
 
 /** A value longer than this is cut on screen: a cell shows one line of it anyway. */
@@ -35,6 +36,10 @@ export interface GridColumn {
   constraints?: string[];
   /** It has a foreign key that can be followed. */
   follows?: boolean;
+  /** `BINARY(16)`: its bytes show as a UUID. */
+  uuid?: boolean;
+  /** The native picker its cells are edited with. */
+  picker?: Picker;
 }
 
 /** What lets cells of a grid be changed: the pending changes as they show, and what the user does to them. */
@@ -53,11 +58,11 @@ export interface GridEditing {
   onCancel: () => void;
 }
 
-function Cell({ value }: { value: CellValue | undefined }) {
+function Cell({ value, uuid }: { value: CellValue | undefined; uuid?: boolean }) {
   if (value === undefined) return <span className="null">DEFAULT</span>;
   if (value === null) return <span className="null">NULL</span>;
   if (typeof value === 'object' && 'default' in value) return <span className="null">DEFAULT</span>;
-  const text = typeof value === 'string' ? value : `0x${value.hex}`;
+  const text = typeof value === 'string' ? value : ((uuid && uuidText(value)) || `0x${value.hex}`);
   return text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text;
 }
 
@@ -70,6 +75,7 @@ const Row = memo(function Row({
   to,
   cursor,
   editing,
+  onFollow,
 }: {
   row?: Value[];
   index: number;
@@ -80,6 +86,8 @@ const Row = memo(function Row({
   to: number;
   /** The column of the cursor, or -1 where the cursor is in another row. */
   cursor: number;
+  /** Only the row of the cursor has it: it is for the cursor's cell. */
+  onFollow?: (row: Value[], column: number) => void;
 }) {
   const deleted = editing?.deleted(index);
   return (
@@ -87,7 +95,7 @@ const Row = memo(function Row({
       <td className={from === 0 && to === columns.length - 1 ? 'rn sel' : 'rn'} data-r={index}>
         {index + 1}
       </td>
-      {columns.map(({ numeric }, at) => {
+      {columns.map(({ numeric, uuid, picker, follows }, at) => {
         const selected = at >= from && at <= to;
         const { value, changed } = editing && row ? editing.cell(index, at, row) : { value: row?.[at], changed: false };
         const className = [numeric && 'num', selected && 'sel', at === cursor && 'cur', changed && 'chg'].filter(Boolean).join(' ');
@@ -103,9 +111,23 @@ const Row = memo(function Row({
             onDoubleClick={editing && row ? () => editing.onEdit(index, at, row) : undefined}
           >
             {typing && editing ? (
-              <CellInput editing={editing} text={typing.text} invalid={typing.invalid} />
+              <CellInput editing={editing} text={typing.text} invalid={typing.invalid} picker={picker} uuid={uuid} />
             ) : row ? (
-              <Cell value={value} />
+              <>
+                <Cell value={value} uuid={uuid} />
+                {at === cursor && follows && onFollow && row[at] !== null && (
+                  <button
+                    type="button"
+                    className="fk-go"
+                    aria-label="Follow foreign key"
+                    title="Follow foreign key (Ctrl/Cmd+click)"
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={() => onFollow(row, at)}
+                  >
+                    <Link2 size={12} strokeWidth={1.75} aria-hidden />
+                  </button>
+                )}
+              </>
             ) : (
               <span className="null">…</span>
             )}
@@ -116,16 +138,38 @@ const Row = memo(function Row({
   );
 });
 
-function CellInput({ editing, text, invalid }: { editing: GridEditing; text: string; invalid?: boolean }) {
+function CellInput({
+  editing,
+  text,
+  invalid,
+  picker,
+  uuid,
+}: {
+  editing: GridEditing;
+  text: string;
+  invalid?: boolean;
+  picker?: Picker;
+  uuid?: boolean;
+}) {
+  // A value the picker cannot hold stays as text.
+  const picked = picker ? toPickerValue(picker, text) : undefined;
+  const fraction = /\.\d/.test(text) || undefined;
   return (
     <input
       aria-label="Edit cell"
       className="cellinput"
       aria-invalid={invalid || undefined}
-      title={invalid ? 'Binary is typed as hex digits in pairs, such as 0x00ff' : undefined}
+      title={invalid ? (uuid ? 'A UUID, such as 123e4567-e89b-12d3-a456-426614174000, or hex digits in pairs' : 'Binary is typed as hex digits in pairs, such as 0x00ff') : undefined}
       autoFocus
-      value={text}
-      onChange={(event) => editing.onText(event.target.value)}
+      {...(picker && picked !== undefined ? { type: picker, step: picker === 'date' ? undefined : fraction ? 0.001 : 1 } : {})}
+      value={picker && picked !== undefined ? picked : text}
+      onChange={(event) => {
+        const value = event.target.value;
+        if (picker && picked !== undefined) {
+          // A cleared picker keeps what was there.
+          if (value !== '') editing.onText(fromPickerValue(picker, value));
+        } else editing.onText(value);
+      }}
       onBlur={editing.onCommit}
       onKeyDown={(event) => {
         if (event.key === 'Enter') editing.onCommit();
@@ -140,7 +184,7 @@ function NewRow({ target, columns, editing }: { target: number; columns: GridCol
   return (
     <tr className="new">
       <td className="rn">+</td>
-      {columns.map(({ numeric }, at) => {
+      {columns.map(({ numeric, uuid, picker }, at) => {
         const { value, changed } = editing.cell(target, at);
         const active = editing.active?.target === target && editing.active.column === at;
         const typing = editing.editing?.target === target && editing.editing.column === at ? editing.editing : undefined;
@@ -153,7 +197,11 @@ function NewRow({ target, columns, editing }: { target: number; columns: GridCol
             onClick={() => editing.onActivate(target, at)}
             onDoubleClick={() => editing.onEdit(target, at)}
           >
-            {typing ? <CellInput editing={editing} text={typing.text} invalid={typing.invalid} /> : <Cell value={value} />}
+            {typing ? (
+              <CellInput editing={editing} text={typing.text} invalid={typing.invalid} picker={picker} uuid={uuid} />
+            ) : (
+              <Cell value={value} uuid={uuid} />
+            )}
           </td>
         );
       })}
@@ -309,6 +357,13 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     if (event.button !== 0 || !live) return;
     const found = cellOf(event);
     if (!found) return;
+    // Ctrl/Cmd+click on a foreign key cell opens the row it points at.
+    const clicked = found.col === undefined ? undefined : rowAt(found.row);
+    if ((event.ctrlKey || event.metaKey) && clicked && found.col !== undefined && columns[found.col]?.follows && clicked[found.col] !== null) {
+      event.preventDefault();
+      onFollow?.(clicked, found.col);
+      return;
+    }
     // A row number takes the whole row.
     const whole = found.col === undefined;
     const end = { row: found.row, col: whole ? last.col : found.col! };
@@ -327,13 +382,13 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const onCopy = (event: ClipboardEvent) => {
     if (!active || (event.target as HTMLElement).tagName === 'INPUT') return;
     event.preventDefault();
-    event.clipboardData.setData('text/plain', toTsv(rowAt, active));
+    event.clipboardData.setData('text/plain', toTsv(rowAt, active, columns.map(({ uuid }) => !!uuid)));
   };
 
   const cursorRow = cursor && rowAt(cursor.row);
   const cursorColumn = cursor && columns[cursor.col];
   const shownValue = cursorRow && cursor ? cursorRow[cursor.col] : undefined;
-  const viewed = shownValue === undefined ? undefined : valueView(shownValue);
+  const viewed = shownValue === undefined ? undefined : valueView(shownValue, cursorColumn?.uuid);
 
   const rows = [];
   for (let at = from; at < to; at++) {
@@ -348,6 +403,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         to={inside ? range.toCol : -1}
         cursor={cursor?.row === at ? cursor.col : -1}
         editing={editing}
+        onFollow={cursor?.row === at ? onFollow : undefined}
       />,
     );
   }
@@ -440,6 +496,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                   </button>
                 )}
               </div>
+              {viewed.uuid && <pre aria-label="UUID">{viewed.uuid}</pre>}
               <pre aria-label="Value" className={viewed.kind === 'null' ? 'null' : undefined}>
                 {viewed.text}
               </pre>

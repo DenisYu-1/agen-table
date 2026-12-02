@@ -12,8 +12,8 @@ import { quoteName } from '@agentable/shared/sql';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Item } from '../home.ts';
-import { constraintsOf, followWhere } from '../gridModel.ts';
-import { isBinaryType } from '../gridEdits.ts';
+import { constraintsOf, followWhere, uuidFilter } from '../gridModel.ts';
+import { isBinaryType, isUuidType, pickerOf } from '../gridEdits.ts';
 import { DataGrid, type GridColumn } from './DataGrid.tsx';
 import { GridEditBar } from './GridEditBar.tsx';
 import { ReviewDialog } from './ReviewDialog.tsx';
@@ -81,6 +81,9 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, onPending }
   const [total, setTotal] = useState<GridTotal>();
   const [rowCount, setRowCount] = useState(0);
   const [structure, setStructure] = useState<TableStructure>();
+  /** The UUID columns, for the filter; a ref, so that reading the structure does not read the rows again. */
+  const uuidColumns = useRef<string[]>([]);
+  uuidColumns.current = structure?.columns.filter(({ type }) => isUuidType(type)).map(({ name }) => name) ?? [];
   const [version, setVersion] = useState(0);
   const [editable, setEditable] = useState<GridEditable>();
   const [reviewing, setReviewing] = useState(false);
@@ -102,7 +105,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, onPending }
         ...ref,
         schema,
         table,
-        where: query.where,
+        where: uuidFilter(query.where, uuidColumns.current),
         orderBy: query.orderBy,
         offset,
         limit: PAGE,
@@ -216,9 +219,12 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, onPending }
     const types = new Map(structure?.columns.map(({ name, type }) => [name, type]));
     return columns.map((column): GridColumn => {
       const type = types.get(column.name);
+      const picker = pickerOf(type);
       return {
         ...column,
         ...(type && { type }),
+        ...(isUuidType(type) && { uuid: true }),
+        ...(picker && { picker }),
         constraints: constraintsOf(structure, column.name),
         ...(foreign.has(column.name) && { follows: true }),
         ...(primary.has(column.name) && { primary: true }),
@@ -232,6 +238,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, onPending }
     rowAt,
     editable,
     useMemo(() => marked.map(({ type }) => isBinaryType(type)), [marked]),
+    useMemo(() => marked.map(({ uuid }) => !!uuid), [marked]),
   );
   /** Pending changes are told by row place, so they are asked about before the rows are read again. */
   const [discarding, setDiscarding] = useState<Query>();
@@ -348,7 +355,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, onPending }
           fetchJson={fetchJson}
           connection={ref}
           what={applied.where.trim() ? `filtered ${table}` : table}
-          source={{ schema, table, where: applied.where, orderBy: applied.orderBy }}
+          source={{ schema, table, where: uuidFilter(applied.where, uuidColumns.current), orderBy: applied.orderBy }}
         />
       </div>
       {shown && discarding && (

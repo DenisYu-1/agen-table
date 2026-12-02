@@ -1,5 +1,6 @@
 import type { Engine, ForeignKeyInfo, TableStructure, Value } from '@agentable/shared';
 import { quoteName } from '@agentable/shared/sql';
+import { uuidText } from './gridEdits.ts';
 
 /** A cell of the grid, by the index of its row and of its column. */
 export interface Cell {
@@ -83,19 +84,19 @@ export function selectedRange({ anchor, cursor }: Selection) {
 }
 
 /** A value as it is copied: NULL is nothing, binary is hex. */
-function copied(value: Value | undefined): string {
+function copied(value: Value | undefined, uuid?: boolean): string {
   if (value === null || value === undefined) return '';
-  const text = typeof value === 'string' ? value : `0x${value.hex}`;
+  const text = typeof value === 'string' ? value : ((uuid && uuidText(value)) || `0x${value.hex}`);
   return /[\t\n\r"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
 /** The selected cells as tab-separated lines, which a spreadsheet pastes into cells. */
-export function toTsv(rowAt: (index: number) => Value[] | undefined, selection: Selection): string {
+export function toTsv(rowAt: (index: number) => Value[] | undefined, selection: Selection, uuids: boolean[] = []): string {
   const { fromRow, toRow, fromCol, toCol } = selectedRange(selection);
   const lines: string[] = [];
   for (let row = fromRow; row <= toRow; row++) {
     const cells: string[] = [];
-    for (let col = fromCol; col <= toCol; col++) cells.push(copied(rowAt(row)?.[col]));
+    for (let col = fromCol; col <= toCol; col++) cells.push(copied(rowAt(row)?.[col], uuids[col]));
     lines.push(cells.join('\t'));
   }
   return lines.join('\n');
@@ -106,13 +107,21 @@ export interface ValueView {
   text: string;
   /** The length of binary. */
   bytes?: number;
+  /** Binary of a UUID column, as a UUID. */
+  uuid?: string;
 }
 
 /** What the value panel shows of a value. */
-export function valueView(value: Value): ValueView {
+export function valueView(value: Value, uuid?: boolean): ValueView {
   if (value === null) return { kind: 'null', text: 'NULL' };
   if (typeof value !== 'string') {
-    return { kind: 'binary', text: (value.hex.match(/../g) ?? []).join(' '), bytes: value.hex.length / 2 };
+    const dashed = uuid ? uuidText(value) : undefined;
+    return {
+      kind: 'binary',
+      text: (value.hex.match(/../g) ?? []).join(' '),
+      bytes: value.hex.length / 2,
+      ...(dashed && { uuid: dashed }),
+    };
   }
   if (/^\s*[{[]/.test(value)) {
     try {
@@ -168,4 +177,21 @@ export function followWhere(
     parts.push(`${quoteName(engine, key.references.columns[at]!)} = ${literal(engine, value)}`);
   }
   return parts.join(' AND ');
+}
+
+const UUID_LITERAL = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+/**
+ * A WHERE with the UUIDs written against UUID columns turned into bytes: `id = '…'` becomes `id = X'…'`, which is
+ * what a `BINARY(16)` compares with. Only `=`, `<>`, `!=` and `<=>` straight after the column are read.
+ */
+// ponytail: a regex, not a SQL parser; `IN ('…')` and UUIDs on the left are left as typed.
+export function uuidFilter(where: string, columns: string[]): string {
+  let out = where;
+  for (const name of columns) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const column = `(?:\`${escaped}\`|"${escaped}"|\\b${escaped}\\b)`;
+    out = out.replace(new RegExp(`(${column}\\s*(?:<=>|<>|!=|=)\\s*)'(${UUID_LITERAL})'`, 'gi'), (_, head: string, id: string) => `${head}X'${id.replaceAll('-', '')}'`);
+  }
+  return out;
 }

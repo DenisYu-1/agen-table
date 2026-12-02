@@ -8,6 +8,8 @@ import {
   isDefault,
   NO_CHANGES,
   parseHex,
+  parseUuid,
+  uuidText,
   pendingCount,
   revertAll,
   revertCell,
@@ -31,6 +33,8 @@ export function useGridEditing(
   editable?: GridEditable,
   /** Which columns hold bytes, which are typed as hex. */
   binary: boolean[] = [],
+  /** Which of those are UUID columns, which are typed as UUIDs. */
+  uuid: boolean[] = [],
 ) {
   const [pending, setPending] = useState<Pending>(NO_CHANGES);
   const [active, setActive] = useState<{ target: number; column: number }>();
@@ -43,7 +47,7 @@ export function useGridEditing(
     const { target, column, text, initial } = typing;
     if (text === initial) return setTyping(undefined);
     if (binary[column]) {
-      const bytes = parseHex(text);
+      const bytes = uuid[column] ? parseUuid(text) : parseHex(text);
       if (!bytes) return setTyping({ ...typing, invalid: true });
       setPending((now) => setCell(now, target, column, bytes, readOf(target)));
     } else setPending((now) => setCell(now, target, column, text, readOf(target)));
@@ -62,7 +66,10 @@ export function useGridEditing(
       onEdit: (target, column, read) => {
         const { value } = cellOf(pending, target, column, read);
         setActive({ target, column });
-        const initial = value && typeof value === 'object' && !isDefault(value) ? hexText(value) : textOf(value);
+        const initial =
+          value && typeof value === 'object' && !isDefault(value)
+            ? ((uuid[column] && uuidText(value)) || hexText(value))
+            : textOf(value);
         setTyping({ target, column, text: initial, initial });
       },
       onText: (text) => setTyping((now) => now && { ...now, text, invalid: false }),
@@ -70,7 +77,7 @@ export function useGridEditing(
       onCancel: () => setTyping(undefined),
     };
     // `commit` reads `typing`, which is in the list.
-  }, [editable, pending, active, typing, activate, binary]);
+  }, [editable, pending, active, typing, activate, binary, uuid]);
 
   const onActive = (change: (target: number, column: number) => void) => active && change(active.target, active.column);
   return {
