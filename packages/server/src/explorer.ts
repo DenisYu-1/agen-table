@@ -144,7 +144,8 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
   const sessionOf = (ref: ConnectionRef) => {
     const found = current(keyOf(ref));
     if (!found) throw httpError(409, 'Not connected');
-    return { session: found.session, engine: connectionOf(ref)!.engine };
+    const connection = connectionOf(ref)!;
+    return { session: found.session, engine: connection.engine, readOnly: safetyOf(connection).readOnly };
   };
 
   app.get(API_PATHS.explorer, async (): Promise<ExplorerState> => ({

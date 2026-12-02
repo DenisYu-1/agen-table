@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
-import { byName, hex, oneAtATime, type Driver, type FileTarget } from './driver.ts';
+import { applying, byName, hex, oneAtATime, type Driver, type FileTarget } from './driver.ts';
 import { checkFile } from './file.ts';
 import { cancellable, unreadResult, type Source } from './reading.ts';
 import { explaining, sqlitePlan } from './plan.ts';
@@ -61,6 +61,15 @@ async function run(sql, wanted) {
   // 'changes' still counts an earlier write after a statement that writes no rows.
   return { affected: changed() === before ? 0 : Number(changes) };
 }
+// Rows a statement affected, or answered. Bytes come as { hex }.
+function execute(sql, params) {
+  const statement = database.prepare(sql);
+  const values = params.map((value) => (value && typeof value === 'object' ? Buffer.from(value.hex, 'hex') : value));
+  if (statement.columns().length) return statement.all(...values).length;
+  const before = changed();
+  statement.run(...values);
+  return changed() - before;
+}
 // Every answer says whether a transaction is open.
 const reply = (answer) => process.send({ ...answer, transaction: database?.isTransaction });
 process.on('message', async (message) => {
@@ -80,6 +89,7 @@ process.on('message', async (message) => {
     else {
       release();
       if (message.release) reply({});
+      else if (message.exec) reply({ count: execute(sql, params) });
       else if (whole) reply({ ran: await run(sql, page) });
       else reply({ rows: database.prepare(sql).all(...params) });
     }
@@ -248,6 +258,10 @@ export const sqlite: Driver<FileTarget> = {
 
     return {
       query: (sql) => query(sql),
+      apply: (steps) =>
+        turn(() =>
+          applying(async (sql, params) => (await ask<{ count: number }>({ exec: true, sql, params })).count, steps),
+        ),
       run: (sql, page) => work.work(turn, () => run(sql, page)),
       more: (rows) => work.work(inTurn, () => pages.more(rows)),
       release: () => inTurn(pages.release),

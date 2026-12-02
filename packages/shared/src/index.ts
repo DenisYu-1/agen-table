@@ -57,6 +57,10 @@ export const API_PATHS = {
   explorerCache: '/api/explorer/cache',
   /** `POST` a `GridRequest` answers a `GridPage`: some rows of a table, through the explorer's session. */
   grid: '/api/grid',
+  /** `POST` a `GridEditRequest` answers a `GridEditable`: whether the rows of a table can be changed, and by which key. */
+  gridEdit: '/api/grid/edit',
+  /** `POST` a `GridChangesRequest` answers a `GridChangesResult`: the SQL of the changes, and with `apply` their effect. */
+  gridChanges: '/api/grid/changes',
   /**
    * The Consoles' sessions, one for each Console that has run something. `DELETE <this>?console=<id>` closes one.
    */
@@ -853,6 +857,59 @@ export interface GridPage {
   columns?: ResultColumn[];
   rows?: Value[][];
   total?: GridTotal;
+}
+
+/** The table whose rows are asked about. */
+export type GridEditRequest = ConnectionRef & { schema: string; table: string };
+
+/**
+ * Whether the rows of a table can be changed. Rows are identified by the primary key, else by a unique key
+ * whose columns cannot be NULL. `key` is its columns, in the key's order.
+ */
+export type GridEditable = { editable: true; key: string[] } | { editable: false; reason: string };
+
+/** What a cell is set to: a value, or the column's DEFAULT. */
+export type CellValue = Value | { default: true };
+
+/**
+ * One change to a table, keyed by column name. An update or delete finds its row by the table's key
+ * (`GridEditable.key`, as it was read) and, for an update, by the `original` value of each column it sets, and
+ * it must affect exactly one row. A delete may give `original` too, to match more of the row.
+ */
+export type RowChange =
+  | { kind: 'insert'; values: Record<string, CellValue> }
+  | { kind: 'update'; key: Record<string, Value>; original: Record<string, Value>; set: Record<string, CellValue> }
+  | { kind: 'delete'; key: Record<string, Value>; original?: Record<string, Value> };
+
+/**
+ * Changes to a table, in the order they are made. Without `apply` they are only turned into SQL; with it they
+ * are run in one transaction, all or none.
+ */
+export type GridChangesRequest = ConnectionRef & {
+  schema: string;
+  table: string;
+  changes: RowChange[];
+  apply?: boolean;
+};
+
+/**
+ * Why changes were not applied. `change` is the index of the one at fault, where one is. `changed`: its row is
+ * there but its key or original values no longer match; `vanished`: its row is gone; `invalid`: the change is
+ * not one that can be made; `error`: the database refused it (`message`); `notEditable`: see `GridEditable`.
+ */
+export interface GridChangeFailure {
+  kind: 'changed' | 'vanished' | 'invalid' | 'error' | 'notEditable';
+  message: string;
+  change?: number;
+}
+
+export interface GridChangesResult {
+  /** The statement of each change, in the same order, with the values written in, for the user to review. */
+  statements: string[];
+  /** They all ran and are committed. */
+  applied?: true;
+  /** Nothing was applied. */
+  failure?: GridChangeFailure;
 }
 
 /** One step of a plan, with the steps it takes its rows from. */
