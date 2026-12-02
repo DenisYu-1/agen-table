@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -90,5 +90,48 @@ describe('the grid route', () => {
     expect(attack.body.error).toBeDefined();
     const after = await page(id, { limit: 10 });
     expect(after.body.rows).toHaveLength(3);
+  });
+
+  describe('export', () => {
+    const exportTo = (id: string, change: object) =>
+      call<{ path: string; rows: number; message?: string }>(API_PATHS.export, {
+        id,
+        format: 'csv',
+        source: { schema: 'main', table: 'orders', orderBy: 'id' },
+        ...change,
+      });
+
+    it('writes every row of the table to the file asked for', async () => {
+      const id = await create();
+      await call(API_PATHS.explorer, { id });
+      const path = join(root, 'out', 'orders.csv');
+      const done = await exportTo(id, { path });
+      expect(done.body).toEqual({ path, rows: 3 });
+      expect(readFileSync(path, 'utf8')).toBe('id,item\r\n1,a\r\n2,b\r\n3,c\r\n');
+    });
+
+    it('does not replace a file that is there, nor leave one when the database refuses', async () => {
+      const id = await create();
+      await call(API_PATHS.explorer, { id });
+      const path = join(root, 'there.csv');
+      writeFileSync(path, 'mine');
+      expect((await exportTo(id, { path })).status).toBe(409);
+      expect(readFileSync(path, 'utf8')).toBe('mine');
+      const bad = join(root, 'bad.csv');
+      const refused = await exportTo(id, { path: bad, source: { schema: 'main', table: 'orders', where: 'nope' } });
+      expect(refused.status).toBe(422);
+      expect(refused.body.message).toMatch(/nope/);
+      expect(existsSync(bad)).toBe(false);
+    });
+
+    it('needs an absolute path, a connected Connection, and a statement that only reads', async () => {
+      const id = await create();
+      expect((await exportTo(id, { path: 'relative.csv' })).status).toBe(409);
+      await call(API_PATHS.explorer, { id });
+      expect((await exportTo(id, { path: 'relative.csv' })).status).toBe(400);
+      const write = await exportTo(id, { path: join(root, 'w.csv'), source: { sql: 'DELETE FROM orders' } });
+      expect(write.status).toBe(422);
+      expect(existsSync(join(root, 'w.csv'))).toBe(false);
+    });
   });
 });

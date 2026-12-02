@@ -22,7 +22,7 @@ export type TableRead = Omit<GridRequest, keyof ConnectionRef>;
 const quoted = quoteName;
 
 /** Text as a string literal. MySQL's backslash is an escape, which a doubled one undoes. */
-const literal = (engine: Engine, text: string) =>
+export const literal = (engine: Engine, text: string) =>
   `'${(engine === 'mysql' || engine === 'mariadb' ? text.replaceAll('\\', '\\\\') : text).replaceAll("'", "''")}'`;
 
 /**
@@ -61,13 +61,30 @@ async function totalOf(engine: Engine, session: Session, read: TableRead, from: 
   return guess === undefined ? { count: COUNT_UP_TO, kind: 'atLeast' } : { count: guess, kind: 'estimate' };
 }
 
+type Which = Pick<TableRead, 'schema' | 'table' | 'where' | 'orderBy'>;
+/** What each session is doing for the grid: an export reads on, which a read of a page would end. */
+const turns = new WeakMap<Session, Promise<unknown>>();
+
+/** Runs `work` once what the session was asked before is done. */
+export function exclusively<T>(session: Session, work: () => Promise<T>): Promise<T> {
+  const next = (turns.get(session) ?? Promise.resolve()).then(work, work);
+  turns.set(session, next.catch(() => {}));
+  return next;
+}
+
+const fromOf = (engine: Engine, { schema, table }: Which) => `${quoted(engine, schema)}.${quoted(engine, table)}`;
+
+/** The query for the rows a request means, all of them: the grid reads it a page at a time, an export whole. */
+export const selectOf = (engine: Engine, read: Which) =>
+  `SELECT * FROM ${fromOf(engine, read)}${clause('WHERE', read.where, true)}${clause('ORDER BY', read.orderBy)}`;
+
 /**
  * Reads some rows of a table, as the grid asks. `where` and `orderBy` are the user's own SQL; the names are
  * quoted. What the database refuses is answered as `error`, with the query that was refused.
  */
 export async function readTable(engine: Engine, session: Session, read: TableRead): Promise<GridPage> {
-  const from = `${quoted(engine, read.schema)}.${quoted(engine, read.table)}`;
-  const base = `SELECT * FROM ${from}${clause('WHERE', read.where, true)}${clause('ORDER BY', read.orderBy)}`;
+  const from = fromOf(engine, read);
+  const base = selectOf(engine, read);
   const sql = `${base}\nLIMIT ${read.limit} OFFSET ${read.offset}`;
   let result;
   try {
@@ -109,7 +126,7 @@ export function gridRoutes(app: FastifyInstance, sessionOf: (ref: ConnectionRef)
       const { id, project, ...read } = req.body;
       const { session, engine } = sessionOf({ id, ...(project !== undefined && { project }) });
       if (session.lost()) throw httpError(409, 'Not connected');
-      return readTable(engine, session, read);
+      return exclusively(session, () => readTable(engine, session, read));
     },
   );
 }

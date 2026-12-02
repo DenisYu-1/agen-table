@@ -1,6 +1,8 @@
-import type { PlanNode, RunOutcome } from '@agentable/shared';
+import type { ConnectionRef, PlanNode, RunOutcome } from '@agentable/shared';
 import { useState } from 'react';
+import type { FetchJson } from '../api.ts';
 import { DataGrid } from './DataGrid.tsx';
+import { ExportButton } from './ExportButton.tsx';
 import { PlanTree } from './PlanTree.tsx';
 
 const counted = (rows: number) => `${rows.toLocaleString('en-US')} ${rows === 1 ? 'row' : 'rows'}`;
@@ -25,6 +27,8 @@ export interface Message {
 }
 
 interface Props {
+  /** With these, the result of a statement can be exported. */
+  exporting?: { fetchJson: FetchJson; connection: ConnectionRef };
   running: boolean;
   /** More rows of the last result are on their way. */
   loading: boolean;
@@ -61,7 +65,7 @@ const TABS = ['Result', 'Plan', 'Messages'] as const;
 
 /** The lower part of a Console: what the last run answered, and what has run. */
 export function ResultPane(props: Props) {
-  const { running, loading, onMore, moreFailure, cancelled } = props;
+  const { running, loading, onMore, moreFailure, cancelled, exporting } = props;
   const { outcomes, statements, place, failure, warning, explained, messages } = props;
   // Each time something is sent, this starts afresh.
   const [tab, setTab] = useState<(typeof TABS)[number]>(explained ? 'Plan' : 'Result');
@@ -116,6 +120,14 @@ export function ResultPane(props: Props) {
           </div>
         )}
         <span className="flex-1" />
+        {exporting && tab === 'Result' && error === undefined && outcome && 'rows' in outcome && statements?.[shown] && (
+          <ExportButton
+            fetchJson={exporting.fetchJson}
+            connection={exporting.connection}
+            what="result"
+            source={{ sql: statements[shown] }}
+          />
+        )}
         <span role="status" aria-label="Run status" className="help whitespace-nowrap">
           {status()}
         </span>
