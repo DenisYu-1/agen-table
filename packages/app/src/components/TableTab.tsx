@@ -18,6 +18,8 @@ import { GridEditBar } from './GridEditBar.tsx';
 import { ReviewDialog } from './ReviewDialog.tsx';
 import { useGridEditing } from './useGridEditing.ts';
 import { ExportButton } from './ExportButton.tsx';
+import { DiscardDialog } from './DiscardDialog.tsx';
+import { RefreshCw } from 'lucide-react';
 
 /** One table that is open in a tab. */
 export interface TableTabRef {
@@ -59,10 +61,12 @@ interface Props {
   shown: boolean;
   /** Opens a table, narrowed by `where`. */
   onOpenTable?: (item: Item, schema: string, table: string, where?: string) => void;
+  /** How many changes are pending, each time that changes. */
+  onPending?: (count: number) => void;
 }
 
 /** A table's rows in a grid, with the WHERE and ORDER BY that narrow and order them. */
-export function TableTab({ fetchJson, tab, item, shown, onOpenTable }: Props) {
+export function TableTab({ fetchJson, tab, item, shown, onOpenTable, onPending }: Props) {
   const { connection: ref, schema, table } = tab;
   const engine = item?.connection.engine;
   const first = useMemo<Query>(() => ({ where: tab.where ?? '', orderBy: '' }), [tab.where]);
@@ -228,9 +232,10 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable }: Props) {
     editable,
   );
   /** Pending changes are told by row place, so they are asked about before the rows are read again. */
-  const discards = () => !edits.count || window.confirm(`Discard ${edits.count} pending ${edits.count === 1 ? 'change' : 'changes'}?`);
+  const [discarding, setDiscarding] = useState<Query>();
+  useEffect(() => onPending?.(edits.count), [onPending, edits.count]);
   const reapply = (query: Query) => {
-    if (!discards()) return;
+    if (edits.count) return setDiscarding(query);
     edits.revertAll();
     void apply(query);
   };
@@ -270,7 +275,10 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable }: Props) {
   };
 
   const submit = (event: KeyboardEvent) => {
-    if (event.key === 'Enter') reapply(draft);
+    if (event.key !== 'Enter') return;
+    // The dialog this may open takes the focus: the same key must not press its button.
+    event.preventDefault();
+    reapply(draft);
   };
 
   if (!item) return <p className="help m-3" hidden={!shown}>This connection is gone.</p>;
@@ -303,6 +311,9 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable }: Props) {
         </label>
         <button type="button" className="btn btn-sm" onClick={() => reapply(draft)} disabled={loading}>
           Apply
+        </button>
+        <button type="button" className="btn btn-sm" onClick={() => reapply(applied)} disabled={loading}>
+          <RefreshCw size={12} strokeWidth={1.5} aria-hidden /> Reload
         </button>
       </div>
       <pre aria-label="Query" className="gridsql">
@@ -338,6 +349,18 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable }: Props) {
           source={{ schema, table, where: applied.where, orderBy: applied.orderBy }}
         />
       </div>
+      {shown && discarding && (
+        <DiscardDialog
+          count={edits.count}
+          onKeep={() => setDiscarding(undefined)}
+          onDiscard={() => {
+            const query = discarding;
+            setDiscarding(undefined);
+            edits.revertAll();
+            void apply(query);
+          }}
+        />
+      )}
       {reviewing && engine && (
         <ReviewDialog
           fetchJson={fetchJson}

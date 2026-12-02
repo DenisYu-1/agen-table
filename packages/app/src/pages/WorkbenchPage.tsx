@@ -14,6 +14,7 @@ import { ConnectionSwitcher } from '../components/ConnectionSwitcher.tsx';
 import { ConnectQuestionDialogs } from '../components/ConnectQuestionDialogs.tsx';
 import { ConsoleTabs } from '../components/ConsoleTabs.tsx';
 import { ConsoleView } from '../components/ConsoleView.tsx';
+import { DiscardDialog } from '../components/DiscardDialog.tsx';
 import { TableTab, type TableTabRef } from '../components/TableTab.tsx';
 import { Dialog } from '../components/Dialog.tsx';
 import { TierTag } from '../components/Safety.tsx';
@@ -115,7 +116,12 @@ export function WorkbenchPage(props: Props) {
     setTableShown(tab.id);
     setChosen(keyOf(tab.connection.id, tab.connection.project));
   };
-  const closeTable = (tab: TableTabRef) => {
+  /** How many changes each table tab has pending, by its id. */
+  const [unsaved, setUnsaved] = useState<Record<string, number>>({});
+  const [discarding, setDiscarding] = useState<TableTabRef>();
+  const closeTable = (tab: TableTabRef, agreed = false) => {
+    if (unsaved[tab.id] && !agreed) return setDiscarding(tab);
+    setDiscarding(undefined);
     const left = tables.filter(({ id }) => id !== tab.id);
     setTables(left);
     if (tableShown === tab.id) {
@@ -128,9 +134,14 @@ export function WorkbenchPage(props: Props) {
   const [versions, setVersions] = useState<Record<string, string>>({});
   const itemOf = ({ connection }: ConsoleTab) =>
     items.find(({ key }) => key === keyOf(connection.id, connection.project));
+  /** A new Console shows, over a table tab that was on screen. */
+  const openConsole: typeof consoles.open = (...args) => {
+    setTableShown(undefined);
+    return consoles.open(...args);
+  };
   const newConsole =
     consoles.loaded && current
-      ? () => consoles.open(refOf(current))
+      ? () => openConsole(refOf(current))
       : undefined;
   /** A Saved query says nothing of where to run it: it opens on the current Connection. */
   const openSaved =
@@ -138,7 +149,7 @@ export function WorkbenchPage(props: Props) {
       ? (query: SavedQueryRef) => {
           setOpenFailure(undefined);
           readSavedQuery(fetchJson, query).then(
-            ({ text }) => consoles.open(refOf(current), text, query),
+            ({ text }) => openConsole(refOf(current), text, query),
             (error) => {
               setOpenFailure(errorText(error));
               // Where it is said, if Go to was asked with that panel put away.
@@ -155,7 +166,7 @@ export function WorkbenchPage(props: Props) {
     setOpenFailure(undefined);
     readHistoryEntry(fetchJson, id).then(
       ({ sql }) => {
-        consoles.open(on, sql);
+        openConsole(on, sql);
         setChosen(keyOf(on.id, on.project));
       },
       (error) => {
@@ -438,6 +449,7 @@ export function WorkbenchPage(props: Props) {
               item={tableItemOf(tab)}
               shown={shown && tab === activeTable}
               onOpenTable={openTable}
+              onPending={(count) => setUnsaved((now) => (now[tab.id] === count ? now : { ...now, [tab.id]: count }))}
             />
           ))}
           {consoles.loaded && !consoles.tabs.length && !tables.length && (
@@ -506,6 +518,14 @@ export function WorkbenchPage(props: Props) {
             </div>
           </div>
         </Dialog>
+      )}
+
+      {shown && discarding && (
+        <DiscardDialog
+          count={unsaved[discarding.id] ?? 0}
+          onKeep={() => setDiscarding(undefined)}
+          onDiscard={() => closeTable(discarding, true)}
+        />
       )}
 
       {shown && closing && (

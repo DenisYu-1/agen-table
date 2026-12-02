@@ -96,8 +96,6 @@ for (const engine of ENGINES) {
 
     // A Console result.
     await button(page, 'New console tab').click();
-    // A table tab stays on screen until the Console's tab is chosen.
-    await page.getByRole('tab').first().click();
     await editor(page).fill(`SELECT id FROM ${TABLE} WHERE id <= 3 ORDER BY id`);
     await editor(page).press('ControlOrMeta+Enter');
     await expect(page.getByRole('table', { name: 'Result' })).toBeVisible();
