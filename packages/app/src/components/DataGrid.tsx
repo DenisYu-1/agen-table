@@ -98,7 +98,7 @@ const Row = memo(function Row({
       {columns.map(({ numeric, uuid, picker, follows }, at) => {
         const selected = at >= from && at <= to;
         const { value, changed } = editing && row ? editing.cell(index, at, row) : { value: row?.[at], changed: false };
-        const className = [numeric && 'num', selected && 'sel', at === cursor && 'cur', changed && 'chg'].filter(Boolean).join(' ');
+        const className = [numeric && 'num', selected && 'sel', at === cursor && 'cur', follows && 'fk', changed && 'chg'].filter(Boolean).join(' ');
         const typing = editing?.editing?.target === index && editing.editing.column === at ? editing.editing : undefined;
         return (
           <td
@@ -238,6 +238,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const [view, setView] = useState({ top: 0, height: GUESSED_HEIGHT });
   const [selection, setSelection] = useState<Selection>();
   const [panel, setPanel] = useState(false);
+  /** The cursor was put by the mouse. */
+  const byMouse = useRef(false);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -284,6 +286,11 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   useEffect(() => {
     const element = scroller.current;
     if (!element || !cursor) return;
+    // A click selects the cell where it is; only keys bring a cell into view.
+    if (byMouse.current) {
+      byMouse.current = false;
+      return;
+    }
     const cell = element.querySelector<HTMLElement>(`td[data-r="${cursor.row}"][data-c="${cursor.col}"]`);
     if (!cell) return;
     if (cell.offsetLeft < element.scrollLeft) element.scrollLeft = cell.offsetLeft;
@@ -357,6 +364,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     if (event.button !== 0 || !live) return;
     const found = cellOf(event);
     if (!found) return;
+    byMouse.current = true;
     // Ctrl/Cmd+click on a foreign key cell opens the row it points at.
     const clicked = found.col === undefined ? undefined : rowAt(found.row);
     if ((event.ctrlKey || event.metaKey) && clicked && found.col !== undefined && columns[found.col]?.follows && clicked[found.col] !== null) {
