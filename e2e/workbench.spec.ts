@@ -30,6 +30,12 @@ async function openWorkbench(page: Page, server: TestServer) {
   await page.getByRole('button', { name: 'Workbench', exact: true }).click();
 }
 
+/** Opens or closes a table's parts: a double click on the table opens its rows instead. */
+async function toggle(page: Page, name: string) {
+  await item(page, name).focus();
+  await page.keyboard.press('Enter');
+}
+
 const switcher = (page: Page) => button(page, 'Switch connection');
 const statusbar = (page: Page) => page.getByRole('contentinfo');
 
@@ -247,7 +253,7 @@ for (const engine of ENGINES) {
     const described = (name: string, meta: string | RegExp) =>
       expect(item(page, name)).toHaveAccessibleDescription(meta);
 
-    await item(page, 'wbo_items').dblclick();
+    await toggle(page, 'wbo_items');
     await expect(item(page, 'columns')).toHaveAttribute('aria-expanded', 'true');
     await described('code', /varchar\(20\) · null|character varying\(20\) · null/i);
     for (const folder of ['keys', 'foreign keys', 'indexes', 'checks', 'triggers']) {
@@ -261,7 +267,7 @@ for (const engine of ENGINES) {
     await described('wbo_by_parent', /\(parent_id, code\)$/);
     await described('wbo_positive', /id.*> ?0/);
     await described('wbo_audit', 'AFTER UPDATE');
-    await item(page, 'wbo_items').dblclick();
+    await toggle(page, 'wbo_items');
     await expect(item(page, 'columns')).toBeHidden();
 
     await item(page, 'views').dblclick();
@@ -314,7 +320,7 @@ test('what may not be listed is said in place, and the rest of the tree works', 
     await expect(page.getByRole('alert')).toHaveCount(0);
     await item(page, 'users & grants').dblclick();
     await expect(page.getByRole('alert').filter({ hasText: 'SELECT command denied' })).toBeVisible();
-    await item(page, TABLE).dblclick();
+    await toggle(page, TABLE);
     await expect(item(page, 'columns')).toBeVisible();
     await expect(item(page, 'id')).toBeVisible();
   } finally {
@@ -356,7 +362,7 @@ for (const engine of ENGINES) {
     await expect(ddl(page)).toContainText(/CREATE TABLE .*wbo_items/);
     await expect(ddl(page)).toContainText('wbo_parent');
 
-    await item(page, 'wbo_items').dblclick();
+    await toggle(page, 'wbo_items');
     await item(page, 'code').click();
     await expect(details(page).getByRole('heading', { name: 'wbo_items.code' })).toBeVisible();
     await expect(details(page)).toContainText('UNIQUE');

@@ -1,9 +1,7 @@
-import type { PlanNode, ResultColumn, RunOutcome, Value } from '@agentable/shared';
-import { memo, useState } from 'react';
+import type { PlanNode, RunOutcome } from '@agentable/shared';
+import { useState } from 'react';
+import { DataGrid } from './DataGrid.tsx';
 import { PlanTree } from './PlanTree.tsx';
-
-/** A value longer than this is cut on screen: a cell shows one line of it anyway. */
-const SHOWN = 1000;
 
 const counted = (rows: number) => `${rows.toLocaleString('en-US')} ${rows === 1 ? 'row' : 'rows'}`;
 
@@ -19,26 +17,6 @@ export function summary(outcome: RunOutcome): string {
           : `${counted(outcome.affected)} affected`;
   return `${said} · ${outcome.ms} ms`;
 }
-
-function Cell({ value }: { value: Value }) {
-  if (value === null) return <span className="null">NULL</span>;
-  const text = typeof value === 'string' ? value : `0x${value.hex}`;
-  return text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text;
-}
-
-/** A row of a result. Memoized: the rows already shown are not drawn again as more arrive. */
-const Row = memo(function Row({ row, number, columns }: { row: Value[]; number: number; columns: ResultColumn[] }) {
-  return (
-    <tr>
-      <td className="rn">{number}</td>
-      {row.map((value, at) => (
-        <td key={at} className={columns[at]!.numeric ? 'num' : undefined}>
-          <Cell value={value} />
-        </td>
-      ))}
-    </tr>
-  );
-});
 
 /** One line of what ran. */
 export interface Message {
@@ -152,7 +130,7 @@ export function ResultPane(props: Props) {
           ))}
         </div>
       )}
-      <div className="min-h-0 flex-1 overflow-auto" hidden={tab === 'Messages'}>
+      <div className="flex min-h-0 flex-1 flex-col overflow-auto" hidden={tab === 'Messages'}>
         {warning && <p className="banner-warn m-2">{warning}</p>}
         {error !== undefined && (
           <p role="alert" className="banner-danger m-2 whitespace-pre-wrap font-mono">
@@ -166,27 +144,16 @@ export function ResultPane(props: Props) {
             !explained && <p className="help m-2">Explain shows the plan of the statement under the cursor.</p>
           ))}
         {tab === 'Result' && error === undefined && outcome && 'rows' in outcome && (
-          <table key={shown} className="dg" aria-label="Result">
-            <thead>
-              <tr>
-                <th className="rn" aria-label="Row" />
-                {outcome.columns.map(({ name, numeric }, at) => (
-                  // Two columns may have one name.
-                  <th key={at} className={numeric ? 'num' : undefined}>
-                    {name}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {outcome.rows.map((row, at) => (
-                <Row key={at} row={row} number={at + 1} columns={outcome.columns} />
-              ))}
-            </tbody>
-          </table>
+          <DataGrid
+            key={shown}
+            label="Result"
+            columns={outcome.columns}
+            rowCount={outcome.rows.length}
+            rowAt={(at) => outcome.rows[at]}
+          />
         )}
         {tab === 'Result' && error === undefined && outcome && 'rows' in outcome && outcome.more && (
-          <div className="flex items-center gap-2 p-2">
+          <div className="flex flex-none items-center gap-2 p-2">
             {!last ? (
               <span className="help">More rows are unread. Run this statement alone to read the rest.</span>
             ) : moreFailure === undefined ? (

@@ -140,6 +140,13 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
   });
   const refIn = ({ id, project }: ConnectionRef): ConnectionRef => ({ id, ...(project !== undefined && { project }) });
 
+  /** The session of a connected Connection, and its Engine. */
+  const sessionOf = (ref: ConnectionRef) => {
+    const found = current(keyOf(ref));
+    if (!found) throw httpError(409, 'Not connected');
+    return { session: found.session, engine: connectionOf(ref)!.engine };
+  };
+
   app.get(API_PATHS.explorer, async (): Promise<ExplorerState> => ({
     connected: [...open.keys()].flatMap((key) => current(key)?.connected ?? []),
   }));
@@ -230,4 +237,5 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
       }));
     },
   );
+  return { sessionOf };
 }

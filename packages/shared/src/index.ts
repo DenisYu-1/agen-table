@@ -55,6 +55,8 @@ export const API_PATHS = {
   explorerDdl: '/api/explorer/ddl',
   /** `DELETE` forgets what was introspected through every explorer session; it is read again when asked for. */
   explorerCache: '/api/explorer/cache',
+  /** `POST` a `GridRequest` answers a `GridPage`: some rows of a table, through the explorer's session. */
+  grid: '/api/grid',
   /**
    * The Consoles' sessions, one for each Console that has run something. `DELETE <this>?console=<id>` closes one.
    */
@@ -819,6 +821,38 @@ export interface ConsoleMoreResult extends ConsoleTransaction {
   rows: Value[][];
   more?: true;
   ms: number;
+}
+
+/** How many rows of a table the grid asks for at a time, at most. */
+export const GRID_PAGE_MAX = 1000;
+
+/** Some rows of a table. `where` and `orderBy` are SQL as the user wrote it, without the keywords. */
+export type GridRequest = ConnectionRef & {
+  schema: string;
+  table: string;
+  where?: string;
+  orderBy?: string;
+  offset: number;
+  limit: number;
+  /** Also count the rows. */
+  count?: boolean;
+};
+
+/** How many rows the table or its filter has, and how sure that is. */
+export interface GridTotal {
+  count: number;
+  /** `exact`; `estimate` is the Engine's own figure; `atLeast`: counting stopped here. */
+  kind: 'exact' | 'estimate' | 'atLeast';
+}
+
+export interface GridPage {
+  /** The query this page was read with, written for the user to read. */
+  sql: string;
+  /** The database's message when it refused the query. Without rows, the grid keeps those it has. */
+  error?: string;
+  columns?: ResultColumn[];
+  rows?: Value[][];
+  total?: GridTotal;
 }
 
 /** One step of a plan, with the steps it takes its rows from. */

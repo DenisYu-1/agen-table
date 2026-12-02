@@ -94,12 +94,15 @@ test('loads a large result in pages, saying that more rows are unread', async ({
   await openConsole(page, request, server, 'postgresql', databases);
   await run(page, NUMBERED, 'postgresql', databases);
   await expect(status(page)).toHaveText(/^500 rows, more unread · \d+ ms$/);
-  await expect(numbers(page)).toHaveCount(500);
+  // Only the rows in view are drawn.
+  await expect(numbers(page).first()).toHaveText('1');
+  expect(await numbers(page).count()).toBeLessThan(500);
 
   await button(page, 'Load more rows').click();
   await expect(status(page)).toHaveText(/^1,000 rows, more unread · \d+ ms$/);
   await button(page, 'Load more rows').click();
   await expect(status(page)).toHaveText(/^1,200 rows · \d+ ms$/);
+  await page.getByRole('table', { name: 'Result' }).locator('xpath=..').evaluate((box) => box.scrollTo(0, box.scrollHeight));
   await expect(numbers(page).last()).toHaveText('1200');
   await expect(button(page, 'Load more rows')).toBeHidden();
 });
@@ -129,5 +132,5 @@ test('reads on only the last result, and says so when it can no longer be', asyn
   await button(page, 'Load more rows').click();
   await expect(page.getByText(/no longer being read/)).toBeVisible();
   await expect(button(page, 'Load more rows')).toBeHidden();
-  await expect(numbers(page)).toHaveCount(500);
+  await expect(status(page)).toHaveText(/^500 rows, more unread/);
 });
