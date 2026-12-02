@@ -2,8 +2,9 @@
  * Changing a table's indexes (not its keys): the form's rows, the changes they make, and their SQL for an Engine.
  * Same shape as `schemaChanges.ts` for columns; later formats take the same `IndexChange` list.
  */
-import type { Engine, IndexInfo } from './index.ts';
+import type { Engine, IndexInfo, TableStructure } from './index.ts';
 import { columnSql, type ColumnChange } from './schemaChanges.ts';
+import { sqliteSql } from './sqliteRebuild.ts';
 import { quoteName } from './sql.ts';
 
 /** An index as the form holds it. */
@@ -79,8 +80,14 @@ const statementOf = (engine: Engine, { schema, table }: { schema: string; table:
 };
 
 /** The statements that make the changes to a table's indexes, in the order given. */
-export function indexSql(engine: Engine, table: { schema: string; table: string }, changes: readonly IndexChange[]): string[] {
-  if (engine === 'sqlite') throw new Error('Changing the indexes of an SQLite table is not supported yet');
+export function indexSql(
+  engine: Engine,
+  table: { schema: string; table: string },
+  changes: readonly IndexChange[],
+  /** What the table was read as; SQLite needs it, to remake a renamed index. */
+  structure?: TableStructure,
+): string[] {
+  if (engine === 'sqlite') return sqliteSql(table, [], changes, structure);
   return changes.map((change) => statementOf(engine, table, change));
 }
 
@@ -93,7 +100,10 @@ export function schemaSql(
   table: { schema: string; table: string },
   columns: readonly ColumnChange[],
   indexes: readonly IndexChange[],
+  /** What the table was read as; SQLite needs it, to rebuild the table. */
+  structure?: TableStructure,
 ): string[] {
+  if (engine === 'sqlite') return sqliteSql(table, columns, indexes, structure);
   const added = indexes.filter(({ kind }) => kind === 'add');
   return [
     ...indexSql(engine, table, indexes.filter(({ kind }) => kind !== 'add')),

@@ -259,9 +259,20 @@ export const sqlite: Driver<FileTarget> = {
     return {
       query: (sql) => query(sql),
       apply: (steps) =>
-        turn(() =>
-          applying(async (sql, params) => (await ask<{ count: number }>({ exec: true, sql, params })).count, steps),
-        ),
+        turn(async () => {
+          const exec = async (sql: string, params: Value[]) => (await ask<{ count: number }>({ exec: true, sql, params })).count;
+          // A table rebuild starts by turning foreign keys off, which SQLite does not do inside a transaction;
+          // dropping the old table must not act on the rows that refer to it.
+          const off = /^\s*PRAGMA\s+foreign_keys\s*=\s*OFF\s*;?\s*$/i.test(steps[0]?.sql ?? '');
+          if (!off) return applying(exec, steps);
+          await exec('PRAGMA foreign_keys = OFF', []);
+          try {
+            const applied = await applying(exec, steps.slice(1));
+            return applied.done ? applied : { ...applied, at: applied.at + 1 };
+          } finally {
+            await exec('PRAGMA foreign_keys = ON', []).catch(() => 0);
+          }
+        }),
       run: (sql, page) => work.work(turn, () => run(sql, page)),
       more: (rows) => work.work(inTurn, () => pages.more(rows)),
       release: () => inTurn(pages.release),

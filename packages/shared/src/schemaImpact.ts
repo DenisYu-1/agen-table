@@ -2,9 +2,10 @@
  * What applying schema changes does to the table, per Engine: whether it is rebuilt, whether it is locked, and
  * whether data may be lost. Pure, from the same change lists the SQL is made from.
  */
-import type { Engine } from './index.ts';
+import type { Engine, TableStructure } from './index.ts';
 import type { IndexChange } from './indexChanges.ts';
 import type { ColumnChange, ColumnDraft } from './schemaChanges.ts';
+import { rebuilds } from './sqliteRebuild.ts';
 
 export interface Impact {
   /** `rebuild`: the table's rows are copied. `lock`: writes wait while it runs. `data-loss`: values may be lost or refused. */
@@ -92,13 +93,18 @@ const changed = (engine: Engine, name: string, from: ColumnDraft, to: ColumnDraf
   return out;
 };
 
-const columnImpacts = (engine: Engine, change: ColumnChange): Impact[] => {
+const columnImpacts = (engine: Engine, change: ColumnChange, structure?: TableStructure): Impact[] => {
   switch (change.kind) {
+    case 'add':
+      // SQLite cannot ALTER in a NOT NULL column without a default: the table is rebuilt.
+      return engine === 'sqlite' && rebuilds(engine, [change], structure)
+        ? [{ kind: 'rebuild', subject: change.column.name, message: `Adding ${change.column.name} rebuilds the table.` }]
+        : [];
     case 'drop':
       return [
-        ...(engine !== 'postgresql'
-          ? [{ kind: 'rebuild' as const, subject: change.name, message: `Dropping ${change.name} rebuilds the table.` }]
-          : []),
+        ...(engine === 'postgresql' || (engine === 'sqlite' && structure !== undefined && !rebuilds(engine, [change], structure))
+          ? []
+          : [{ kind: 'rebuild' as const, subject: change.name, message: `Dropping ${change.name} rebuilds the table.` }]),
         { kind: 'data-loss', subject: change.name, message: `Dropping ${change.name} deletes its values in every row.` },
       ];
     case 'change':
@@ -109,9 +115,15 @@ const columnImpacts = (engine: Engine, change: ColumnChange): Impact[] => {
 };
 
 /** The impact of the changes on one Engine, column changes first. */
-export function impactOf(engine: Engine, columns: readonly ColumnChange[], indexes: readonly IndexChange[]): Impact[] {
+export function impactOf(
+  engine: Engine,
+  columns: readonly ColumnChange[],
+  indexes: readonly IndexChange[],
+  /** With it, SQLite says a rebuild only for the changes it cannot make with `ALTER TABLE`. */
+  structure?: TableStructure,
+): Impact[] {
   return [
-    ...columns.flatMap((change) => columnImpacts(engine, change)),
+    ...columns.flatMap((change) => columnImpacts(engine, change, structure)),
     ...indexes.flatMap((change): Impact[] =>
       change.kind === 'add' && engine === 'postgresql'
         ? [{ kind: 'lock', subject: change.index.name, message: `Creating ${change.index.name} blocks writes to the table while it is built.` }]

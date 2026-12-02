@@ -70,4 +70,13 @@ describe('the impact of schema changes', () => {
     expect(kinds('sqlite', [{ kind: 'rename', from: 'a', to: 'b' }])).toEqual([]);
     expect(kinds('sqlite', [{ kind: 'add', column: col('integer') }])).toEqual([]);
   });
+
+  it('with the structure, says an SQLite rebuild only for what ALTER TABLE cannot do', () => {
+    const structure = { columns: [], keys: [], foreignKeys: [], indexes: [], checks: [], triggers: [] };
+    const used = { ...structure, indexes: [{ name: 'i', columns: ['x'] }] } as unknown as Parameters<typeof impactOf>[3];
+    const drop: ColumnChange[] = [{ kind: 'drop', name: 'x' }];
+    expect(impactOf('sqlite', drop, [], structure).map(({ kind }) => kind)).toEqual(['data-loss']);
+    expect(impactOf('sqlite', drop, [], used).map(({ kind }) => kind)).toEqual(['rebuild', 'data-loss']);
+    expect(impactOf('sqlite', [{ kind: 'add', column: col('integer', false) }], [], structure).map(({ kind }) => kind)).toEqual(['rebuild']);
+  });
 });
