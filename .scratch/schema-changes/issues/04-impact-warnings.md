@@ -1,6 +1,6 @@
 # 04: Impact warnings
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/schema-changes/spec.md` (story 2).
 
@@ -8,6 +8,6 @@ Spec: `.scratch/schema-changes/spec.md` (story 2).
 
 **Blocked by:** 01, 03.
 
-- [ ] Preview lists impact per change, per Engine
-- [ ] Data-loss changes require an extra confirmation to apply
-- [ ] Tests cover each impact kind
+- [x] Preview lists impact per change, per Engine
+- [x] Data-loss changes require an extra confirmation to apply
+- [x] Tests cover each impact kind

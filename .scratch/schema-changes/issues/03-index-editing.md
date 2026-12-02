@@ -1,6 +1,6 @@
 # 03: Index editing
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/schema-changes/spec.md` (story 1).
 
@@ -8,6 +8,6 @@ Spec: `.scratch/schema-changes/spec.md` (story 1).
 
 **Blocked by:** 01.
 
-- [ ] Add (unique, multi-column), rename and remove index
-- [ ] Pending marks, discard and preview work as for columns
-- [ ] Applying (after 02) works per Engine
+- [x] Add (unique, multi-column), rename and remove index
+- [x] Pending marks, discard and preview work as for columns
+- [x] Applying (after 02) works per Engine

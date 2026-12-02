@@ -1,6 +1,6 @@
 # 06: Plain SQL file in the Project
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/schema-changes/spec.md` (story 3).
 
@@ -8,7 +8,7 @@ Spec: `.scratch/schema-changes/spec.md` (story 3).
 
 **Blocked by:** 02.
 
-- [ ] Folder and filename pattern (with timestamp/sequence tokens) are set and remembered per Project
-- [ ] Preview shows the resolved path; file is created on confirm
-- [ ] Existing file is never overwritten
-- [ ] Tests cover patterns and path safety (stays inside the Project)
+- [x] Folder and filename pattern (with timestamp/sequence tokens) are set and remembered per Project
+- [x] Preview shows the resolved path; file is created on confirm
+- [x] Existing file is never overwritten
+- [x] Tests cover patterns and path safety (stays inside the Project)

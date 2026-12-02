@@ -1,6 +1,6 @@
 # 01: Edit columns, see pending SQL
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/schema-changes/spec.md` (story 1).
 
@@ -8,7 +8,7 @@ Spec: `.scratch/schema-changes/spec.md` (story 1).
 
 **Blocked by:** None (can start immediately).
 
-- [ ] Add, rename, change type/null/default and remove column, each marked as pending
-- [ ] Each pending change can be discarded; discard all resets the form
-- [ ] Preview shows correct SQL per Engine
-- [ ] Per-Engine tests cover each column change kind
+- [x] Add, rename, change type/null/default and remove column, each marked as pending
+- [x] Each pending change can be discarded; discard all resets the form
+- [x] Preview shows correct SQL per Engine
+- [x] Per-Engine tests cover each column change kind
