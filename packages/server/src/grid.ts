@@ -22,7 +22,7 @@ export type TableRead = Omit<GridRequest, keyof ConnectionRef>;
 const quoted = quoteName;
 
 /** Text as a string literal. MySQL's backslash is an escape, which a doubled one undoes. */
-const literal = (engine: Engine, text: string) =>
+export const literal = (engine: Engine, text: string) =>
   `'${(engine === 'mysql' || engine === 'mariadb' ? text.replaceAll('\\', '\\\\') : text).replaceAll("'", "''")}'`;
 
 /**
