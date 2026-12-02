@@ -137,9 +137,12 @@ for (const engine of ENGINES) {
     // A NULL points at nothing.
     await cell(page, 1, 3).click();
     await expect(cell(page, 1, 3).getByRole('button', { name: 'Follow foreign key' })).toHaveCount(0);
-    // Only the selected cell shows it.
+    // Only the selected cell shows it, and the one the mouse is over.
     await cell(page, 0, 3).click();
-    await expect(cell(page, 2, 3).getByRole('button', { name: 'Follow foreign key' })).toHaveCount(0);
+    await expect(cell(page, 2, 3).getByRole('button', { name: 'Follow foreign key' })).toBeHidden();
+    await cell(page, 2, 3).hover();
+    await expect(cell(page, 2, 3).getByRole('button', { name: 'Follow foreign key' })).toBeVisible();
+    await cell(page, 0, 3).hover();
     await cell(page, 0, 3).getByRole('button', { name: 'Follow foreign key' }).click();
     const followed = page.getByRole('region', { name: `Table ${PARENTS}` });
     await expect(followed.getByLabel('WHERE')).toHaveValue(/id.* = '2'/);

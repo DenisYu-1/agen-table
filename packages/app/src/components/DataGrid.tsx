@@ -2,6 +2,7 @@ import type { CellValue, Value } from '@agentable/shared';
 import { ArrowDown, ArrowUp, KeyRound, Link2, PanelBottom } from 'lucide-react';
 import {
   memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -86,7 +87,7 @@ const Row = memo(function Row({
   to: number;
   /** The column of the cursor, or -1 where the cursor is in another row. */
   cursor: number;
-  /** Only the row of the cursor has it: it is for the cursor's cell. */
+  /** Shown on the cursor's cell, and on the one the mouse is over. */
   onFollow?: (row: Value[], column: number) => void;
 }) {
   const deleted = editing?.deleted(index);
@@ -115,7 +116,7 @@ const Row = memo(function Row({
             ) : row ? (
               <>
                 <Cell value={value} uuid={uuid} />
-                {at === cursor && follows && onFollow && row[at] !== null && (
+                {follows && onFollow && row[at] !== null && (
                   <button
                     type="button"
                     className="fk-go"
@@ -240,6 +241,10 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const [panel, setPanel] = useState(false);
   /** The cursor was put by the mouse. */
   const byMouse = useRef(false);
+  // Stable, so that rows already drawn are not drawn again when the parent is.
+  const followed = useRef(onFollow);
+  followed.current = onFollow;
+  const follow = useCallback((row: Value[], column: number) => followed.current?.(row, column), []);
 
   useLayoutEffect(() => {
     const element = scroller.current;
@@ -411,7 +416,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         to={inside ? range.toCol : -1}
         cursor={cursor?.row === at ? cursor.col : -1}
         editing={editing}
-        onFollow={cursor?.row === at ? onFollow : undefined}
+        onFollow={onFollow && follow}
       />,
     );
   }
