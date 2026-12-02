@@ -1,6 +1,6 @@
 # 08: Doctrine Migration
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/schema-changes/spec.md` (story 4).
 
@@ -8,6 +8,6 @@ Spec: `.scratch/schema-changes/spec.md` (story 4).
 
 **Blocked by:** 07.
 
-- [ ] Doctrine Migration generated for all change kinds
-- [ ] No change to the interface or the form was needed
-- [ ] Down step follows the decision from 07
+- [x] Doctrine Migration generated for all change kinds
+- [x] No change to the interface or the form was needed
+- [x] Down step follows the decision from 07
