@@ -40,6 +40,7 @@ import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
 import { schemaRoutes } from './schemaApply.ts';
+import { schemaFileRoutes } from './schemaFile.ts';
 import { savedQueryRoutes } from './savedQueries.ts';
 import { sessionsFor } from './openSession.ts';
 import { openSample } from './sample.ts';
@@ -339,6 +340,7 @@ export function createHandler(options: HandlerOptions): Handler {
   exportRoutes(app, homeDir, sessionOf);
   changeRoutes(app, sessionOf);
   schemaRoutes(app, sessionOf);
+  schemaFileRoutes(app, { settingsFile: join(dataDir, 'sql-files.json'), projects });
   const history = historyIn(dataDir);
   historyRoutes(app, history);
   consoleRoutes(app, { sessions, connectionOf, answersIn }, history);
