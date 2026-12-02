@@ -1,6 +1,7 @@
-/** Edit form's "Create file": the previewed SQL as a plain SQL file in the Project, where and as named by the user. */
+/** Edit form's "Create file": the previewed change as a file in the Project (plain SQL, a Migration), where and as named by the user. */
 import { API_PATHS } from '@agentable/shared';
-import { DEFAULT_SQL_FILE, type SqlFileRequest, type SqlFileResult, type SqlFileSettings } from '@agentable/shared/sqlFile';
+import type { SchemaChange } from '@agentable/shared/schemaDown';
+import { DEFAULT_FORMAT, FILE_FORMATS, type FileFormat, type SqlFileRequest, type SqlFileResult, type SqlFileSettings } from '@agentable/shared/sqlFile';
 import { useEffect, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 
@@ -9,13 +10,17 @@ export function CreateSqlFile({
   project,
   table,
   statements,
+  change,
 }: {
   fetchJson: FetchJson;
   /** The Project the Connection is in; a Personal connection has none, so no file goes anywhere. */
   project?: string;
   table: string;
   statements: string[];
+  /** The change as data; the formats that undo it (Migrations) are made from it. */
+  change?: SchemaChange;
 }) {
+  const [format, setFormat] = useState<FileFormat>(DEFAULT_FORMAT);
   const [settings, setSettings] = useState<SqlFileSettings>();
   const [where, setWhere] = useState<SqlFileResult>();
   const [done, setDone] = useState<string>();
@@ -25,17 +30,19 @@ export function CreateSqlFile({
   useEffect(() => {
     if (project === undefined) return;
     let current = true;
-    (fetchJson(`${API_PATHS.schemaFile}?project=${encodeURIComponent(project)}`) as Promise<SqlFileSettings>).then(
+    // Each format has its own folder and pattern, so the form waits for the ones of the format.
+    setSettings(undefined);
+    (fetchJson(`${API_PATHS.schemaFile}?project=${encodeURIComponent(project)}&format=${format}`) as Promise<SqlFileSettings>).then(
       (found) => current && setSettings(found),
-      () => current && setSettings(DEFAULT_SQL_FILE),
+      () => current && setSettings({ folder: '', pattern: '' }),
     );
     return () => {
       current = false;
     };
-  }, [fetchJson, project]);
+  }, [fetchJson, project, format]);
 
   const request = (create?: true): SqlFileRequest | undefined =>
-    project === undefined || !settings ? undefined : { project, table, statements, ...settings, ...(create && { create }) };
+    project === undefined || !settings ? undefined : { project, table, statements, format, ...(change && { change }), ...settings, ...(create && { create }) };
 
   // Where the file would go, as the folder, the pattern and the statements stand.
   const sent = JSON.stringify(request());
@@ -76,8 +83,20 @@ export function CreateSqlFile({
   const shown = problem ?? where?.problem;
   const edit = (change: Partial<SqlFileSettings>) => settings && setSettings({ ...settings, ...change });
   return (
-    <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0" aria-label="SQL file">
-      <span className="cap">SQL file in the Project</span>
+    <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0" aria-label="File">
+      <span className="cap">File in the Project</span>
+      <select
+        className="input"
+        aria-label="Format"
+        value={format}
+        onChange={(event) => setFormat(event.target.value as FileFormat)}
+      >
+        {FILE_FORMATS.map(({ id, label }) => (
+          <option key={id} value={id}>
+            {label}
+          </option>
+        ))}
+      </select>
       <div className="flex gap-1.5">
         <input
           className="input mono flex-1"
@@ -90,7 +109,7 @@ export function CreateSqlFile({
         <input
           className="input mono flex-1"
           aria-label="Filename pattern"
-          placeholder="{timestamp}_{name}.sql"
+          placeholder="{timestamp}_{name}"
           title="Tokens: {timestamp} {date} {sequence} {sequence:6} {name}"
           value={settings?.pattern ?? ''}
           disabled={!settings}

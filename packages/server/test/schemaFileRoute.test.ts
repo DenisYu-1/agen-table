@@ -128,6 +128,44 @@ describe('the plain SQL file route', () => {
     expect((await ask({ project: join(root, 'other') })).status).toBe(404);
   });
 
+  describe('as a Laravel Migration', () => {
+    const change = {
+      engine: 'postgresql',
+      schema: 'shop',
+      table: 'orders',
+      columns: [{ kind: 'drop', name: 'old' }],
+      indexes: [],
+      before: { columns: [{ name: 'old', type: 'integer', nullable: true }], indexes: [] },
+    };
+    const laravel = (more: Record<string, unknown> = {}) =>
+      ask({ format: 'laravel', change, folder: 'database/migrations', pattern: '{timestamp}_{name}.php', ...more } as never);
+    const settingsOf = (format: string) =>
+      call<SqlFileSettings>(`${API_PATHS.schemaFile}?project=${encodeURIComponent(project)}&format=${format}`);
+
+    it('writes a Migration with up and down', async () => {
+      const { body } = await laravel({ create: true });
+      expect(body.relative).toMatch(/^database\/migrations\/\d{14}_alter_orders\.php$/);
+      const php = readFileSync(body.path!, 'utf8');
+      expect(php).toContain('public function up(): void');
+      expect(php).toContain('ALTER TABLE "shop"."orders" ADD COLUMN "old" integer NULL;');
+      expect(php).toContain('// LOSSY: Column "old"');
+    });
+
+    it('remembers its own folder and pattern, apart from the plain SQL ones', async () => {
+      expect((await settingsOf('laravel')).body).toEqual({ folder: 'database/migrations', pattern: '{timestamp}_{name}.php' });
+      await laravel({ create: true, folder: 'db/m' });
+      expect((await settingsOf('laravel')).body.folder).toBe('db/m');
+      expect((await settingsOf('sql')).body).toEqual({ folder: 'migrations', pattern: '{timestamp}_{name}.sql' });
+    });
+
+    it('writes nothing without the changes to undo, or for a format that is not known', async () => {
+      const { body } = await laravel({ create: true, change: undefined });
+      expect(body.problem).toMatch(/Laravel/);
+      expect(existsSync(join(project, 'database'))).toBe(false);
+      expect((await laravel({ format: 'cobol' })).status).toBe(400);
+    });
+  });
+
   it('refuses a body without statements', async () => {
     expect((await ask({ statements: [] })).body.problem).toMatch(/no changes/i);
     expect((await ask({ statements: { not: 'a list' } as never })).status).toBe(400);

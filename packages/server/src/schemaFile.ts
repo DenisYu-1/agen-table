@@ -1,55 +1,29 @@
 /**
- * `GET`/`POST /api/schema/file`: the SQL of a schema change as a file in a Project.
+ * `GET`/`POST /api/schema/file`: a schema change as a file in a Project, in the format asked for.
  *
- * A `FileGenerator` says where a change's file goes and what it holds; `plainSql` is the one that writes the
- * statements as they are. Other formats (Migrations) are further generators behind the same `place` and `text`.
+ * A `FileGenerator` (`fileGenerator.ts`) says where a change's file goes and what it holds; `GENERATORS` has one for
+ * each of `FILE_FORMATS`. The folder and pattern a Project chose are remembered for each format.
  */
 import { API_PATHS } from '@agentable/shared';
 import {
-  DEFAULT_SQL_FILE,
-  fileNameOf,
+  DEFAULT_FORMAT,
+  FILE_FORMATS,
   isProblem,
-  nameOfChange,
-  nextSequence,
   safeFolder,
-  sqlFileText,
-  type Checked,
+  type FileFormat,
   type SqlFileRequest as Request,
   type SqlFileResult,
   type SqlFileSettings,
 } from '@agentable/shared/sqlFile';
 import type { FastifyInstance } from 'fastify';
+import { plainSql, type FileGenerator } from './fileGenerator.ts';
+import { laravel } from './laravelMigration.ts';
 import { versionedFile } from './jsonFile.ts';
 import { projectFolder } from './projectFiles.ts';
 import type { projectsIn } from './projects.ts';
 
-/** What a generator is asked to place: the change, and when. */
-export interface Change {
-  table: string;
-  now: Date;
-}
-
-/** One output format of a schema change. */
-export interface FileGenerator<S = SqlFileSettings> {
-  /** Where the file goes (`folder` is as `safeFolder` keeps it) and its name; `existing` lists a folder's names. */
-  place(settings: S, change: Change, existing: (folder: string) => string[]): Checked<{ folder: string; name: string }>;
-  /** What the file holds. */
-  text(statements: readonly string[]): string;
-}
-
-export const plainSql: FileGenerator = {
-  place({ folder, pattern }, { table, now }, existing) {
-    const kept = safeFolder(folder);
-    if (isProblem(kept)) return kept;
-    const named = fileNameOf(pattern, {
-      now,
-      sequence: nextSequence(pattern, existing(kept.folder)),
-      name: nameOfChange(table),
-    });
-    return isProblem(named) ? named : { folder: kept.folder, name: named.name };
-  },
-  text: sqlFileText,
-};
+/** Every format, by its id in `FILE_FORMATS`; a format missing here does not compile. */
+export const GENERATORS: Record<FileFormat, FileGenerator> = { sql: plainSql, laravel };
 
 /** What each Project's user chose, in the data folder: it names a place to write to, so no shared file holds it. */
 export function sqlFileSettingsIn(path: string) {
@@ -61,11 +35,14 @@ export function sqlFileSettingsIn(path: string) {
       projects !== null &&
       Object.values(projects).every((one) => typeof one?.folder === 'string' && typeof one?.pattern === 'string'),
   );
+  // Plain SQL keeps the key it always had; another format is kept beside it.
+  const keyOf = (project: string, format: FileFormat) => (format === DEFAULT_FORMAT ? project : `${project}\0${format}`);
   return {
-    get: (project: string): SqlFileSettings => file.read().projects[project] ?? DEFAULT_SQL_FILE,
-    set(project: string, { folder, pattern }: SqlFileSettings) {
+    get: (project: string, format: FileFormat = DEFAULT_FORMAT): SqlFileSettings =>
+      file.read().projects[keyOf(project, format)] ?? GENERATORS[format].defaults,
+    set(project: string, { folder, pattern }: SqlFileSettings, format: FileFormat = DEFAULT_FORMAT) {
       const data = file.read();
-      file.write({ ...data, projects: { ...data.projects, [project]: { folder, pattern } } });
+      file.write({ ...data, projects: { ...data.projects, [keyOf(project, format)]: { folder, pattern } } });
     },
   };
 }
@@ -74,7 +51,7 @@ export function sqlFileSettingsIn(path: string) {
 export function writeSqlFile(
   generator: FileGenerator,
   project: string,
-  request: Pick<Request, 'table' | 'statements' | 'folder' | 'pattern' | 'create'>,
+  request: Pick<Request, 'table' | 'statements' | 'folder' | 'pattern' | 'create' | 'change'>,
   now = new Date(),
 ): SqlFileResult {
   if (!request.statements.length) return { problem: 'There are no changes to write' };
@@ -82,11 +59,14 @@ export function writeSqlFile(
   // An unsafe folder is refused by `place` before it asks for the names in it.
   const placed = generator.place({ folder, pattern }, { table: request.table, now }, (at) => projectFolder(project, at).names());
   if (isProblem(placed)) return placed;
+  // Made before the folder is touched: a format that cannot be made writes nothing.
+  const text = generator.text({ statements: request.statements, ...(request.change && { change: request.change }) });
+  if (typeof text !== 'string') return text;
   const where = projectFolder(project, placed.folder);
   const path = where.pathOf(placed.name);
   const relative = [placed.folder, placed.name].filter(Boolean).join('/');
   if (!request.create) return { path, relative, ...(where.names().includes(placed.name) && { exists: true as const }) };
-  const made = where.create(placed.name, generator.text(request.statements));
+  const made = where.create(placed.name, text);
   return made.exists ? { path, relative, exists: true } : { path, relative, created: true };
 }
 
@@ -96,11 +76,16 @@ export function schemaFileRoutes(
 ) {
   const settings = sqlFileSettingsIn(settingsFile);
   const text = { type: 'string' };
-  app.get<{ Querystring: { project?: string } }>(API_PATHS.schemaFile, async (req): Promise<SqlFileSettings> => {
-    const { project } = req.query;
-    projects.file(project);
-    return settings.get(project as string);
-  });
+  const formats = { type: 'string', enum: FILE_FORMATS.map(({ id }) => id) };
+  app.get<{ Querystring: { project?: string; format?: FileFormat } }>(
+    API_PATHS.schemaFile,
+    { schema: { querystring: { type: 'object', properties: { project: text, format: formats } } } },
+    async (req): Promise<SqlFileSettings> => {
+      const { project, format } = req.query;
+      projects.file(project);
+      return settings.get(project as string, format);
+    },
+  );
   app.post<{ Body: Request }>(
     API_PATHS.schemaFile,
     {
@@ -114,6 +99,8 @@ export function schemaFileRoutes(
             folder: text,
             pattern: text,
             create: { const: true },
+            format: formats,
+            change: { type: 'object' },
             statements: { type: 'array', items: text },
           },
         },
@@ -123,8 +110,11 @@ export function schemaFileRoutes(
       const { project } = req.body;
       // Refuses a Project that is not open, or gone from its place.
       projects.file(project);
-      const result = writeSqlFile(plainSql, project, req.body);
-      if (result.created) settings.set(project, { folder: safeFolderOf(req.body.folder), pattern: req.body.pattern });
+      const format = req.body.format ?? DEFAULT_FORMAT;
+      const result = writeSqlFile(GENERATORS[format], project, req.body);
+      if (result.created) {
+        settings.set(project, { folder: safeFolderOf(req.body.folder), pattern: req.body.pattern }, format);
+      }
       return result;
     },
   );

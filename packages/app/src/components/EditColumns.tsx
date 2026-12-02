@@ -9,6 +9,7 @@ import {
 } from '@agentable/shared';
 import { changesOf, rowChanges, rowsOf, type ColumnDraft, type ColumnRow } from '@agentable/shared/schemaChanges';
 import { indexChangesOf, indexRowsOf, schemaSql, type IndexRow } from '@agentable/shared/indexChanges';
+import type { SchemaChange } from '@agentable/shared/schemaDown';
 import { useId, useMemo, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { ConfirmWritesDialog } from './ConfirmWritesDialog.tsx';
@@ -50,6 +51,22 @@ export function EditColumns({
   const [indexRows, setIndexRows] = useState<IndexRow[]>(() => indexRowsOf(structure.indexes));
   const statements = useMemo(
     () => schemaSql(engine, { schema, table }, changesOf(rows), indexChangesOf(indexRows)),
+    [engine, schema, table, rows, indexRows],
+  );
+
+  // The change as data, for the formats that undo it.
+  const change = useMemo<SchemaChange>(
+    () => ({
+      engine,
+      schema,
+      table,
+      columns: changesOf(rows),
+      indexes: indexChangesOf(indexRows),
+      before: {
+        columns: rows.flatMap(({ original }) => (original ? [original] : [])),
+        indexes: indexRows.flatMap(({ original }) => (original ? [original] : [])),
+      },
+    }),
     [engine, schema, table, rows, indexRows],
   );
 
@@ -179,7 +196,7 @@ export function EditColumns({
           <pre aria-label="SQL" className="m-0 max-h-[30vh] overflow-auto rounded-md border border-divider p-2 font-mono text-[12px] whitespace-pre-wrap">
             {statements.length ? sql : '-- No changes'}
           </pre>
-          <CreateSqlFile fetchJson={fetchJson} project={connection.project} table={table} statements={statements} />
+          <CreateSqlFile fetchJson={fetchJson} project={connection.project} table={table} statements={statements} change={change} />
           {problem !== undefined && (
             <p role="alert" className="banner-danger m-0 whitespace-pre-wrap">
               {problem} Your changes are kept.

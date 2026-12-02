@@ -6,6 +6,16 @@
  * than the largest in the folder, padded to 6 digits), `{name}` (what the change is, such as `alter_orders`).
  */
 
+import type { SchemaChange } from './schemaDown.ts';
+
+/** The formats a change can be written in; a new generator on the server adds one here. */
+export const FILE_FORMATS = [
+  { id: 'sql', label: 'Plain SQL' },
+  { id: 'laravel', label: 'Laravel Migration' },
+] as const;
+export type FileFormat = (typeof FILE_FORMATS)[number]['id'];
+export const DEFAULT_FORMAT: FileFormat = 'sql';
+
 /** What the user chooses for a Project. */
 export interface SqlFileSettings {
   /** Inside the Project, with `/`; empty for the Project's own folder. */
@@ -122,6 +132,10 @@ export interface SqlFileRequest extends SqlFileSettings {
   /** What the change is called, for `{name}`; the table's name gives `alter_<table>`. */
   table: string;
   statements: string[];
+  /** What the file is; left out, `sql`. */
+  format?: FileFormat;
+  /** The change as data, for the formats that undo it (Migrations); plain SQL needs none. */
+  change?: SchemaChange;
   /** Write the file; left out, only say where it would go. */
   create?: true;
 }

@@ -1,6 +1,6 @@
 # 07: Generator interface and Laravel Migration
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/schema-changes/spec.md` (story 4).
 

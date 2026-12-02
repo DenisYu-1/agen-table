@@ -64,4 +64,15 @@ test('create a plain SQL file in the Project: path shown, never overwritten, set
   await expect(again.getByRole('textbox', { name: 'Folder' })).toHaveValue('db/migrations');
   await expect(again.getByRole('textbox', { name: 'Filename pattern' })).toHaveValue('{sequence:3}_{name}.sql');
   await expect(again.getByRole('status', { name: 'File path' })).toHaveText('db/migrations/002_alter_sf_orders.sql');
+
+  // The same change as a Laravel Migration: its own folder and pattern, an up and a down.
+  await again.getByRole('combobox', { name: 'Format' }).selectOption('laravel');
+  await expect(again.getByRole('textbox', { name: 'Folder' })).toHaveValue('database/migrations');
+  await expect(again.getByRole('status', { name: 'File path' })).toHaveText(/^database\/migrations\/\d{14}_alter_sf_orders\.php$/);
+  await again.getByRole('button', { name: 'Create file' }).click();
+  await expect(again.getByRole('status', { name: 'File path' })).toContainText('Created database/migrations/');
+  const [migration] = readdirSync(join(project, 'database/migrations'));
+  const php = readFileSync(join(project, 'database/migrations', migration!), 'utf8');
+  expect(php).toContain('ADD COLUMN "more" integer NULL');
+  expect(php).toContain('DROP COLUMN "more"');
 });
