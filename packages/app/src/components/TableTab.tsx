@@ -11,6 +11,7 @@ import { quoteName } from '@agentable/shared/sql';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Item } from '../home.ts';
+import { constraintsOf, followWhere } from '../gridModel.ts';
 import { DataGrid, type GridColumn } from './DataGrid.tsx';
 
 /** One table that is open in a tab. */
@@ -20,6 +21,8 @@ export interface TableTabRef {
   connection: ConnectionRef;
   schema: string;
   table: string;
+  /** What the rows are narrowed by when the tab opens: where a foreign key was followed to. */
+  where?: string;
 }
 
 /** How many rows are read at a time. */
@@ -49,15 +52,18 @@ interface Props {
   item?: Item;
   /** It is the tab on screen. The others stay mounted, so that nothing in them is lost. */
   shown: boolean;
+  /** Opens a table, narrowed by `where`. */
+  onOpenTable?: (item: Item, schema: string, table: string, where?: string) => void;
 }
 
 /** A table's rows in a grid, with the WHERE and ORDER BY that narrow and order them. */
-export function TableTab({ fetchJson, tab, item, shown }: Props) {
+export function TableTab({ fetchJson, tab, item, shown, onOpenTable }: Props) {
   const { connection: ref, schema, table } = tab;
   const engine = item?.connection.engine;
-  const [draft, setDraft] = useState<Query>(NONE);
+  const first = useMemo<Query>(() => ({ where: tab.where ?? '', orderBy: '' }), [tab.where]);
+  const [draft, setDraft] = useState<Query>(first);
   /** What the rows on screen were read with. */
-  const [applied, setApplied] = useState<Query>(NONE);
+  const [applied, setApplied] = useState<Query>(first);
   const [sql, setSql] = useState('');
   const [error, setError] = useState<string>();
   const [loading, setLoading] = useState(true);
@@ -137,7 +143,7 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
   );
 
   useEffect(() => {
-    void apply(NONE);
+    void apply(first);
     fetchJson(explorerPath(API_PATHS.explorerTable, ref, { schema, table })).then(
       (found) => setStructure(found as TableStructure),
       () => {},
@@ -147,7 +153,7 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
       attempt.current++;
       generation.current++;
     };
-  }, [apply, fetchJson, ref, schema, table]);
+  }, [apply, fetchJson, first, ref, schema, table]);
 
   const load = useCallback(
     async (index: number) => {
@@ -197,6 +203,8 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
       return {
         ...column,
         ...(type && { type }),
+        constraints: constraintsOf(structure, column.name),
+        ...(foreign.has(column.name) && { follows: true }),
         ...(primary.has(column.name) && { primary: true }),
         ...(foreign.has(column.name) && { foreign: true }),
       };
@@ -222,13 +230,28 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
     return undefined;
   }, [engine, columns, applied.orderBy]);
 
+  /** Opens the row that a foreign key points at, in its table. */
+  const follow = (row: Value[], at: number) => {
+    const name = columns[at]?.name;
+    if (!engine || !item || !structure || name === undefined) return;
+    const key = structure.foreignKeys.find(({ columns: own }) => own.includes(name));
+    if (!key) return;
+    const where = followWhere(
+      engine,
+      key,
+      columns.map((column) => column.name),
+      row,
+    );
+    if (where !== undefined) onOpenTable?.(item, key.references.schema, key.references.table, where);
+  };
+
   const submit = (event: KeyboardEvent) => {
     if (event.key === 'Enter') void apply(draft);
   };
 
   if (!item) return <p className="help m-3" hidden={!shown}>This connection is gone.</p>;
   return (
-    <section aria-label={`Table ${table}`} className="flex min-h-0 flex-1 flex-col" hidden={!shown}>
+    <section aria-label={`Table ${table}`} className={shown ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} hidden={!shown}>
       <div className="gridbar">
         <label>
           <span className="cap">WHERE</span>
@@ -274,6 +297,7 @@ export function TableTab({ fetchJson, tab, item, shown }: Props) {
         onView={onView}
         onSort={sortBy}
         sorted={sorted}
+        onFollow={follow}
         version={version}
       />
       <div className="flex h-7 flex-none items-center gap-3 border-t border-divider px-2">
