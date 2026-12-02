@@ -1,6 +1,6 @@
 # 09: Run the new Migration with the Project's command
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/schema-changes/spec.md` (story 6).
 
@@ -8,7 +8,9 @@ Spec: `.scratch/schema-changes/spec.md` (story 6).
 
 **Blocked by:** 07.
 
-- [ ] Command stored in the data folder only; a command in a Project file is ignored
-- [ ] Command is shown and confirmed before every run
-- [ ] Option hidden for other Tiers
-- [ ] Output and exit code shown; failure is clear
+- [x] Command stored in the data folder only; a command in a Project file is ignored
+- [x] Command is shown and confirmed before every run
+- [x] Option hidden for other Tiers
+- [x] Output and exit code shown; failure is clear
+
+**Decisions:** the command is kept in `<dataDir>/run-commands.json` (keyed by Project), no Project file is read for it. It is run with `spawn`, no shell: `argvOf` (shared) splits words and quotes and refuses `| & ; < > backtick ( ) $(` outside quotes, so the confirmed text is exactly what runs; a user who needs a pipe points the command at a script. The server also checks the Tier (`local`/`test`) and that the request holds the stored command. Cwd is the Project folder; 10 minute timeout; output cut at 200 kB.

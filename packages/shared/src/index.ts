@@ -73,6 +73,12 @@ export const API_PATHS = {
    */
   schemaFile: '/api/schema/file',
   /**
+   * Running a new Migration with the Project's own command, kept in the data folder only. `GET <this>?project=&id=`
+   * answers a `MigrationRunSettings`; `PUT {project, command}` stores the command; `POST` a `MigrationRunRequest`
+   * runs it in the Project's folder (no shell) for a `local` or `test` Connection, and answers a `MigrationRunResult`.
+   */
+  schemaRun: '/api/schema/run',
+  /**
    * `POST` an `ExportRequest` answers an `ExportResult`: the rows of a table, a filter of it or a Console
    * statement, written to a file on the server's machine as they are read.
    */

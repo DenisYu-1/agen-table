@@ -213,7 +213,7 @@ export function EditColumns({
             {statements.length ? sql : '-- No changes'}
           </pre>
           <ImpactList impacts={impacts} />
-          <CreateSqlFile fetchJson={fetchJson} project={connection.project} table={table} statements={statements} change={change} />
+          <CreateSqlFile fetchJson={fetchJson} project={connection.project} connectionId={connection.id} table={table} statements={statements} change={change} />
           {problem !== undefined && (
             <p role="alert" className="banner-danger m-0 whitespace-pre-wrap">
               {problem} Your changes are kept.

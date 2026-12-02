@@ -4,15 +4,19 @@ import type { SchemaChange } from '@agentable/shared/schemaDown';
 import { DEFAULT_FORMAT, FILE_FORMATS, type FileFormat, type SqlFileRequest, type SqlFileResult, type SqlFileSettings } from '@agentable/shared/sqlFile';
 import { useEffect, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
+import { RunMigration } from './RunMigration.tsx';
 
 export function CreateSqlFile({
   fetchJson,
   project,
+  connectionId,
   table,
   statements,
   change,
 }: {
   fetchJson: FetchJson;
+  /** The Connection the change is made on: its Tier says whether the Migration may be run. */
+  connectionId?: string;
   /** The Project the Connection is in; a Personal connection has none, so no file goes anywhere. */
   project?: string;
   table: string;
@@ -134,6 +138,10 @@ export function CreateSqlFile({
         <p role="alert" className="banner-danger m-0">
           {shown}
         </p>
+      )}
+      {/* Only a Migration is run by a tool's command; plain SQL is applied by the app. */}
+      {done && format !== DEFAULT_FORMAT && connectionId !== undefined && (
+        <RunMigration fetchJson={fetchJson} project={project} connectionId={connectionId} />
       )}
     </fieldset>
   );
