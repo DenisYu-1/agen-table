@@ -90,6 +90,21 @@ describe('running a new Migration with the Project command', () => {
     expect((await store('echo hi && echo there')).status).toBe(400);
   });
 
+  it('does not offer or run a Connection that has no Tier', async () => {
+    const saved = await call<{ id: string }>('POST', API_PATHS.connections, { name: 'none', engine: 'sqlite', file: join(root, 'none.sqlite'), project });
+    ids.none = saved.body.id;
+    await store('echo hi');
+    expect((await settings('none')).body.offered).toBe(false);
+    expect((await run('none', 'echo hi')).status).toBe(403);
+  });
+
+  it('does not run in a folder that is not an open Project', async () => {
+    const other = join(root, 'other');
+    mkdirSync(other);
+    const unopened = await call('POST', API_PATHS.schemaRun, { project: other, id: ids.local, command: 'echo hi' });
+    expect(unopened.status).toBe(404);
+  });
+
   it('runs it in the Project folder without a shell, and answers the output and the exit code', async () => {
     await store(`node -e "console.log(process.cwd()); console.log(process.argv[1]); console.error('oops')" 'a $HOME b'`);
     const { status, body } = await run('test', `node -e "console.log(process.cwd()); console.log(process.argv[1]); console.error('oops')" 'a $HOME b'`);

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { impactOf, losesData } from '../src/schemaImpact.ts';
+import { dropsData, impactOf, losesData } from '../src/schemaImpact.ts';
 import type { ColumnChange, ColumnDraft } from '../src/schemaChanges.ts';
 
 const col = (type: string, nullable = true, fallback?: string): ColumnDraft => ({
@@ -78,5 +78,17 @@ describe('the impact of schema changes', () => {
     expect(impactOf('sqlite', drop, [], structure).map(({ kind }) => kind)).toEqual(['data-loss']);
     expect(impactOf('sqlite', drop, [], used).map(({ kind }) => kind)).toEqual(['rebuild', 'data-loss']);
     expect(impactOf('sqlite', [{ kind: 'add', column: col('integer', false) }], [], structure).map(({ kind }) => kind)).toEqual(['rebuild']);
+  });
+});
+
+describe('the statements that delete data', () => {
+  it('are a dropped column or table, but not the drop of the old table in a rebuild', () => {
+    expect(dropsData(['ALTER TABLE "main"."t" DROP COLUMN "a";'])).toBe(true);
+    expect(dropsData(['alter table t drop  column a'])).toBe(true);
+    expect(dropsData(['DROP TABLE "main"."t";'])).toBe(true);
+    expect(dropsData(['ALTER TABLE "t" ADD COLUMN "a" TEXT;', 'DROP INDEX "i";'])).toBe(false);
+    expect(
+      dropsData(['PRAGMA foreign_keys = OFF;', 'CREATE TABLE "main"."agentable_rebuild_t" (id int);', 'DROP TABLE "main"."t";', 'ALTER TABLE "main"."agentable_rebuild_t" RENAME TO "t";']),
+    ).toBe(false);
   });
 });

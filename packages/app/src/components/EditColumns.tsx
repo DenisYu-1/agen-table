@@ -9,7 +9,7 @@ import {
 } from '@agentable/shared';
 import { changesOf, rowChanges, rowsOf, type ColumnDraft, type ColumnRow } from '@agentable/shared/schemaChanges';
 import { rebuilds } from '@agentable/shared/sqliteRebuild';
-import { indexChangesOf, indexRowsOf, schemaSql, type IndexRow } from '@agentable/shared/indexChanges';
+import { editableIndexes, indexChangesOf, indexRowsOf, schemaSql, type IndexRow } from '@agentable/shared/indexChanges';
 import type { SchemaChange } from '@agentable/shared/schemaDown';
 import { impactOf, losesData } from '@agentable/shared/schemaImpact';
 import { useId, useMemo, useState } from 'react';
@@ -51,7 +51,7 @@ export function EditColumns({
   const [rows, setRows] = useState<ColumnRow[]>(() => rowsOf(structure.columns));
   // An added row that is removed is simply gone.
   const shown = rows.filter((row) => row.original || !row.removed);
-  const [indexRows, setIndexRows] = useState<IndexRow[]>(() => indexRowsOf(structure.indexes));
+  const [indexRows, setIndexRows] = useState<IndexRow[]>(() => indexRowsOf(editableIndexes(engine, structure)));
   const columnChanges = useMemo(() => changesOf(rows), [rows]);
   const statements = useMemo(
     () => schemaSql(engine, { schema, table }, columnChanges, indexChangesOf(indexRows), structure),
@@ -89,7 +89,9 @@ export function EditColumns({
   const apply = (confirmed?: string) => {
     setApplying(true);
     setProblem(undefined);
-    const body: SchemaApplyRequest = { ...connection, schema, table, statements, ...(confirmed && { confirmed }) };
+    const body: SchemaApplyRequest = { ...connection, schema, table, statements, ...(confirmed && { confirmed }),
+      ...(losesData(impacts) && { losesData: true as const, confirmedLoss: true as const }),
+    };
     (fetchJson(API_PATHS.schemaApply, { method: 'POST', body }) as Promise<SchemaApplyResult>).then(
       (result) => {
         setApplying(false);
@@ -195,7 +197,7 @@ export function EditColumns({
               disabled={!pending}
               onClick={() => {
                 setRows(rowsOf(structure.columns));
-                setIndexRows(indexRowsOf(structure.indexes));
+                setIndexRows(indexRowsOf(editableIndexes(engine, structure)));
               }}
             >
               Discard all

@@ -29,6 +29,15 @@ export type IndexChange =
   | { kind: 'rename'; from: string; to: string }
   | { kind: 'drop'; name: string };
 
+/**
+ * The indexes of a table that the form can change. In MySQL and MariaDB a unique index is listed among the keys
+ * (it is a unique key there, dropped with `DROP INDEX`), so those come here as unique indexes; the primary key never does.
+ */
+export const editableIndexes = (engine: Engine, { keys, indexes }: Pick<TableStructure, 'keys' | 'indexes'>): IndexInfo[] =>
+  engine === 'mysql' || engine === 'mariadb'
+    ? [...indexes, ...keys.filter(({ primary }) => !primary).map(({ name, columns }) => ({ name, columns, unique: true as const }))]
+    : indexes;
+
 export const indexRowsOf = (indexes: readonly Pick<IndexInfo, 'name' | 'columns' | 'unique'>[]): IndexRow[] =>
   indexes.map(({ name, columns, unique }) => {
     const draft: IndexDraft = { name, columns: [...columns], unique: unique === true };

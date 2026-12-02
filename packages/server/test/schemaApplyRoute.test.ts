@@ -107,6 +107,22 @@ describe('the schema apply route', () => {
     expect(done.body).toEqual({ applied: true });
   });
 
+  it('refuses statements that lose data until the request says the user agreed', async () => {
+    const id = await connect({ confirmWrites: 'never' });
+    const drop = ['ALTER TABLE "main"."items" ADD COLUMN "gone" TEXT;', 'ALTER TABLE "main"."items" DROP COLUMN "gone";'];
+    const refused = await call<SchemaApplyResult>(API_PATHS.schemaApply, { id, ...where, statements: drop });
+    expect(refused.body.applied).toBeUndefined();
+    expect(refused.body.failure?.message).toMatch(/lose data/);
+    // The client says it knows of a loss the SQL does not show (a narrower type).
+    const add = ['ALTER TABLE "main"."items" ADD COLUMN "narrow" TEXT;'];
+    const flagged = await call<SchemaApplyResult>(API_PATHS.schemaApply, { id, ...where, statements: add, losesData: true });
+    expect(flagged.body.failure?.message).toMatch(/lose data/);
+    const agreed = await call<SchemaApplyResult>(API_PATHS.schemaApply, { id, ...where, statements: add, losesData: true, confirmedLoss: true });
+    expect(agreed.body).toEqual({ applied: true });
+    const dropped = await call<SchemaApplyResult>(API_PATHS.schemaApply, { id, ...where, statements: drop, confirmedLoss: true });
+    expect(dropped.body).toEqual({ applied: true });
+  });
+
   it('refuses a body that is not statements', async () => {
     const id = await connect();
     expect((await call(API_PATHS.schemaApply, { id, ...where, statements: { not: 'a list' } })).status).toBe(400);

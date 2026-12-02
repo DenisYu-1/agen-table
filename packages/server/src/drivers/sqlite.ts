@@ -267,10 +267,17 @@ export const sqlite: Driver<FileTarget> = {
           if (!off) return applying(exec, steps);
           await exec('PRAGMA foreign_keys = OFF', []);
           try {
-            const applied = await applying(exec, steps.slice(1));
-            return applied.done ? applied : { ...applied, at: applied.at + 1 };
+            // Still inside the transaction: a rebuild that leaves a row breaking a foreign key is not kept.
+            const rest = steps.slice(1);
+            const applied = await applying(exec, [...rest, { sql: 'PRAGMA foreign_key_check', params: [], expect: 0 }]);
+            if (applied.done) return applied;
+            if (!applied.done && applied.at === rest.length && !('error' in applied)) {
+              return { done: false, at: steps.length - 1, error: 'The change leaves rows that break a foreign key, so it was not applied' };
+            }
+            return { ...applied, at: applied.at + 1 };
           } finally {
-            await exec('PRAGMA foreign_keys = ON', []).catch(() => 0);
+            // A session that cannot turn the keys back on must not go on: they would stay off for what follows.
+            await exec('PRAGMA foreign_keys = ON', []).catch(() => end('foreign keys could not be turned back on'));
           }
         }),
       run: (sql, page) => work.work(turn, () => run(sql, page)),

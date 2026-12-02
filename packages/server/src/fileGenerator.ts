@@ -1,7 +1,7 @@
 /**
  * The seam of schema change files: a `FileGenerator` says where a change's file goes and what it holds, for one
- * format. A new format (Doctrine, ...) is one new generator, listed in `GENERATORS` in `schemaFile.ts` and in
- * `FILE_FORMATS` in `@agentable/shared/sqlFile`; the route, the form and the settings need nothing else.
+ * format. A new format is one new generator, with its entries in `GENERATORS` in `schemaFile.ts` and in
+ * `FILE_FORMATS` in `@agentable/shared/sqlFile`; the route and the form are not changed.
  */
 import {
   DEFAULT_SQL_FILE,
@@ -14,7 +14,7 @@ import {
   type Checked,
   type SqlFileSettings,
 } from '@agentable/shared/sqlFile';
-import type { SchemaChange } from '@agentable/shared/schemaDown';
+import { downOf, type SchemaChange } from '@agentable/shared/schemaDown';
 
 /** What a generator is asked to place: the change, and when. */
 export interface Change {
@@ -59,3 +59,20 @@ export const plainSql: FileGenerator = {
   place: placeByPattern,
   text: ({ statements }) => sqlFileText(statements),
 };
+
+/** A PHP single-quoted string. */
+export const php = (text: string) => `'${text.replace(/[\\']/g, '\\$&')}'`;
+
+/** PHP statements, one per SQL statement, indented as a method body; `lines` (comments) come first. */
+export const runStatements = (statements: readonly string[], call: (sql: string) => string, lines: string[] = []) =>
+  [...lines, ...statements.map(call)].map((line) => `        ${line}`).join('\n');
+
+/** The statements that undo a change, with a `// LOSSY:` line for each part that cannot be restored; or why it cannot be undone. */
+export function downFor(change: SchemaChange): { statements: string[]; lossy: string[] } | { problem: string } {
+  try {
+    const { statements, lossy } = downOf(change);
+    return { statements, lossy: lossy.map((reason) => `// LOSSY: ${reason}`) };
+  } catch (failure) {
+    return { problem: failure instanceof Error ? failure.message : String(failure) };
+  }
+}

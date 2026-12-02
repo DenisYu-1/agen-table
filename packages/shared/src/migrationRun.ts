@@ -9,8 +9,8 @@ import type { Checked } from './sqlFile.ts';
 /** The Tiers whose Connections may be offered a run. */
 export const RUN_TIERS: readonly Tier[] = ['local', 'test'];
 
-/** Left out, a Tier is `local`. */
-export const canRunMigration = (tier: Tier = 'local') => RUN_TIERS.includes(tier);
+/** A Connection with no Tier (or an unknown one) is not offered a run: only a Tier that was chosen says it is safe. */
+export const canRunMigration = (tier?: Tier) => tier !== undefined && RUN_TIERS.includes(tier);
 
 export interface MigrationRunSettings {
   /** What the Project's user stored; empty when there is none. */

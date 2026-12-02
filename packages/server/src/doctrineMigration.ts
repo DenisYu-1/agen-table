@@ -3,27 +3,17 @@
  * statements as they are, so it does what the user saw; `down` runs `downOf`'s statements, and each part it cannot
  * restore is marked `// LOSSY:` above them. The class is named from the same moment as the file.
  */
-import { downOf } from '@agentable/shared/schemaDown';
-import { placeByPattern, type FileGenerator } from './fileGenerator.ts';
+import { downFor, php, placeByPattern, runStatements, type FileGenerator } from './fileGenerator.ts';
 
-/** A PHP single-quoted string. */
-const php = (text: string) => `'${text.replace(/[\\']/g, '\\$&')}'`;
-
-const run = (statements: readonly string[], lines: string[] = []) =>
-  [...lines, ...statements.map((statement) => `$this->addSql(${php(statement)});`)].map((line) => `        ${line}`).join('\n');
+const run = (statements: readonly string[], lines?: string[]) => runStatements(statements, (sql) => `$this->addSql(${php(sql)});`, lines);
 
 export const doctrine: FileGenerator = {
   defaults: { folder: 'migrations', pattern: 'Version{timestamp}.php' },
   place: placeByPattern,
   text({ statements, change, now = new Date() }) {
     if (!change) return { problem: 'A Doctrine Migration needs the changes it undoes in its down step' };
-    let down;
-    try {
-      down = downOf(change);
-    } catch (failure) {
-      return { problem: failure instanceof Error ? failure.message : String(failure) };
-    }
-    const lossy = down.lossy.map((reason) => `// LOSSY: ${reason}`);
+    const down = downFor(change);
+    if ('problem' in down) return down;
     const version = now.toISOString().slice(0, 19).replace(/\D/g, '');
     return `<?php
 
@@ -48,7 +38,7 @@ ${run(statements)}
 
     public function down(Schema $schema): void
     {
-${run(down.statements, lossy)}
+${run(down.statements, down.lossy)}
     }
 }
 `;

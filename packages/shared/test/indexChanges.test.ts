@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { columnSql, type ColumnChange } from '../src/schemaChanges.ts';
 import {
+  editableIndexes,
   indexChangesOf,
   indexRowsOf,
   indexSql,
@@ -82,5 +83,23 @@ describe('the statements of columns and indexes together', () => {
       ...columnSql('mysql', table, columns),
       'CREATE INDEX `by_qty` ON `shop`.`orders` (`qty`);',
     ]);
+  });
+});
+
+describe('the indexes the form edits', () => {
+  const structure = {
+    keys: [{ name: 'PRIMARY', primary: true as const, columns: ['id'] }, { name: 'by_code', columns: ['code'] }],
+    indexes: [{ name: 'by_qty', columns: ['qty'] }],
+  };
+  it('include the unique keys of MySQL and MariaDB, which are indexes there, but never the primary key', () => {
+    for (const engine of ['mysql', 'mariadb'] as const) {
+      expect(editableIndexes(engine, structure)).toEqual([
+        { name: 'by_qty', columns: ['qty'] },
+        { name: 'by_code', columns: ['code'], unique: true },
+      ]);
+    }
+  });
+  it('are only the indexes elsewhere, where a unique key is a constraint', () => {
+    for (const engine of ['postgresql', 'sqlite'] as const) expect(editableIndexes(engine, structure)).toEqual(structure.indexes);
   });
 });

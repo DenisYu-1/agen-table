@@ -1,6 +1,6 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { changesOf, columnSql, rowsOf, type ColumnRow } from '@agentable/shared/schemaChanges';
-import { indexChangesOf, indexRowsOf, schemaSql, type IndexRow } from '@agentable/shared/indexChanges';
+import { editableIndexes, indexChangesOf, indexRowsOf, schemaSql, type IndexRow } from '@agentable/shared/indexChanges';
 import { applySchema } from '../src/schemaApply.ts';
 import { describeEveryEngine } from './contract.ts';
 
@@ -28,7 +28,7 @@ describe('the Driver contract: applying schema changes', () => {
       return columnSql(engine, { schema: home(), table }, changesOf(edit(rowsOf(structure.columns))), structure);
     };
     const apply = async (table: string, statements: string[], readOnly = false) =>
-      applySchema(engine, await contract.connect(), { schema: home(), table, statements }, readOnly);
+      applySchema(engine, await contract.connect(), { schema: home(), table, statements, confirmedLoss: true }, readOnly);
 
     it('applies an added column, a rename, a change and a removal to a real table', async () => {
       const statements = await statementsFor('sa_shop', (rows) => [
@@ -74,9 +74,9 @@ describe('the Driver contract: applying schema changes', () => {
 
     const indexesOf = async (table: string) => {
       const session = await contract.connect();
-      const { indexes, keys } = await session.table(home(), table);
+      const structure = await session.table(home(), table);
       // MySQL and MariaDB list a unique index as a key.
-      return [...indexes, ...(mysqlLike ? keys.filter(({ primary }) => !primary).map((key) => ({ ...key, unique: true as const })) : [])];
+      return editableIndexes(engine, structure);
     };
     const indexStatements = async (table: string, edit: (rows: IndexRow[]) => IndexRow[]) =>
       schemaSql(engine, { schema: home(), table }, [], indexChangesOf(edit(indexRowsOf(await indexesOf(table)))), await structureOf(table));
@@ -190,6 +190,24 @@ describe('the Driver contract: applying schema changes', () => {
         const dropped = await edit('rb_three', (rows) => rows, (rows) => rows.map((row) => ({ ...row, removed: true as const })));
         expect(await apply('rb_three', dropped)).toEqual({ applied: true });
         expect((await structureOf('rb_three')).indexes).toEqual([]);
+      });
+
+      it('fails and rolls back a rebuild that leaves a row breaking a foreign key', async () => {
+        await make('rb_five');
+        // A row that refers to nothing, made while the keys are not checked.
+        const session = await contract.connect();
+        await session.run('PRAGMA foreign_keys = OFF');
+        await session.run("INSERT INTO rb_five (id, code, parent, qty) VALUES (9, 'z', 99, 1)");
+        await session.run('PRAGMA foreign_keys = ON');
+        const statements = await edit('rb_five', (rows) =>
+          rows.map((row) => (row.draft.name === 'note' ? { ...row, draft: { ...row.draft, type: 'varchar(9)', default: "'n'" } } : row)),
+        );
+        const result = await applySchema(engine, session, { schema: home(), table: 'rb_five', statements }, false);
+        expect(result.applied).toBeUndefined();
+        expect(result.failure?.message).toMatch(/foreign key/i);
+        expect((await structureOf('rb_five')).columns.find(({ name }) => name === 'note')).toMatchObject({ type: expect.not.stringContaining('varchar(9)') });
+        expect(await sql('SELECT count(*) AS n FROM rb_five')).toEqual([{ n: 3 }]);
+        expect(await sql(`SELECT name FROM sqlite_schema WHERE name LIKE 'agentable_rebuild%'`)).toEqual([]);
       });
 
       it('leaves the table as it was when a step fails', async () => {

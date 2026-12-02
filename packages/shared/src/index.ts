@@ -973,6 +973,10 @@ export type SchemaApplyRequest = ConnectionRef &
     statements: string[];
     /** The `approval` of a `confirm` the user has just agreed to: these same statements run without asking again. */
     confirmed?: string;
+    /** The client's own finding that the changes lose data (a narrower type, which the SQL does not show). */
+    losesData?: true;
+    /** The user agreed to lose data. Asked for when `losesData` is set or the statements drop a column or table. */
+    confirmedLoss?: true;
   };
 
 export interface SchemaApplyResult {

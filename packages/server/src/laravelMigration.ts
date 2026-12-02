@@ -3,27 +3,17 @@
  * statements as they are, so it does what the user saw; `down` runs `downOf`'s statements, and each part it cannot
  * restore is marked `// LOSSY:` above them.
  */
-import { downOf } from '@agentable/shared/schemaDown';
-import { placeByPattern, type FileGenerator } from './fileGenerator.ts';
+import { downFor, php, placeByPattern, runStatements, type FileGenerator } from './fileGenerator.ts';
 
-/** A PHP single-quoted string. */
-const php = (text: string) => `'${text.replace(/[\\']/g, '\\$&')}'`;
-
-const run = (statements: readonly string[], lines: string[] = []) =>
-  [...lines, ...statements.map((statement) => `DB::unprepared(${php(statement)});`)].map((line) => `        ${line}`).join('\n');
+const run = (statements: readonly string[], lines?: string[]) => runStatements(statements, (sql) => `DB::unprepared(${php(sql)});`, lines);
 
 export const laravel: FileGenerator = {
   defaults: { folder: 'database/migrations', pattern: '{timestamp}_{name}.php' },
   place: placeByPattern,
   text({ statements, change }) {
     if (!change) return { problem: 'A Laravel Migration needs the changes it undoes in its down step' };
-    let down;
-    try {
-      down = downOf(change);
-    } catch (failure) {
-      return { problem: failure instanceof Error ? failure.message : String(failure) };
-    }
-    const lossy = down.lossy.map((reason) => `// LOSSY: ${reason}`);
+    const down = downFor(change);
+    if ('problem' in down) return down;
     return `<?php
 
 use Illuminate\\Database\\Migrations\\Migration;
@@ -38,7 +28,7 @@ ${run(statements)}
 
     public function down(): void
     {
-${run(down.statements, lossy)}
+${run(down.statements, down.lossy)}
     }
 };
 `;

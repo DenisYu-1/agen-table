@@ -1,6 +1,6 @@
 /**
  * Writing a new file into a folder of a Project, whatever its content is: the part that every output format of a
- * schema change (plain SQL now, Migrations later) goes through. The folder is checked to be inside the Project,
+ * schema change (plain SQL, Laravel and Doctrine Migrations) goes through. The folder is checked to be inside the Project,
  * and a file that is there is never touched.
  */
 import { lstatSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';

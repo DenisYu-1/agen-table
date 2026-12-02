@@ -7,6 +7,7 @@ import {
   type SchemaApplyResult,
   type WritesToConfirm,
 } from '@agentable/shared';
+import { dropsData } from '@agentable/shared/schemaImpact';
 import type { FastifyInstance } from 'fastify';
 import { unapproved, type ConfirmTarget } from './confirmation.ts';
 import type { Session } from './drivers/driver.ts';
@@ -19,7 +20,7 @@ import { httpError } from './jsonFile.ts';
 export async function applySchema(
   engine: Engine,
   session: Session,
-  request: Pick<SchemaApplyRequest, 'schema' | 'table' | 'statements' | 'confirmed'>,
+  request: Pick<SchemaApplyRequest, 'schema' | 'table' | 'statements' | 'confirmed' | 'losesData' | 'confirmedLoss'>,
   readOnly: boolean,
   /** The Connection, for its Confirm writes; without it nothing is asked. */
   target?: ConfirmTarget,
@@ -27,6 +28,10 @@ export async function applySchema(
   const { schema, table, statements } = request;
   if (readOnly) return { failure: { message: 'The connection is Read-only, so its tables cannot be changed' } };
   if (!statements.length) return { failure: { message: 'There are no changes to apply' } };
+  // Held here and not only in the client: a request that loses data must say the user agreed.
+  if ((request.losesData || dropsData(statements)) && !request.confirmedLoss) {
+    return { failure: { message: 'These changes lose data, and the request does not say the user agreed to lose it' } };
+  }
   if (target) {
     const { confirmWrites, tier } = safetyOf(target);
     const unasked = unapproved(
@@ -86,6 +91,8 @@ export function schemaRoutes(
             schema: text,
             table: text,
             confirmed: text,
+            losesData: { type: 'boolean' },
+            confirmedLoss: { type: 'boolean' },
             statements: { type: 'array', items: text },
           },
         },

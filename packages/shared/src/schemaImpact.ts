@@ -18,6 +18,15 @@ export interface Impact {
 /** Whether applying needs the user's extra yes. */
 export const losesData = (impacts: readonly Impact[]) => impacts.some(({ kind }) => kind === 'data-loss');
 
+/**
+ * Whether statements delete data, read from the SQL alone: a dropped column or table. A table rebuild drops the old
+ * table after copying it, which is not a loss. What the SQL does not show (a narrower type) is in the impacts.
+ */
+export function dropsData(statements: readonly string[]): boolean {
+  const rebuilding = statements.some((sql) => /^\s*CREATE\s+TABLE\s+\S*agentable_rebuild_/i.test(sql));
+  return statements.some((sql) => /\bDROP\s+COLUMN\b/i.test(sql) || (!rebuilding && /^\s*DROP\s+TABLE\b/i.test(sql)));
+}
+
 const INTEGER_RANK: Record<string, number> = {
   tinyint: 1,
   int1: 1,

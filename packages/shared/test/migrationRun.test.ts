@@ -26,11 +26,12 @@ describe('the command that runs a Migration', () => {
     expect(argvOf('echo "a | b"')).toEqual(['echo', 'a | b']);
   });
 
-  it('is offered for local and test Tiers only', () => {
-    expect([undefined, 'local', 'test', 'staging', 'production'].map((tier) => canRunMigration(tier as never))).toEqual([
+  it('is offered for local and test Tiers only, never for a missing or unknown one', () => {
+    expect([undefined, 'local', 'test', 'staging', 'production', 'other'].map((tier) => canRunMigration(tier as never))).toEqual([
+      false,
       true,
       true,
-      true,
+      false,
       false,
       false,
     ]);
