@@ -3,6 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./connectionUrl": "./src/connectionUrl.ts", "./sql": "./src/sql.ts", "./schemaChanges": "./src/schemaChanges.ts", "./indexChanges": "./src/indexChanges.ts", "./schemaDown": "./src/schemaDown.ts", "./sqlFile": "./src/sqlFile.ts" },
+  "exports": { ".": "./src/index.ts", "./connectionUrl": "./src/connectionUrl.ts", "./sql": "./src/sql.ts", "./schemaChanges": "./src/schemaChanges.ts", "./indexChanges": "./src/indexChanges.ts", "./schemaDown": "./src/schemaDown.ts", "./sqlFile": "./src/sqlFile.ts", "./schemaImpact": "./src/schemaImpact.ts", "./sqliteRebuild": "./src/sqliteRebuild.ts" },
   "scripts": { "typecheck": "tsc --noEmit" }
 }

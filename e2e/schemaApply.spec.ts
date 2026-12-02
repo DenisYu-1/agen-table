@@ -68,4 +68,23 @@ for (const engine of ENGINES) {
     await expect(form.getByRole('textbox', { name: 'Name of extra' })).toHaveValue('extra');
     await expect(form.getByRole('listitem', { name: 'extra' })).toHaveAttribute('data-mark', 'added');
   });
+
+  test(`${NAMES[engine]}: dropping a column shows its impact and asks again before the data is lost`, async ({ page, server, databases }) => {
+    await databases.query(engine, `DROP TABLE IF EXISTS ${TABLE}`);
+    await databases.query(engine, `CREATE TABLE ${TABLE} (id INTEGER NOT NULL, note VARCHAR(20) NULL)`);
+    await connect(page, server, engine, databases);
+    await item(page, TABLE).click();
+    await page.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'Edit', exact: true }).click();
+    const form = page.getByRole('dialog', { name: `Edit columns of ${TABLE}` });
+    await form.getByRole('button', { name: 'Remove note' }).click();
+    await expect(form.getByRole('list', { name: 'Impact' })).toContainText('Dropping note deletes its values');
+    await form.getByRole('button', { name: 'Apply' }).click();
+    const loss = page.getByRole('dialog', { name: 'Apply changes that lose data?' });
+    await loss.getByRole('button', { name: 'Keep editing' }).click();
+    await expect(form).toBeVisible();
+    await form.getByRole('button', { name: 'Apply' }).click();
+    await loss.getByRole('button', { name: 'Apply and lose data' }).click();
+    await expect(form).toBeHidden();
+    await expect(page.getByRole('region', { name: 'Details' })).toContainText('Columns1');
+  });
 }

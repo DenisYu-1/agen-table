@@ -2,7 +2,8 @@
  * Changing a table's columns: the form's rows, the changes they make, and the SQL of each change for an Engine.
  * Later formats (Migrations) take the same `ColumnChange` list and say it their own way.
  */
-import type { ColumnInfo, Engine } from './index.ts';
+import type { ColumnInfo, Engine, TableStructure } from './index.ts';
+import { sqliteSql } from './sqliteRebuild.ts';
 import { quoteName } from './sql.ts';
 
 /** A column as the form holds it. */
@@ -66,8 +67,10 @@ export function columnSql(
   engine: Engine,
   { schema, table }: { schema: string; table: string },
   changes: readonly ColumnChange[],
+  /** What the table was read as; SQLite needs it, to rebuild the table. */
+  structure?: TableStructure,
 ): string[] {
-  if (engine === 'sqlite') throw new Error('Changing the columns of an SQLite table is not supported yet');
+  if (engine === 'sqlite') return sqliteSql({ schema, table }, changes, [], structure);
   const q = (name: string) => quoteName(engine, name);
   const alter = `ALTER TABLE ${q(schema)}.${q(table)}`;
   const definition = (column: ColumnDraft) => {

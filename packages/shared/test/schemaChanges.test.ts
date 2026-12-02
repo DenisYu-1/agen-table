@@ -105,7 +105,3 @@ it('quotes names that hold quotes', () => {
     'ALTER TABLE `a``b`.`t` DROP COLUMN `c``d`;',
   ]);
 });
-
-it('has no SQL for SQLite yet', () => {
-  expect(() => columnSql('sqlite', table, [{ kind: 'drop', name: 'id' }])).toThrow(/SQLite/);
-});

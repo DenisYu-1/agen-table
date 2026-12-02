@@ -67,10 +67,6 @@ it('writes an expression as it is, not as a name', () => {
   ]);
 });
 
-it('has no SQL for SQLite yet', () => {
-  expect(() => indexSql('sqlite', table, [{ kind: 'drop', name: 'x' }])).toThrow(/SQLite/);
-});
-
 describe('the statements of columns and indexes together', () => {
   it('drops indexes before columns go and adds them after columns come', () => {
     const columns: ColumnChange[] = [

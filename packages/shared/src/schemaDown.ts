@@ -25,6 +25,9 @@ export interface Down {
 }
 
 export function downOf({ engine, schema, table, columns, indexes, before }: SchemaChange): Down {
+  // SQLite changes are made by `ALTER` or a table rebuild decided from the structure, and the structure after the
+  // change is not known here, so the down step is not generated.
+  if (engine === 'sqlite') return { statements: [], lossy: ['SQLite: the change is not undone here; undo it by hand'] };
   const lossy: string[] = [];
   const column = (name: string) => before.columns.find((one) => one.name === name);
   const index = (name: string) => before.indexes.find((one) => one.name === name);
