@@ -13,6 +13,7 @@ import { impactOf, losesData } from '@agentable/shared/schemaImpact';
 import { useId, useMemo, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { ConfirmWritesDialog } from './ConfirmWritesDialog.tsx';
+import { CreateSqlFile } from './CreateSqlFile.tsx';
 import { Dialog } from './Dialog.tsx';
 import { EditIndexes, indexMarkOf } from './EditIndexes.tsx';
 import { DataLossDialog, ImpactList } from './SchemaImpact.tsx';
@@ -186,6 +187,7 @@ export function EditColumns({
             {statements.length ? sql : '-- No changes'}
           </pre>
           <ImpactList impacts={impacts} />
+          <CreateSqlFile fetchJson={fetchJson} project={connection.project} table={table} statements={statements} />
           {problem !== undefined && (
             <p role="alert" className="banner-danger m-0 whitespace-pre-wrap">
               {problem} Your changes are kept.

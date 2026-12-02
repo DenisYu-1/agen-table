@@ -3,6 +3,6 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "exports": { ".": "./src/index.ts", "./connectionUrl": "./src/connectionUrl.ts", "./sql": "./src/sql.ts", "./schemaChanges": "./src/schemaChanges.ts", "./indexChanges": "./src/indexChanges.ts", "./schemaImpact": "./src/schemaImpact.ts" },
+  "exports": { ".": "./src/index.ts", "./connectionUrl": "./src/connectionUrl.ts", "./sql": "./src/sql.ts", "./schemaChanges": "./src/schemaChanges.ts", "./indexChanges": "./src/indexChanges.ts", "./sqlFile": "./src/sqlFile.ts", "./schemaImpact": "./src/schemaImpact.ts" },
   "scripts": { "typecheck": "tsc --noEmit" }
 }
