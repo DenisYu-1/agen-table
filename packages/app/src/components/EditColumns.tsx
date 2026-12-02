@@ -1,8 +1,10 @@
 /** Table details' Edit form: change a table's columns and see the SQL it would take. Nothing is applied here. */
 import type { Engine, TableStructure } from '@agentable/shared';
-import { changesOf, columnSql, rowChanges, rowsOf, type ColumnDraft, type ColumnRow } from '@agentable/shared/schemaChanges';
+import { changesOf, rowChanges, rowsOf, type ColumnDraft, type ColumnRow } from '@agentable/shared/schemaChanges';
+import { indexChangesOf, indexRowsOf, schemaSql, type IndexRow } from '@agentable/shared/indexChanges';
 import { useId, useMemo, useState } from 'react';
 import { Dialog } from './Dialog.tsx';
+import { EditIndexes, indexMarkOf } from './EditIndexes.tsx';
 
 /** What a row is marked as, if it is pending. */
 export function markOf(row: ColumnRow): 'added' | 'removed' | 'changed' | undefined {
@@ -28,7 +30,11 @@ export function EditColumns({
   const [rows, setRows] = useState<ColumnRow[]>(() => rowsOf(structure.columns));
   // An added row that is removed is simply gone.
   const shown = rows.filter((row) => row.original || !row.removed);
-  const statements = useMemo(() => columnSql(engine, { schema, table }, changesOf(rows)), [engine, schema, table, rows]);
+  const [indexRows, setIndexRows] = useState<IndexRow[]>(() => indexRowsOf(structure.indexes));
+  const statements = useMemo(
+    () => schemaSql(engine, { schema, table }, changesOf(rows), indexChangesOf(indexRows)),
+    [engine, schema, table, rows, indexRows],
+  );
 
   const update = (row: ColumnRow, change: Partial<ColumnRow>) =>
     setRows((all) => all.map((one) => (one === row ? { ...one, ...change } : one)));
@@ -40,7 +46,7 @@ export function EditColumns({
         ? all.map((one) => (one === row ? { original, draft: original } : one))
         : all.filter((one) => one !== row);
     });
-  const pending = shown.filter(markOf).length;
+  const pending = shown.filter(markOf).length + indexRows.filter(indexMarkOf).length;
 
   return (
     <Dialog wide aria-labelledby={`${id}-title`} onClose={onClose}>
@@ -114,10 +120,15 @@ export function EditColumns({
           >
             Add column
           </button>
-          <button type="button" className="btn btn-sm" disabled={!pending} onClick={() => setRows(rowsOf(structure.columns))}>
+          <button type="button" className="btn btn-sm" disabled={!pending} onClick={() => {
+              setRows(rowsOf(structure.columns));
+              setIndexRows(indexRowsOf(structure.indexes));
+            }}
+          >
             Discard all
           </button>
         </div>
+        <EditIndexes rows={indexRows} onChange={setIndexRows} />
         <span className="cap">SQL</span>
         <pre aria-label="SQL" className="m-0 max-h-[30vh] overflow-auto rounded-md border border-divider p-2 font-mono text-[12px] whitespace-pre-wrap">
           {statements.length ? statements.join('\n') : '-- No changes'}
