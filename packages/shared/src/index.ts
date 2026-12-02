@@ -871,7 +871,7 @@ export type ExportFormat = (typeof EXPORT_FORMATS)[number];
  * What to export: all rows of a table (or those `where` keeps), or the rows one statement reads. The rows are
  * read again, not taken from what the grid has loaded.
  */
-export type ExportSource = { schema: string; table: string; where?: string; orderBy?: string } | { sql: string };
+export type ExportSource = (TableRef & { where?: string; orderBy?: string }) | { sql: string };
 
 export type ExportRequest = ConnectionRef & {
   format: ExportFormat;
@@ -887,8 +887,11 @@ export interface ExportResult {
   rows: number;
 }
 
+/** A table, by its schema and name. */
+export type TableRef = { schema: string; table: string };
+
 /** The table whose rows are asked about. */
-export type GridEditRequest = ConnectionRef & { schema: string; table: string };
+export type GridEditRequest = ConnectionRef & TableRef;
 
 /**
  * Whether the rows of a table can be changed. Rows are identified by the primary key, else by a unique key
@@ -913,9 +916,7 @@ export type RowChange =
  * Changes to a table, in the order they are made. Without `apply` they are only turned into SQL; with it they
  * are run in one transaction, all or none.
  */
-export type GridChangesRequest = ConnectionRef & {
-  schema: string;
-  table: string;
+export type GridChangesRequest = ConnectionRef & TableRef & {
   changes: RowChange[];
   apply?: boolean;
   /** The `approval` of a `confirm` the user has just agreed to: these same changes are applied without asking again. */

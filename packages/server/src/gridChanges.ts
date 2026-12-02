@@ -12,17 +12,16 @@ import {
   type WritesToConfirm,
   safetyOf,
   type RowChange,
+  type TableRef,
   type TableStructure,
   type Value,
 } from '@agentable/shared';
-import { quoteName, toConfirm } from '@agentable/shared/sql';
-import { createHash } from 'node:crypto';
+import { quoteName } from '@agentable/shared/sql';
 import type { FastifyInstance } from 'fastify';
+import { unapproved, type ConfirmTarget } from './confirmation.ts';
 import type { Session, Step } from './drivers/driver.ts';
-import { literal } from './grid.ts';
+import { binaryLiteral, literal } from './grid.ts';
 import { httpError } from './jsonFile.ts';
-
-type Table = { schema: string; table: string };
 
 const isDefault = (cell: CellValue): cell is { default: true } =>
   cell !== null && typeof cell === 'object' && 'default' in cell;
@@ -51,7 +50,7 @@ function keyOf(structure: TableStructure, readOnly: boolean): GridEditable {
 }
 
 /** Whether the rows of a table can be changed, and by which key. */
-export async function editableOf(session: Session, { schema, table }: Table, readOnly: boolean) {
+export async function editableOf(session: Session, { schema, table }: TableRef, readOnly: boolean) {
   return keyOf(await session.table(schema, table), readOnly);
 }
 
@@ -76,11 +75,11 @@ function statement(engine: Engine, parts: Part[], expect?: number, probe?: Step[
 function written(engine: Engine, value: Value): string {
   if (value === null) return 'NULL';
   if (typeof value === 'string') return literal(engine, value);
-  return engine === 'postgresql' ? `'\\x${value.hex}'::bytea` : `X'${value.hex}'`;
+  return binaryLiteral(engine, value.hex);
 }
 
 /** The statements of the changes, one for each, in order. */
-export function buildChanges(engine: Engine, structure: TableStructure, key: string[], { schema, table }: Table, changes: RowChange[]) {
+export function buildChanges(engine: Engine, structure: TableStructure, key: string[], { schema, table }: TableRef, changes: RowChange[]) {
   const quoted = (name: string) => quoteName(engine, name);
   const from = `${quoted(schema)}.${quoted(table)}`;
   const mysqlLike = engine === 'mysql' || engine === 'mariadb';
@@ -181,7 +180,7 @@ export async function changeTable(
   request: Pick<GridChangesRequest, 'schema' | 'table' | 'changes' | 'apply' | 'confirmed'>,
   readOnly: boolean,
   /** The Connection, for its Confirm writes; without it nothing is asked. */
-  target?: Parameters<typeof safetyOf>[0] & { name: string },
+  target?: ConfirmTarget,
 ): Promise<GridChangesResult> {
   const { schema, table, changes } = request;
   const structure = await session.table(schema, table);
@@ -198,27 +197,28 @@ export async function changeTable(
   if (!request.apply) return { statements: review };
   if (target) {
     const { confirmWrites, tier } = safetyOf(target);
-    const sql = review.join('\n');
-    const asked = toConfirm(engine, review, { confirmWrites, manual: false, inTransaction: false });
-    if (asked.length) {
-      const approval = createHash('sha256')
-        .update(JSON.stringify([target.name, tier, schema, table, sql, asked]))
-        .digest('base64url');
-      if (request.confirmed !== approval) {
-        let from = 0;
-        const places = review.map((statement) => {
-          const place = { from, to: from + statement.length };
-          from = place.to + 1;
-          return place;
-        });
-        const confirm: WritesToConfirm = {
-          connection: target.name,
-          tier,
-          statements: asked.map(({ index, noWhere }) => ({ ...places[index]!, ...(noWhere && { noWhere }) })),
-          approval,
-        };
-        return { statements: review, confirm };
-      }
+    const unasked = unapproved(
+      engine,
+      review,
+      { confirmWrites, manual: false, inTransaction: false },
+      [target.name, tier, schema, table],
+      review.join('\n'),
+      request.confirmed,
+    );
+    if (unasked) {
+      let from = 0;
+      const places = review.map((statement) => {
+        const place = { from, to: from + statement.length };
+        from = place.to + 1;
+        return place;
+      });
+      const confirm: WritesToConfirm = {
+        connection: target.name,
+        tier,
+        statements: unasked.asked.map(({ index, noWhere }) => ({ ...places[index]!, ...(noWhere && { noWhere }) })),
+        approval: unasked.approval,
+      };
+      return { statements: review, confirm };
     }
   }
   const outcome = await session.apply(built.steps.map(({ sql, params, expect, probe }) => ({ sql, params, expect, probe })));
@@ -240,7 +240,7 @@ export async function changeTable(
 /** `POST /api/grid/edit` and `POST /api/grid/changes`: what can be changed in a table, and changing it. */
 export function changeRoutes(
   app: FastifyInstance,
-  sessionOf: (ref: ConnectionRef) => { session: Session; engine: Engine; readOnly: boolean; target?: Parameters<typeof safetyOf>[0] & { name: string } },
+  sessionOf: (ref: ConnectionRef) => { session: Session; engine: Engine; readOnly: boolean; target?: ConfirmTarget },
 ) {
   const text = { type: 'string' };
   const where = { id: text, project: text, schema: text, table: text };

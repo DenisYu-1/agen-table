@@ -310,6 +310,7 @@
 .agentable .dg tr.del td:not(.rn) { background: var(--color-danger-bg); color: var(--color-danger); text-decoration: line-through; }
 .agentable .dg tr.new td.rn { color: var(--color-ok); font-weight: 600; }
 .agentable .dg .cellinput { width: 100%; min-width: 80px; height: 22px; box-sizing: border-box; font: inherit; padding: 0 4px; }
+.agentable .dg .cellinput[aria-invalid="true"] { outline: 1px solid var(--color-danger); }
 .agentable .gridbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; border-bottom: 1px solid var(--color-divider); }
 .agentable .gridbar label { display: flex; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 0; }
 .agentable .gridbar input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; }

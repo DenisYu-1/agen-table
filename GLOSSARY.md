@@ -65,6 +65,26 @@ _Avoid_: Log, audit log
 A named SQL file the user can run again.
 _Avoid_: Snippet, bookmark
 
+**Grid**:
+The table of rows that shows a table's rows or a Console's result. In a table it can be edited; in a Console it is read only.
+_Avoid_: Data table, spreadsheet
+
+**Table tab**:
+A tab that shows one table of a Connection in a Grid, with its filter and sort, and where its rows are changed.
+_Avoid_: Data editor, table view
+
+**Pending changes**:
+The edits, new rows and deletions made in a Table tab's Grid and not yet applied. They are applied together in one transaction, or not at all.
+_Avoid_: Draft, dirty rows
+
+**Review**:
+Reading the SQL of the Pending changes before they are applied.
+_Avoid_: Preview, diff
+
+**Export**:
+Writing the rows of a table, or of a result, to a file in a chosen format.
+_Avoid_: Dump, download
+
 **Migration**:
 A file in a Project that changes a database's structure when run.
 

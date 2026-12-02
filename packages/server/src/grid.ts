@@ -19,11 +19,12 @@ const COUNT_UP_TO = 100_000;
 /** What of a request says which rows. */
 export type TableRead = Omit<GridRequest, keyof ConnectionRef>;
 
-const quoted = quoteName;
-
 /** Text as a string literal. MySQL's backslash is an escape, which a doubled one undoes. */
 export const literal = (engine: Engine, text: string) =>
   `'${(engine === 'mysql' || engine === 'mariadb' ? text.replaceAll('\\', '\\\\') : text).replaceAll("'", "''")}'`;
+
+/** Bytes as a literal, from their hex digits. */
+export const binaryLiteral = (engine: Engine, hex: string) => (engine === 'postgresql' ? `'\\x${hex}'` : `X'${hex}'`);
 
 /**
  * A raw piece of SQL on a line of its own, in brackets when `wrapped`, so that a comment at its end does not
@@ -39,7 +40,7 @@ const clause = (keyword: string, text: string | undefined, wrapped = false) => {
 async function estimated(engine: Engine, session: Session, { schema, table }: TableRead): Promise<number | undefined> {
   let sql: string;
   if (engine === 'postgresql') {
-    const name = `${quoted(engine, schema)}.${quoted(engine, table)}`;
+    const name = `${quoteName(engine, schema)}.${quoteName(engine, table)}`;
     sql = `SELECT reltuples::bigint FROM pg_class WHERE oid = to_regclass(${literal(engine, name)})`;
   } else if (engine === 'mysql' || engine === 'mariadb') {
     sql = `SELECT table_rows FROM information_schema.tables WHERE table_schema = ${literal(engine, schema)} AND table_name = ${literal(engine, table)}`;
@@ -72,7 +73,7 @@ export function exclusively<T>(session: Session, work: () => Promise<T>): Promis
   return next;
 }
 
-const fromOf = (engine: Engine, { schema, table }: Which) => `${quoted(engine, schema)}.${quoted(engine, table)}`;
+const fromOf = (engine: Engine, { schema, table }: Which) => `${quoteName(engine, schema)}.${quoteName(engine, table)}`;
 
 /** The query for the rows a request means, all of them: the grid reads it a page at a time, an export whole. */
 export const selectOf = (engine: Engine, read: Which) =>

@@ -45,7 +45,7 @@ export interface GridEditing {
   /** How many new rows there are; they show above the rows read. */
   added: number;
   active?: { target: number; column: number };
-  editing?: { target: number; column: number; text: string };
+  editing?: { target: number; column: number; text: string; invalid?: boolean };
   onActivate: (target: number, column: number) => void;
   onEdit: (target: number, column: number, read?: Value[]) => void;
   onText: (text: string) => void;
@@ -103,7 +103,7 @@ const Row = memo(function Row({
             onDoubleClick={editing && row ? () => editing.onEdit(index, at, row) : undefined}
           >
             {typing && editing ? (
-              <CellInput editing={editing} text={typing.text} />
+              <CellInput editing={editing} text={typing.text} invalid={typing.invalid} />
             ) : row ? (
               <Cell value={value} />
             ) : (
@@ -116,11 +116,13 @@ const Row = memo(function Row({
   );
 });
 
-function CellInput({ editing, text }: { editing: GridEditing; text: string }) {
+function CellInput({ editing, text, invalid }: { editing: GridEditing; text: string; invalid?: boolean }) {
   return (
     <input
       aria-label="Edit cell"
       className="cellinput"
+      aria-invalid={invalid || undefined}
+      title={invalid ? 'Binary is typed as hex digits in pairs, such as 0x00ff' : undefined}
       autoFocus
       value={text}
       onChange={(event) => editing.onText(event.target.value)}
@@ -151,7 +153,7 @@ function NewRow({ target, columns, editing }: { target: number; columns: GridCol
             onClick={() => editing.onActivate(target, at)}
             onDoubleClick={() => editing.onEdit(target, at)}
           >
-            {typing ? <CellInput editing={editing} text={typing.text} /> : <Cell value={value} />}
+            {typing ? <CellInput editing={editing} text={typing.text} invalid={typing.invalid} /> : <Cell value={value} />}
           </td>
         );
       })}

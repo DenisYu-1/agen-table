@@ -11,13 +11,14 @@ import {
   type ExportResult,
   type ExportSource,
   type ResultColumn,
+  type TableRef,
   type Value,
   EXPORT_FORMATS,
 } from '@agentable/shared';
 import { classify, quoteName, splitStatements } from '@agentable/shared/sql';
 import type { FastifyInstance } from 'fastify';
 import type { Session } from './drivers/driver.ts';
-import { exclusively, literal, selectOf } from './grid.ts';
+import { binaryLiteral, exclusively, literal, selectOf } from './grid.ts';
 import { httpError } from './jsonFile.ts';
 import { reason } from './openSession.ts';
 
@@ -92,9 +93,8 @@ function json(): Writer {
   };
 }
 
-function inserts(engine: Engine, table: { schema: string; table: string } | undefined): Writer {
+function inserts(engine: Engine, table: TableRef | undefined): Writer {
   const into = table ? `${quoteName(engine, table.schema)}.${quoteName(engine, table.table)}` : quoteName(engine, 'result');
-  const bytes = (hex: string) => (engine === 'postgresql' ? `'\\x${hex}'` : `X'${hex}'`);
   return {
     head: () => '',
     row: (columns, row) => {
@@ -103,7 +103,7 @@ function inserts(engine: Engine, table: { schema: string; table: string } | unde
         value === null
           ? 'NULL'
           : typeof value !== 'string'
-            ? bytes(value.hex)
+            ? binaryLiteral(engine, value.hex)
             : isNumber(columns[at]!, value)
               ? value
               : literal(engine, value),

@@ -186,6 +186,9 @@ export const schemasFrom = (rows: unknown[]): SchemaInfo[] =>
 /** Bytes as a `Value`. */
 export const hex = (bytes: Uint8Array): Value => ({ hex: Buffer.from(bytes).toString('hex') });
 
+/** Parameters as a driver takes them: bytes as a `Buffer`. */
+export const bound = (params: Value[]) => params.map((value) => (value && typeof value === 'object' ? Buffer.from(value.hex, 'hex') : value));
+
 /** A table's structure in one order on every Engine: columns as they are, the primary key first, names after. */
 export const inOrder = (structure: TableStructure): TableStructure => ({
   columns: structure.columns,

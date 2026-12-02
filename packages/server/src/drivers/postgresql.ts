@@ -4,7 +4,7 @@ import type { ConnectionOptions } from 'node:tls';
 import { safetyOf, type StatementResult, type TransactionState, type Value } from '@agentable/shared';
 import pg from 'pg';
 import Cursor from 'pg-cursor';
-import { applying, byName, faultAt, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { applying, bound, byName, faultAt, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { explaining, postgresqlPlan } from './plan.ts';
 import { postgresqlDdl } from './postgresqlDdl.ts';
 import { postgresqlObjects } from './postgresqlObjects.ts';
@@ -241,7 +241,7 @@ export const postgresql: Driver<ServerTarget> = {
       apply: (steps) =>
         turn(() =>
           applying(async (sql, params) => {
-            const values = params.map((value) => (value && typeof value === 'object' ? Buffer.from(value.hex, 'hex') : value));
+            const values = bound(params);
             const config = { text: sql, values, ...(values.length && { queryMode: 'extended' }) } as pg.QueryConfig;
             return (await client.query(config)).rowCount ?? 0;
           }, steps),

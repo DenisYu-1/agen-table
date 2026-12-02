@@ -20,6 +20,18 @@ const insertOf = (target: number) => -1 - target;
 export const isDefault = (cell: CellValue | undefined): cell is { default: true } =>
   cell !== null && typeof cell === 'object' && 'default' in cell;
 
+/** Whether a column's type, as the Engine writes it, holds bytes. */
+export const isBinaryType = (type: string | undefined) => /blob|binary|bytea/i.test(type ?? '');
+
+/** Bytes as they are typed: `0x` and hex digits, in pairs. */
+export const hexText = (value: { hex: string }) => `0x${value.hex}`;
+
+/** Bytes from what was typed: hex digits in pairs, with `0x` before them and spaces between them if wanted. `undefined` if it is not. */
+export function parseHex(text: string): { hex: string } | undefined {
+  const digits = text.trim().replace(/^0x/i, '').replace(/\s+/g, '');
+  return /^([0-9a-f]{2})*$/i.test(digits) ? { hex: digits.toLowerCase() } : undefined;
+}
+
 function same(left: CellValue | undefined, right: CellValue | undefined): boolean {
   if (left === null || right === null || typeof left === 'string' || typeof right === 'string' || !left || !right) return left === right;
   if (isDefault(left) || isDefault(right)) return isDefault(left) && isDefault(right);
@@ -117,7 +129,7 @@ export function changesOf(pending: Pending, columns: string[], key: string[]): R
       set: Object.fromEntries(named),
     });
   }
-  for (const [, read] of pending.deletes) changes.push({ kind: 'delete', key: byName(read, key) });
+  for (const read of pending.deletes.values()) changes.push({ kind: 'delete', key: byName(read, key), original: byName(read, columns.filter((name) => !key.includes(name))) });
   for (const cells of pending.inserts) {
     changes.push({ kind: 'insert', values: Object.fromEntries([...cells].map(([column, value]) => [columns[column]!, value])) });
   }

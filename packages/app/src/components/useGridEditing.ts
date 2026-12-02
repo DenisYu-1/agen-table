@@ -2,10 +2,12 @@ import type { CellValue, GridEditable, Value } from '@agentable/shared';
 import { useCallback, useMemo, useState } from 'react';
 import {
   addRow,
+  hexText,
   cellOf,
   changesOf,
   isDefault,
   NO_CHANGES,
+  parseHex,
   pendingCount,
   revertAll,
   revertCell,
@@ -23,18 +25,29 @@ const textOf = (value: CellValue | undefined) =>
  * The pending changes of a grid, and what the user does to them. `editable` is what the server said of the table:
  * without a key to find rows by, nothing can be changed.
  */
-export function useGridEditing(columns: string[], rowAt: (index: number) => Value[] | undefined, editable?: GridEditable) {
+export function useGridEditing(
+  columns: string[],
+  rowAt: (index: number) => Value[] | undefined,
+  editable?: GridEditable,
+  /** Which columns hold bytes, which are typed as hex. */
+  binary: boolean[] = [],
+) {
   const [pending, setPending] = useState<Pending>(NO_CHANGES);
   const [active, setActive] = useState<{ target: number; column: number }>();
-  const [typing, setTyping] = useState<{ target: number; column: number; text: string; initial: string }>();
+  const [typing, setTyping] = useState<{ target: number; column: number; text: string; initial: string; invalid?: boolean }>();
 
   const activate = useCallback((target: number, column: number) => setActive({ target, column }), []);
   const readOf = (target: number) => (target < 0 ? undefined : rowAt(target));
   const commit = () => {
     if (!typing) return;
     const { target, column, text, initial } = typing;
+    if (text === initial) return setTyping(undefined);
+    if (binary[column]) {
+      const bytes = parseHex(text);
+      if (!bytes) return setTyping({ ...typing, invalid: true });
+      setPending((now) => setCell(now, target, column, bytes, readOf(target)));
+    } else setPending((now) => setCell(now, target, column, text, readOf(target)));
     setTyping(undefined);
-    if (text !== initial) setPending((now) => setCell(now, target, column, text, readOf(target)));
   };
 
   const editing = useMemo((): GridEditing | undefined => {
@@ -48,18 +61,16 @@ export function useGridEditing(columns: string[], rowAt: (index: number) => Valu
       onActivate: activate,
       onEdit: (target, column, read) => {
         const { value } = cellOf(pending, target, column, read);
-        // Binary is not typed.
-        if (value !== null && value !== undefined && typeof value === 'object' && !isDefault(value)) return;
         setActive({ target, column });
-        const initial = textOf(value);
+        const initial = value && typeof value === 'object' && !isDefault(value) ? hexText(value) : textOf(value);
         setTyping({ target, column, text: initial, initial });
       },
-      onText: (text) => setTyping((now) => now && { ...now, text }),
+      onText: (text) => setTyping((now) => now && { ...now, text, invalid: false }),
       onCommit: commit,
       onCancel: () => setTyping(undefined),
     };
     // `commit` reads `typing`, which is in the list.
-  }, [editable, pending, active, typing, activate]);
+  }, [editable, pending, active, typing, activate, binary]);
 
   const onActive = (change: (target: number, column: number) => void) => active && change(active.target, active.column);
   return {

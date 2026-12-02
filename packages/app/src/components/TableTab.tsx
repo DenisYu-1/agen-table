@@ -13,6 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Item } from '../home.ts';
 import { constraintsOf, followWhere } from '../gridModel.ts';
+import { isBinaryType } from '../gridEdits.ts';
 import { DataGrid, type GridColumn } from './DataGrid.tsx';
 import { GridEditBar } from './GridEditBar.tsx';
 import { ReviewDialog } from './ReviewDialog.tsx';
@@ -230,6 +231,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, onPending }
     useMemo(() => columns.map(({ name }) => name), [columns]),
     rowAt,
     editable,
+    useMemo(() => marked.map(({ type }) => isBinaryType(type)), [marked]),
   );
   /** Pending changes are told by row place, so they are asked about before the rows are read again. */
   const [discarding, setDiscarding] = useState<Query>();

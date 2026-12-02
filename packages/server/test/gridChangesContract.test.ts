@@ -161,6 +161,27 @@ describe('the Driver contract: changing rows from the grid', () => {
       expect(await rows('SELECT v FROM pairs ORDER BY a, b')).toEqual([['theirs'], ['Q']]);
     });
 
+    it('does not delete a row that someone else changed, and says so', async () => {
+      await sql(`INSERT INTO pairs VALUES (7, 'd', 'old')`);
+      await sql(`UPDATE pairs SET v = 'theirs' WHERE a = 7`);
+      const result = await edit('pairs', [{ kind: 'delete', key: { a: '7', b: 'd' }, original: { v: 'old' } }]);
+      expect(result.applied).toBeUndefined();
+      expect(result.failure).toMatchObject({ kind: 'changed', change: 0 });
+      expect(await rows('SELECT v FROM pairs WHERE a = 7')).toEqual([['theirs']]);
+      expect((await edit('pairs', [{ kind: 'delete', key: { a: '7', b: 'd' }, original: { v: 'theirs' } }])).applied).toBe(true);
+    });
+
+    it('matches NULL, decimals, JSON and binary as the original of a delete', async () => {
+      const big = exact ? '12345678901234.123456' : '12.5';
+      const bin = { hex: '00ff10' };
+      await edit('Items', [{ kind: 'insert', values: { id: '40', amount: big, doc: '{"a": 1}', bin } }]);
+      const [[doc]] = (await rows(`SELECT doc FROM ${q}Items${q} WHERE id = 40`)) as [[string]];
+      const original = { name: null, amount: big, doc, bin, tag: 'none' };
+      expect((await edit('Items', [{ kind: 'delete', key: { id: '40' }, original: { ...original, bin: { hex: 'aa' } } }])).failure?.kind).toBe('changed');
+      expect((await edit('Items', [{ kind: 'delete', key: { id: '40' }, original: { ...original, name: 'x' } }])).failure?.kind).toBe('changed');
+      expect((await edit('Items', [{ kind: 'delete', key: { id: '40' }, original }])).applied).toBe(true);
+    });
+
     it('says a row vanished, and applies nothing', async () => {
       const result = await edit('pairs', [
         { kind: 'insert', values: { a: '9', b: 'z', v: 'new' } },

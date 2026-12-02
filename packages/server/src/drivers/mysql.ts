@@ -10,7 +10,7 @@ import {
   type RowDataPacket,
   type SslOptions,
 } from 'mysql2/promise';
-import { applying, byName, faultAt, hex, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
+import { applying, bound, byName, faultAt, hex, oneAtATime, schemasFrom, type Driver, type ServerTarget } from './driver.ts';
 import { mysqlDdl } from './mysqlDdl.ts';
 import { mysqlObjects } from './mysqlObjects.ts';
 import { cancellable, stopBeforeClosing, unreadResult, type Source } from './reading.ts';
@@ -334,7 +334,7 @@ export const mysql: Driver<ServerTarget> = {
       apply: (steps) =>
         turn(() =>
           applying(async (sql, params) => {
-            const values = params.map((value) => (value && typeof value === 'object' ? Buffer.from(value.hex, 'hex') : value));
+            const values = bound(params);
             try {
               const asked = params.length
                 ? connection.execute({ sql, values, timeout: queryTimeoutMs })

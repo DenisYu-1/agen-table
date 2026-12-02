@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addRow, cellOf, changesOf, newRow, NO_CHANGES, pendingCount, revertAll, revertCell, revertRow, setCell, toggleDelete } from '../src/gridEdits.ts';
+import { hexText, isBinaryType, parseHex, addRow, cellOf, changesOf, newRow, NO_CHANGES, pendingCount, revertAll, revertCell, revertRow, setCell, toggleDelete } from '../src/gridEdits.ts';
 
 const columns = ['id', 'name', 'note'];
 const key = ['id'];
@@ -39,7 +39,9 @@ describe('pending changes of a grid', () => {
 
   it('marks a row for deletion, once, and unmarks it', () => {
     const marked = toggleDelete(NO_CHANGES, 2, row);
-    expect(changesOf(marked, columns, key)).toEqual([{ kind: 'delete', key: { id: '1' } }]);
+    expect(changesOf(marked, columns, key)).toEqual([
+      { kind: 'delete', key: { id: '1' }, original: { name: 'a', note: null } },
+    ]);
     expect(pendingCount(toggleDelete(marked, 2, row))).toBe(0);
   });
 
@@ -54,5 +56,26 @@ describe('pending changes of a grid', () => {
     expect(cellOf(added, newRow(0), 0)).toEqual({ value: undefined, changed: false });
     expect(changesOf(added, columns, key)).toEqual([{ kind: 'insert', values: { name: 'x' } }]);
     expect(pendingCount(revertRow(added, newRow(0)))).toBe(0);
+  });
+});
+
+describe('typing binary', () => {
+  it('reads hex, with or without 0x and spaces', () => {
+    expect(parseHex('0x00FF10')).toEqual({ hex: '00ff10' });
+    expect(parseHex('00 ff 10')).toEqual({ hex: '00ff10' });
+    expect(parseHex('0x')).toEqual({ hex: '' });
+  });
+
+  it('refuses what is not whole bytes of hex', () => {
+    for (const text of ['0xabc', 'xyz', '0x0g', '1 2 3', '0x0x00']) expect(parseHex(text)).toBeUndefined();
+  });
+
+  it('writes bytes as it reads them', () => {
+    expect(parseHex(hexText({ hex: 'abcd' }))).toEqual({ hex: 'abcd' });
+  });
+
+  it('knows the binary types of the Engines', () => {
+    for (const type of ['bytea', 'BLOB', 'longblob', 'varbinary(16)', 'binary(4)']) expect(isBinaryType(type)).toBe(true);
+    for (const type of ['text', 'varchar(20)', undefined]) expect(isBinaryType(type)).toBe(false);
   });
 });

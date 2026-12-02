@@ -163,6 +163,43 @@ for (const engine of ENGINES) {
     await review(page).getByRole('button', { name: 'Cancel' }).click();
     await expect(pending(page)).toHaveText('1 pending change');
   });
+
+  test(`${NAMES[engine]}: deleting a row that someone else changed is reported, not done`, async ({ page, server, databases }) => {
+    await reset(databases, engine);
+    await openTable(page, server, engine, databases);
+    await cell(page, 1, 1).click();
+    await button(page, 'Delete row').click();
+    await databases.query(engine, `UPDATE ${TABLE} SET note = 'theirs' WHERE id = 2`);
+    await button(page, 'Review changes').click();
+    await review(page).getByRole('button', { name: 'Apply' }).click();
+    await expect(review(page).getByRole('alert')).toContainText('has been changed by someone else');
+    expect(await databases.query(engine, `SELECT note FROM ${TABLE} WHERE id = 2`)).toEqual([{ note: 'theirs' }]);
+  });
+
+  test(`${NAMES[engine]}: binary is typed as hex`, async ({ page, server, databases }) => {
+    const blob = engine === 'postgresql' ? 'bytea' : 'BLOB';
+    await databases.query(engine, `DROP TABLE IF EXISTS dg_bin`);
+    await databases.query(engine, `CREATE TABLE dg_bin (id INTEGER PRIMARY KEY, b ${blob})`);
+    await databases.query(engine, `INSERT INTO dg_bin VALUES (1, NULL)`);
+    try {
+      await openTable(page, server, engine, databases, {}, 'dg_bin');
+      const bin = page.getByRole('table', { name: 'Rows of dg_bin' }).locator('tbody tr:not([aria-hidden]):not(.new)').first().locator('td:not(.rn)').nth(1);
+      const input = page.getByRole('textbox', { name: 'Edit cell' });
+      await bin.dblclick();
+      await input.fill('0xabc');
+      await input.press('Enter');
+      await expect(input).toHaveAttribute('aria-invalid', 'true');
+      await input.fill('0x00ff10');
+      await input.press('Enter');
+      await expect(bin).toHaveText('0x00ff10');
+      await button(page, 'Review changes').click();
+      await review(page).getByRole('button', { name: 'Apply' }).click();
+      await expect(review(page)).toHaveCount(0);
+      await expect(bin).toHaveText('0x00ff10');
+    } finally {
+      await databases.query(engine, `DROP TABLE IF EXISTS dg_bin`);
+    }
+  });
 }
 
 test('a Read-only connection and a table without a key cannot be edited, and say why', async ({ page, server, databases }) => {
