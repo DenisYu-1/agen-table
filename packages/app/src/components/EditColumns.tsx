@@ -11,6 +11,7 @@ import { changesOf, columnSql, rowChanges, rowsOf, type ColumnDraft, type Column
 import { useId, useMemo, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import { ConfirmWritesDialog } from './ConfirmWritesDialog.tsx';
+import { CreateSqlFile } from './CreateSqlFile.tsx';
 import { Dialog } from './Dialog.tsx';
 
 /** What a row is marked as, if it is pending. */
@@ -163,6 +164,7 @@ export function EditColumns({
           <pre aria-label="SQL" className="m-0 max-h-[30vh] overflow-auto rounded-md border border-divider p-2 font-mono text-[12px] whitespace-pre-wrap">
             {statements.length ? sql : '-- No changes'}
           </pre>
+          <CreateSqlFile fetchJson={fetchJson} project={connection.project} table={table} statements={statements} />
           {problem !== undefined && (
             <p role="alert" className="banner-danger m-0 whitespace-pre-wrap">
               {problem} Your changes are kept.

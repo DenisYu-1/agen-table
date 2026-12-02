@@ -1,0 +1,121 @@
+/** Edit form's "Create file": the previewed SQL as a plain SQL file in the Project, where and as named by the user. */
+import { API_PATHS } from '@agentable/shared';
+import { DEFAULT_SQL_FILE, type SqlFileRequest, type SqlFileResult, type SqlFileSettings } from '@agentable/shared/sqlFile';
+import { useEffect, useState } from 'react';
+import { errorText, type FetchJson } from '../api.ts';
+
+export function CreateSqlFile({
+  fetchJson,
+  project,
+  table,
+  statements,
+}: {
+  fetchJson: FetchJson;
+  /** The Project the Connection is in; a Personal connection has none, so no file goes anywhere. */
+  project?: string;
+  table: string;
+  statements: string[];
+}) {
+  const [settings, setSettings] = useState<SqlFileSettings>();
+  const [where, setWhere] = useState<SqlFileResult>();
+  const [done, setDone] = useState<string>();
+  const [problem, setProblem] = useState<string>();
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (project === undefined) return;
+    let current = true;
+    (fetchJson(`${API_PATHS.schemaFile}?project=${encodeURIComponent(project)}`) as Promise<SqlFileSettings>).then(
+      (found) => current && setSettings(found),
+      () => current && setSettings(DEFAULT_SQL_FILE),
+    );
+    return () => {
+      current = false;
+    };
+  }, [fetchJson, project]);
+
+  const request = (create?: true): SqlFileRequest | undefined =>
+    project === undefined || !settings ? undefined : { project, table, statements, ...settings, ...(create && { create }) };
+
+  // Where the file would go, as the folder, the pattern and the statements stand.
+  const sent = JSON.stringify(request());
+  useEffect(() => {
+    const body = request();
+    if (!body) return;
+    let current = true;
+    setDone(undefined);
+    (fetchJson(API_PATHS.schemaFile, { method: 'POST', body }) as Promise<SqlFileResult>).then(
+      (result) => current && (setWhere(result), setProblem(undefined)),
+      (failure) => current && (setWhere(undefined), setProblem(errorText(failure))),
+    );
+    return () => {
+      current = false;
+    };
+    // `sent` stands for the request.
+  }, [fetchJson, sent]);
+
+  if (project === undefined) {
+    return <p className="cap m-0">A file is written into a Project: this connection is in none.</p>;
+  }
+  const create = () => {
+    const body = request(true);
+    if (!body) return;
+    setBusy(true);
+    (fetchJson(API_PATHS.schemaFile, { method: 'POST', body }) as Promise<SqlFileResult>).then(
+      (result) => {
+        setBusy(false);
+        if (result.created) return setDone(result.relative);
+        setWhere(result);
+      },
+      (failure) => {
+        setBusy(false);
+        setProblem(errorText(failure));
+      },
+    );
+  };
+  const shown = problem ?? where?.problem;
+  const edit = (change: Partial<SqlFileSettings>) => settings && setSettings({ ...settings, ...change });
+  return (
+    <fieldset className="m-0 flex flex-col gap-1.5 border-0 p-0" aria-label="SQL file">
+      <span className="cap">SQL file in the Project</span>
+      <div className="flex gap-1.5">
+        <input
+          className="input mono flex-1"
+          aria-label="Folder"
+          placeholder="Folder in the Project"
+          value={settings?.folder ?? ''}
+          disabled={!settings}
+          onChange={(event) => edit({ folder: event.target.value })}
+        />
+        <input
+          className="input mono flex-1"
+          aria-label="Filename pattern"
+          placeholder="{timestamp}_{name}.sql"
+          title="Tokens: {timestamp} {date} {sequence} {sequence:6} {name}"
+          value={settings?.pattern ?? ''}
+          disabled={!settings}
+          onChange={(event) => edit({ pattern: event.target.value })}
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="mono min-w-0 flex-1 text-[12px]" aria-label="File path" role="status">
+          {done ? `Created ${done}` : shown ? '' : where?.relative}
+          {!done && where?.exists && ' (already there, so it is not written over)'}
+        </span>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={!statements.length || !where?.relative || !!where.exists || !!shown || busy || !!done}
+          onClick={create}
+        >
+          Create file
+        </button>
+      </div>
+      {shown && (
+        <p role="alert" className="banner-danger m-0">
+          {shown}
+        </p>
+      )}
+    </fieldset>
+  );
+}

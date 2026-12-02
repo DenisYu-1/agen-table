@@ -67,6 +67,12 @@ export const API_PATHS = {
    */
   schemaApply: '/api/schema/apply',
   /**
+   * `GET <this>?project=<path>` answers the `SqlFileSettings` remembered for an opened Project (the defaults where
+   * there are none). `POST` a `SqlFileRequest` answers a `SqlFileResult`: where the SQL's file would go, or, with
+   * `create`, writes it there (never over a file that is there) and remembers the settings for the Project.
+   */
+  schemaFile: '/api/schema/file',
+  /**
    * `POST` an `ExportRequest` answers an `ExportResult`: the rows of a table, a filter of it or a Console
    * statement, written to a file on the server's machine as they are read.
    */
