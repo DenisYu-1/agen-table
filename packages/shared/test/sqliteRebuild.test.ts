@@ -99,7 +99,7 @@ describe('SQLite changes that rebuild the table', () => {
   PRIMARY KEY ("id"),
   UNIQUE ("note"),
   FOREIGN KEY ("parent") REFERENCES "orders" ("id") ON DELETE CASCADE ON UPDATE NO ACTION,
-  CHECK (qty >= 0)
+  CHECK (amount >= 0)
 );`,
       'INSERT INTO "main"."agentable_rebuild_orders" ("id", "note", "amount", "parent") SELECT "id", "note", "qty", "parent" FROM "main"."orders";',
       'DROP TABLE "main"."orders";',
