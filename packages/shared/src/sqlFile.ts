@@ -12,6 +12,7 @@ import type { SchemaChange } from './schemaDown.ts';
 export const FILE_FORMATS = [
   { id: 'sql', label: 'Plain SQL' },
   { id: 'laravel', label: 'Laravel Migration' },
+  { id: 'doctrine', label: 'Doctrine Migration' },
 ] as const;
 export type FileFormat = (typeof FILE_FORMATS)[number]['id'];
 export const DEFAULT_FORMAT: FileFormat = 'sql';

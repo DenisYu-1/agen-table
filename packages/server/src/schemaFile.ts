@@ -17,13 +17,14 @@ import {
 } from '@agentable/shared/sqlFile';
 import type { FastifyInstance } from 'fastify';
 import { plainSql, type FileGenerator } from './fileGenerator.ts';
+import { doctrine } from './doctrineMigration.ts';
 import { laravel } from './laravelMigration.ts';
 import { versionedFile } from './jsonFile.ts';
 import { projectFolder } from './projectFiles.ts';
 import type { projectsIn } from './projects.ts';
 
 /** Every format, by its id in `FILE_FORMATS`; a format missing here does not compile. */
-export const GENERATORS: Record<FileFormat, FileGenerator> = { sql: plainSql, laravel };
+export const GENERATORS: Record<FileFormat, FileGenerator> = { sql: plainSql, laravel, doctrine };
 
 /** What each Project's user chose, in the data folder: it names a place to write to, so no shared file holds it. */
 export function sqlFileSettingsIn(path: string) {
@@ -60,7 +61,7 @@ export function writeSqlFile(
   const placed = generator.place({ folder, pattern }, { table: request.table, now }, (at) => projectFolder(project, at).names());
   if (isProblem(placed)) return placed;
   // Made before the folder is touched: a format that cannot be made writes nothing.
-  const text = generator.text({ statements: request.statements, ...(request.change && { change: request.change }) });
+  const text = generator.text({ statements: request.statements, now, ...(request.change && { change: request.change }) });
   if (typeof text !== 'string') return text;
   const where = projectFolder(project, placed.folder);
   const path = where.pathOf(placed.name);

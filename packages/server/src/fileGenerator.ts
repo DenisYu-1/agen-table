@@ -28,6 +28,8 @@ export interface FileInput {
   statements: readonly string[];
   /** The same change as structured data, for formats that undo or restate it; none if the client sent none. */
   change?: SchemaChange;
+  /** The moment the file is made at, the one `place` was given; for a format that names something in it by time. */
+  now?: Date;
 }
 
 /** One output format of a schema change. */
