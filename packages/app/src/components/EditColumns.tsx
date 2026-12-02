@@ -1,7 +1,16 @@
-/** Table details' Edit form: change a table's columns and see the SQL it would take. Nothing is applied here. */
-import type { Engine, TableStructure } from '@agentable/shared';
+/** Table details' Edit form: change a table's columns, see the SQL it would take, and apply it. */
+import {
+  API_PATHS,
+  type ConnectionRef,
+  type Engine,
+  type SchemaApplyRequest,
+  type SchemaApplyResult,
+  type TableStructure,
+} from '@agentable/shared';
 import { changesOf, columnSql, rowChanges, rowsOf, type ColumnDraft, type ColumnRow } from '@agentable/shared/schemaChanges';
 import { useId, useMemo, useState } from 'react';
+import { errorText, type FetchJson } from '../api.ts';
+import { ConfirmWritesDialog } from './ConfirmWritesDialog.tsx';
 import { Dialog } from './Dialog.tsx';
 
 /** What a row is marked as, if it is pending. */
@@ -12,16 +21,23 @@ export function markOf(row: ColumnRow): 'added' | 'removed' | 'changed' | undefi
 }
 
 export function EditColumns({
+  fetchJson,
+  connection,
   engine,
   schema,
   table,
   structure,
+  onApplied,
   onClose,
 }: {
+  fetchJson: FetchJson;
+  connection: ConnectionRef;
   engine: Engine;
   schema: string;
   table: string;
   structure: TableStructure;
+  /** The statements ran: the table's structure is no longer what was read. */
+  onApplied: () => void;
   onClose: () => void;
 }) {
   const id = useId();
@@ -29,6 +45,30 @@ export function EditColumns({
   // An added row that is removed is simply gone.
   const shown = rows.filter((row) => row.original || !row.removed);
   const statements = useMemo(() => columnSql(engine, { schema, table }, changesOf(rows)), [engine, schema, table, rows]);
+
+  const [applying, setApplying] = useState(false);
+  const [problem, setProblem] = useState<string>();
+  const [confirm, setConfirm] = useState<SchemaApplyResult['confirm']>();
+  const sql = statements.join('\n');
+
+  /** Runs the statements; where Confirm writes asks, `confirmed` is the approval of the user's yes. */
+  const apply = (confirmed?: string) => {
+    setApplying(true);
+    setProblem(undefined);
+    const body: SchemaApplyRequest = { ...connection, schema, table, statements, ...(confirmed && { confirmed }) };
+    (fetchJson(API_PATHS.schemaApply, { method: 'POST', body }) as Promise<SchemaApplyResult>).then(
+      (result) => {
+        setApplying(false);
+        if (result.applied) return onApplied();
+        if (result.confirm) return setConfirm(result.confirm);
+        setProblem(result.failure?.message ?? 'Nothing was applied');
+      },
+      (failure) => {
+        setApplying(false);
+        setProblem(errorText(failure));
+      },
+    );
+  };
 
   const update = (row: ColumnRow, change: Partial<ColumnRow>) =>
     setRows((all) => all.map((one) => (one === row ? { ...one, ...change } : one)));
@@ -43,91 +83,113 @@ export function EditColumns({
   const pending = shown.filter(markOf).length;
 
   return (
-    <Dialog wide aria-labelledby={`${id}-title`} onClose={onClose}>
-      <div className="flex flex-col gap-3 wrap-anywhere">
-        <h2 id={`${id}-title`} className="h m-0 text-[20px]">
-          Edit columns of {table}
-        </h2>
-        <div className="flex max-h-[40vh] flex-col gap-1.5 overflow-auto" role="list" aria-label="Columns">
-          {shown.map((row, index) => {
-            const mark = markOf(row);
-            const gone = mark === 'removed';
-            const label = row.original?.name ?? (row.draft.name || `new column ${index + 1}`);
-            return (
-              <div
-                key={row.original?.name ?? `new-${rows.indexOf(row)}`}
-                role="listitem"
-                aria-label={label}
-                data-mark={mark}
-                className="flex items-center gap-1.5"
-              >
-                <input
-                  className="input mono"
-                  aria-label={`Name of ${label}`}
-                  value={row.draft.name}
-                  disabled={gone}
-                  onChange={(event) => edit(row, { name: event.target.value })}
-                />
-                <input
-                  className="input mono"
-                  aria-label={`Type of ${label}`}
-                  value={row.draft.type}
-                  disabled={gone}
-                  onChange={(event) => edit(row, { type: event.target.value })}
-                />
-                <label className="lbl flex items-center gap-1 whitespace-nowrap">
+    <>
+      <Dialog wide aria-labelledby={`${id}-title`} onClose={onClose}>
+        <div className="flex flex-col gap-3 wrap-anywhere">
+          <h2 id={`${id}-title`} className="h m-0 text-[20px]">
+            Edit columns of {table}
+          </h2>
+          <div className="flex max-h-[40vh] flex-col gap-1.5 overflow-auto" role="list" aria-label="Columns">
+            {shown.map((row, index) => {
+              const mark = markOf(row);
+              const gone = mark === 'removed';
+              const label = row.original?.name ?? (row.draft.name || `new column ${index + 1}`);
+              return (
+                <div
+                  key={row.original?.name ?? `new-${rows.indexOf(row)}`}
+                  role="listitem"
+                  aria-label={label}
+                  data-mark={mark}
+                  className="flex items-center gap-1.5"
+                >
                   <input
-                    type="checkbox"
-                    checked={row.draft.nullable}
+                    className="input mono"
+                    aria-label={`Name of ${label}`}
+                    value={row.draft.name}
                     disabled={gone}
-                    onChange={(event) => edit(row, { nullable: event.target.checked })}
+                    onChange={(event) => edit(row, { name: event.target.value })}
                   />
-                  Null
-                </label>
-                <input
-                  className="input mono"
-                  aria-label={`Default of ${label}`}
-                  placeholder="No default"
-                  value={row.draft.default ?? ''}
-                  disabled={gone}
-                  onChange={(event) => edit(row, { default: event.target.value })}
-                />
-                <span className="cap w-[60px] flex-none">{mark ?? ''}</span>
-                {mark ? (
-                  <button type="button" className="btn btn-sm" aria-label={`Discard ${label}`} onClick={() => discard(row)}>
-                    Discard
-                  </button>
-                ) : (
-                  <button type="button" className="btn btn-sm" aria-label={`Remove ${label}`} onClick={() => update(row, { removed: true })}>
-                    Remove
-                  </button>
-                )}
-              </div>
-            );
-          })}
+                  <input
+                    className="input mono"
+                    aria-label={`Type of ${label}`}
+                    value={row.draft.type}
+                    disabled={gone}
+                    onChange={(event) => edit(row, { type: event.target.value })}
+                  />
+                  <label className="lbl flex items-center gap-1 whitespace-nowrap">
+                    <input
+                      type="checkbox"
+                      checked={row.draft.nullable}
+                      disabled={gone}
+                      onChange={(event) => edit(row, { nullable: event.target.checked })}
+                    />
+                    Null
+                  </label>
+                  <input
+                    className="input mono"
+                    aria-label={`Default of ${label}`}
+                    placeholder="No default"
+                    value={row.draft.default ?? ''}
+                    disabled={gone}
+                    onChange={(event) => edit(row, { default: event.target.value })}
+                  />
+                  <span className="cap w-[60px] flex-none">{mark ?? ''}</span>
+                  {mark ? (
+                    <button type="button" className="btn btn-sm" aria-label={`Discard ${label}`} onClick={() => discard(row)}>
+                      Discard
+                    </button>
+                  ) : (
+                    <button type="button" className="btn btn-sm" aria-label={`Remove ${label}`} onClick={() => update(row, { removed: true })}>
+                      Remove
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setRows((all) => [...all, { draft: { name: '', type: '', nullable: true } }])}
+            >
+              Add column
+            </button>
+            <button type="button" className="btn btn-sm" disabled={!pending} onClick={() => setRows(rowsOf(structure.columns))}>
+              Discard all
+            </button>
+          </div>
+          <span className="cap">SQL</span>
+          <pre aria-label="SQL" className="m-0 max-h-[30vh] overflow-auto rounded-md border border-divider p-2 font-mono text-[12px] whitespace-pre-wrap">
+            {statements.length ? sql : '-- No changes'}
+          </pre>
+          {problem !== undefined && (
+            <p role="alert" className="banner-danger m-0 whitespace-pre-wrap">
+              {problem} Your changes are kept.
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn" onClick={onClose}>
+              Close
+            </button>
+            <button type="button" className="btn btn-primary" disabled={!statements.length || applying} onClick={() => apply()}>
+              Apply
+            </button>
+          </div>
         </div>
-        <div className="flex gap-2">
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={() => setRows((all) => [...all, { draft: { name: '', type: '', nullable: true } }])}
-          >
-            Add column
-          </button>
-          <button type="button" className="btn btn-sm" disabled={!pending} onClick={() => setRows(rowsOf(structure.columns))}>
-            Discard all
-          </button>
-        </div>
-        <span className="cap">SQL</span>
-        <pre aria-label="SQL" className="m-0 max-h-[30vh] overflow-auto rounded-md border border-divider p-2 font-mono text-[12px] whitespace-pre-wrap">
-          {statements.length ? statements.join('\n') : '-- No changes'}
-        </pre>
-        <div className="flex justify-end gap-2">
-          <button type="button" className="btn" onClick={onClose}>
-            Close
-          </button>
-        </div>
-      </div>
-    </Dialog>
+      </Dialog>
+      {confirm && (
+        <ConfirmWritesDialog
+          confirm={confirm}
+          engine={engine}
+          sql={sql}
+          onCancel={() => setConfirm(undefined)}
+          onRun={() => {
+            setConfirm(undefined);
+            apply(confirm.approval);
+          }}
+        />
+      )}
+    </>
   );
 }

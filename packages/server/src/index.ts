@@ -39,6 +39,7 @@ import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
+import { schemaRoutes } from './schemaApply.ts';
 import { savedQueryRoutes } from './savedQueries.ts';
 import { sessionsFor } from './openSession.ts';
 import { openSample } from './sample.ts';
@@ -337,6 +338,7 @@ export function createHandler(options: HandlerOptions): Handler {
   gridRoutes(app, sessionOf);
   exportRoutes(app, homeDir, sessionOf);
   changeRoutes(app, sessionOf);
+  schemaRoutes(app, sessionOf);
   const history = historyIn(dataDir);
   historyRoutes(app, history);
   consoleRoutes(app, { sessions, connectionOf, answersIn }, history);

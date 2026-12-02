@@ -475,11 +475,14 @@ export function ExplorerTree({
   explorer,
   fetchJson,
   onOpenTable,
+  onSchemaChanged,
 }: {
   explorer: Explorer;
   fetchJson: FetchJson;
   /** Double-clicking a table opens its rows. */
   onOpenTable?: OpenTable;
+  /** A table's structure was changed from its details. */
+  onSchemaChanged?: () => void;
 }) {
   const { selected, select, connected, attempts, connect, disconnect, filter, setFilter } = explorer;
   const rows = rowsOf(explorer, onOpenTable);
@@ -611,6 +614,7 @@ export function ExplorerTree({
           fetchJson={fetchJson}
           live={connected[detailed.item.key]}
           about={detailed.about}
+          onSchemaChanged={onSchemaChanged}
         />
       )}
     </>

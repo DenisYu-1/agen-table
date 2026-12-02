@@ -1,6 +1,6 @@
 # 02: Apply SQL directly
 
-Status: ready-for-agent
+Status: done
 
 Spec: `.scratch/schema-changes/spec.md` (story 5).
 
@@ -8,7 +8,7 @@ Spec: `.scratch/schema-changes/spec.md` (story 5).
 
 **Blocked by:** 01.
 
-- [ ] Apply follows Confirm writes for the Tier
-- [ ] Table tab and Explorer show the new structure after success
-- [ ] On failure, the error is shown and pending changes stay
-- [ ] Per-Engine tests apply each change kind to a real table
+- [x] Apply follows Confirm writes for the Tier
+- [x] Table tab and Explorer show the new structure after success
+- [x] On failure, the error is shown and pending changes stay
+- [x] Per-Engine tests apply each change kind to a real table
