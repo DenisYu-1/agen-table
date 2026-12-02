@@ -62,12 +62,14 @@ interface Props {
   shown: boolean;
   /** Opens a table, narrowed by `where`. */
   onOpenTable?: (item: Item, schema: string, table: string, where?: string) => void;
+  /** Changes when a table's structure was changed: the rows and structure are read again. */
+  reloadKey?: number;
   /** How many changes are pending, each time that changes. */
   onPending?: (count: number) => void;
 }
 
 /** A table's rows in a grid, with the WHERE and ORDER BY that narrow and order them. */
-export function TableTab({ fetchJson, tab, item, shown, onOpenTable, onPending }: Props) {
+export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, onPending }: Props) {
   const { connection: ref, schema, table } = tab;
   const engine = item?.connection.engine;
   const first = useMemo<Query>(() => ({ where: tab.where ?? '', orderBy: '' }), [tab.where]);
@@ -172,7 +174,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, onPending }
       attempt.current++;
       generation.current++;
     };
-  }, [apply, fetchJson, first, ref, schema, table]);
+  }, [apply, fetchJson, first, ref, schema, table, reloadKey]);
 
   const load = useCallback(
     async (index: number) => {

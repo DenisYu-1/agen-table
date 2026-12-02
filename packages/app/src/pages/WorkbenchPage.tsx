@@ -94,6 +94,8 @@ export function WorkbenchPage(props: Props) {
   /** The tables that are open. Their rows are read again when the page is, so they are not kept. */
   const [tables, setTables] = useState<TableTabRef[]>([]);
   /** The table that shows; none, and the Console does. */
+  /** Counts the schema changes made here: open tables read their structure and rows again. */
+  const [schemaVersion, setSchemaVersion] = useState(0);
   const [tableShown, setTableShown] = useState<string>();
   const activeTable = tables.find(({ id }) => id === tableShown);
   const tableItemOf = ({ connection }: TableTabRef) =>
@@ -395,7 +397,15 @@ export function WorkbenchPage(props: Props) {
                     ),
                 )}
                 {list && !items.length && <p className="help m-0 p-3">No connections yet.</p>}
-                <ExplorerTree explorer={explorer} fetchJson={fetchJson} onOpenTable={openTable} />
+                <ExplorerTree
+                  explorer={explorer}
+                  fetchJson={fetchJson}
+                  onOpenTable={openTable}
+                  onSchemaChanged={() => {
+                    explorer.refresh();
+                    setSchemaVersion((now) => now + 1);
+                  }}
+                />
               </>
             )}
           </aside>
@@ -449,6 +459,7 @@ export function WorkbenchPage(props: Props) {
               item={tableItemOf(tab)}
               shown={shown && tab === activeTable}
               onOpenTable={openTable}
+              reloadKey={schemaVersion}
               onPending={(count) => setUnsaved((now) => (now[tab.id] === count ? now : { ...now, [tab.id]: count }))}
             />
           ))}

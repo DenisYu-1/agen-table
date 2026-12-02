@@ -49,7 +49,18 @@ function useRead<T>(fetchJson: FetchJson, serial: number | undefined, path: stri
 }
 
 /** `live`: the session to read through; without one only the facts are shown. */
-export function DetailsPanel({ fetchJson, live, about }: { fetchJson: FetchJson; live?: Live; about: About }) {
+export function DetailsPanel({
+  fetchJson,
+  live,
+  about,
+  onSchemaChanged,
+}: {
+  fetchJson: FetchJson;
+  live?: Live;
+  about: About;
+  /** A table's structure was changed here. */
+  onSchemaChanged?: () => void;
+}) {
   const { title, kind, facts, counted, ddl, engine } = about;
   const [editing, setEditing] = useState(false);
   const ref = live && { id: live.id, project: live.project };
@@ -77,12 +88,18 @@ export function DetailsPanel({ fetchJson, live, about }: { fetchJson: FetchJson;
           </button>
         )}
       </div>
-      {editing && engine && counted && structure.value && (
+      {editing && engine && counted && ref && structure.value && (
         <EditColumns
+          fetchJson={fetchJson}
+          connection={ref}
           engine={engine}
           schema={counted.schema}
           table={counted.table}
           structure={structure.value}
+          onApplied={() => {
+            setEditing(false);
+            onSchemaChanged?.();
+          }}
           onClose={() => setEditing(false)}
         />
       )}

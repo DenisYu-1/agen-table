@@ -62,6 +62,11 @@ export const API_PATHS = {
   /** `POST` a `GridChangesRequest` answers a `GridChangesResult`: the SQL of the changes, and with `apply` their effect. */
   gridChanges: '/api/grid/changes',
   /**
+   * `POST` a `SchemaApplyRequest` answers a `SchemaApplyResult`: runs the SQL that changes a table's structure,
+   * as the Connection's Confirm writes allows, and forgets what was introspected so the new structure is read.
+   */
+  schemaApply: '/api/schema/apply',
+  /**
    * `POST` an `ExportRequest` answers an `ExportResult`: the rows of a table, a filter of it or a Console
    * statement, written to a file on the server's machine as they are read.
    */
@@ -947,6 +952,26 @@ export interface GridChangesResult {
    * Nothing was applied: the Connection's Confirm writes has the user agree first. The statements it lists are
    * places in `statements` joined by a line break. Sent back as `confirmed` with the same changes, they apply.
    */
+  confirm?: WritesToConfirm;
+}
+
+/** SQL that changes the structure of a table, to run in order. */
+export type SchemaApplyRequest = ConnectionRef &
+  TableRef & {
+    statements: string[];
+    /** The `approval` of a `confirm` the user has just agreed to: these same statements run without asking again. */
+    confirmed?: string;
+  };
+
+export interface SchemaApplyResult {
+  /** They all ran. */
+  applied?: true;
+  /**
+   * Why not: `message` is the database's, or the reason it was not tried; `statement` is the index of the one that
+   * failed, where one did. MySQL and MariaDB commit each statement as it runs, so those before it stand.
+   */
+  failure?: { message: string; statement?: number };
+  /** Nothing ran: the Connection's Confirm writes has the user agree first. Places are in the statements joined by a line break. */
   confirm?: WritesToConfirm;
 }
 
