@@ -8,6 +8,7 @@ import {
   type TableStructure,
 } from '@agentable/shared';
 import { changesOf, rowChanges, rowsOf, type ColumnDraft, type ColumnRow } from '@agentable/shared/schemaChanges';
+import { rebuilds } from '@agentable/shared/sqliteRebuild';
 import { indexChangesOf, indexRowsOf, schemaSql, type IndexRow } from '@agentable/shared/indexChanges';
 import { useId, useMemo, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
@@ -47,10 +48,12 @@ export function EditColumns({
   // An added row that is removed is simply gone.
   const shown = rows.filter((row) => row.original || !row.removed);
   const [indexRows, setIndexRows] = useState<IndexRow[]>(() => indexRowsOf(structure.indexes));
+  const columnChanges = useMemo(() => changesOf(rows), [rows]);
   const statements = useMemo(
-    () => schemaSql(engine, { schema, table }, changesOf(rows), indexChangesOf(indexRows)),
-    [engine, schema, table, rows, indexRows],
+    () => schemaSql(engine, { schema, table }, columnChanges, indexChangesOf(indexRows), structure),
+    [engine, schema, table, columnChanges, indexRows, structure],
   );
+  const rebuild = rebuilds(engine, columnChanges, structure);
 
   const [applying, setApplying] = useState(false);
   const [problem, setProblem] = useState<string>();
@@ -175,6 +178,12 @@ export function EditColumns({
           </div>
           <EditIndexes rows={indexRows} onChange={setIndexRows} />
           <span className="cap">SQL</span>
+          {rebuild && (
+            <p role="note" className="help m-0">
+              Table rebuild: SQLite cannot make these changes with ALTER. The table is made again with the new columns,
+              its rows are copied, and the old one is dropped, all in one transaction. Triggers on the table are lost.
+            </p>
+          )}
           <pre aria-label="SQL" className="m-0 max-h-[30vh] overflow-auto rounded-md border border-divider p-2 font-mono text-[12px] whitespace-pre-wrap">
             {statements.length ? sql : '-- No changes'}
           </pre>

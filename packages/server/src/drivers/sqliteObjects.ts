@@ -52,7 +52,7 @@ export function sqliteObjects(query: Query) {
 
       // `hidden = 1` is a column of a virtual table's that `*` does not answer.
       const columns = await rows(
-        'SELECT name, type, "notnull" AS not_null, pk FROM pragma_table_xinfo(?) WHERE hidden <> 1 ORDER BY cid',
+        'SELECT name, type, "notnull" AS not_null, dflt_value, pk FROM pragma_table_xinfo(?) WHERE hidden <> 1 ORDER BY cid',
         [table],
       );
       const primary = await primaryKey(table);
@@ -96,9 +96,10 @@ export function sqliteObjects(query: Query) {
       );
 
       return inOrder({
-        columns: columns.map(({ name, type, not_null, pk }) => ({
+        columns: columns.map(({ name, type, not_null, dflt_value, pk }) => ({
           name: text(name),
           type: text(type),
+          ...(dflt_value !== null && dflt_value !== undefined && { default: text(dflt_value) }),
           // A single `INTEGER PRIMARY KEY` is the row's number, which is never NULL.
           nullable:
             Number(not_null) === 0 && !(Number(pk) === 1 && primary.length === 1 && /^integer$/i.test(text(type))),

@@ -82,7 +82,7 @@ export function DetailsPanel({
       <div className="flex items-baseline gap-1.5">
         <h2 className="h m-0 min-w-0 flex-1 truncate text-[16px]">{title}</h2>
         <span className="cap">{kind}</span>
-        {engine && engine !== 'sqlite' && counted && structure.value && (
+        {engine && counted && structure.value && (
           <button type="button" className="btn btn-sm" onClick={() => setEditing(true)}>
             Edit
           </button>
