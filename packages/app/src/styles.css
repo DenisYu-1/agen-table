@@ -299,6 +299,22 @@
 .agentable .dg td.rn { text-align: right; padding: 3px 8px; color: var(--color-neutral-600); background: var(--color-neutral-100); }
 .agentable .dg tbody tr:hover td:not(.rn) { background: color-mix(in srgb, var(--color-accent) 5%, transparent); }
 .agentable .dg .null { font-style: italic; color: var(--color-neutral-600); }
+.agentable .dg tbody td { height: 25px; box-sizing: border-box; padding-top: 0; padding-bottom: 0; line-height: 24px; }
+.agentable .dg tbody td.pad { padding: 0; border: 0; background: transparent; }
+.agentable .dg th { height: 28px; box-sizing: border-box; }
+.agentable .dg th .ty { margin-left: 6px; font-weight: 400; font-size: 10.5px; color: var(--color-neutral-600); }
+.agentable .dg th svg { margin-left: 4px; vertical-align: -1px; color: var(--color-neutral-700); }
+.agentable .dg .sortbtn { display: inline-flex; align-items: center; border: 0; padding: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
+.agentable .dg td.chg { background: color-mix(in srgb, var(--color-warn) 18%, transparent); box-shadow: inset 2px 0 0 var(--color-warn); }
+.agentable .dg td.act { outline: 1px solid var(--color-accent); outline-offset: -1px; }
+.agentable .dg tr.del td:not(.rn) { background: var(--color-danger-bg); color: var(--color-danger); text-decoration: line-through; }
+.agentable .dg tr.new td.rn { color: var(--color-ok); font-weight: 600; }
+.agentable .dg .cellinput { width: 100%; min-width: 80px; height: 22px; box-sizing: border-box; font: inherit; padding: 0 4px; }
+.agentable .dg .cellinput[aria-invalid="true"] { outline: 1px solid var(--color-danger); }
+.agentable .gridbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px; border-bottom: 1px solid var(--color-divider); }
+.agentable .gridbar label { display: flex; align-items: center; gap: 6px; flex: 1 1 260px; min-width: 0; }
+.agentable .gridbar input { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: 12px; }
+.agentable .gridsql { margin: 0; padding: 4px 8px; border-bottom: 1px solid var(--color-divider); font-family: var(--font-mono); font-size: 11.5px; color: var(--color-neutral-700); white-space: pre-wrap; max-height: 5.5em; overflow: auto; }
 .agentable .plan, .agentable .plan ul { list-style: none; margin: 0; padding: 0; }
 .agentable .plan ul { padding-left: 18px; }
 .agentable .planrow { display: flex; align-items: center; gap: 8px; padding: 3px 10px; font-size: 12px; white-space: nowrap; }
@@ -325,3 +341,15 @@
 .agentable {
   @tailwind utilities;
 }
+.agentable .dg td { scroll-margin-top: 28px; }
+.agentable .dg td.sel:not(.rn) { background: color-mix(in srgb, var(--color-accent) 16%, transparent); }
+.agentable .dg td.rn.sel { background: color-mix(in srgb, var(--color-accent) 30%, var(--color-neutral-100)); }
+.agentable .dg td.cur { outline: 2px solid var(--color-accent); outline-offset: -2px; }
+.agentable .dg tbody { user-select: none; }
+.agentable .vp { flex: none; max-height: 40%; overflow: auto; border-top: 1px solid var(--color-divider); padding: 6px 10px; font-size: 12px; }
+.agentable .vp .vph { display: flex; align-items: center; gap: 10px; }
+.agentable .vp pre { margin: 6px 0; max-height: 14em; overflow: auto; font-family: var(--font-mono); white-space: pre-wrap; word-break: break-all; }
+.agentable .vp ul { margin: 0; padding-left: 16px; color: var(--color-neutral-700); }
+.agentable .dg td { position: relative; }
+.agentable .dg .fk-go { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); display: inline-flex; padding: 1px 3px; border-radius: 3px; background: var(--color-surface, #fff); border: 1px solid var(--color-divider, #ccc); cursor: pointer; line-height: 0; }
+.agentable .dg td.fk { padding-left: 24px; }

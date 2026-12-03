@@ -14,6 +14,8 @@ import { ConnectionSwitcher } from '../components/ConnectionSwitcher.tsx';
 import { ConnectQuestionDialogs } from '../components/ConnectQuestionDialogs.tsx';
 import { ConsoleTabs } from '../components/ConsoleTabs.tsx';
 import { ConsoleView } from '../components/ConsoleView.tsx';
+import { DiscardDialog } from '../components/DiscardDialog.tsx';
+import { TableTab, type TableTabRef } from '../components/TableTab.tsx';
 import { Dialog } from '../components/Dialog.tsx';
 import { TierTag } from '../components/Safety.tsx';
 import { ExplorerTree } from '../components/ExplorerTree.tsx';
@@ -21,7 +23,7 @@ import { GoTo } from '../components/GoTo.tsx';
 import { HistoryList } from '../components/HistoryList.tsx';
 import { SavedQueryList } from '../components/SavedQueryList.tsx';
 import { Brand, ThemeButton } from '../components/TopBar.tsx';
-import { useConsoles, type ConsoleTab } from '../consoles.ts';
+import { newId, useConsoles, type ConsoleTab } from '../consoles.ts';
 import { versionLabel } from '../engines.ts';
 import { nodeId, tablesOf, useExplorer } from '../explorer.ts';
 import { readHistoryEntry, useHistory } from '../history.ts';
@@ -89,13 +91,59 @@ export function WorkbenchPage(props: Props) {
   };
 
   const consoles = useConsoles(fetchJson);
+  /** The tables that are open. Their rows are read again when the page is, so they are not kept. */
+  const [tables, setTables] = useState<TableTabRef[]>([]);
+  /** The table that shows; none, and the Console does. */
+  /** Counts the schema changes made here: open tables read their structure and rows again. */
+  const [schemaVersion, setSchemaVersion] = useState(0);
+  const [tableShown, setTableShown] = useState<string>();
+  const activeTable = tables.find(({ id }) => id === tableShown);
+  const tableItemOf = ({ connection }: TableTabRef) =>
+    items.find(({ key }) => key === keyOf(connection.id, connection.project));
+  const openTable = (item: Item, schema: string, table: string, where?: string) => {
+    const connection = refOf(item);
+    const same = (tab: TableTabRef) =>
+      tab.connection.id === connection.id &&
+      tab.connection.project === connection.project &&
+      tab.schema === schema &&
+      tab.table === table &&
+      tab.where === where;
+    const found = tables.find(same);
+    const tab = found ?? { id: newId(), connection, schema, table, ...(where !== undefined && { where }) };
+    if (!found) setTables((now) => [...now, tab]);
+    setTableShown(tab.id);
+    setChosen(item.key);
+  };
+  const showTable = (tab: TableTabRef) => {
+    setTableShown(tab.id);
+    setChosen(keyOf(tab.connection.id, tab.connection.project));
+  };
+  /** How many changes each table tab has pending, by its id. */
+  const [unsaved, setUnsaved] = useState<Record<string, number>>({});
+  const [discarding, setDiscarding] = useState<TableTabRef>();
+  const closeTable = (tab: TableTabRef, agreed = false) => {
+    if (unsaved[tab.id] && !agreed) return setDiscarding(tab);
+    setDiscarding(undefined);
+    const left = tables.filter(({ id }) => id !== tab.id);
+    setTables(left);
+    if (tableShown === tab.id) {
+      const next = left[Math.min(tables.indexOf(tab), left.length - 1)];
+      if (next) showTable(next);
+      else setTableShown(undefined);
+    }
+  };
   /** The version each Console's own session said, by its tab's id. */
   const [versions, setVersions] = useState<Record<string, string>>({});
   const itemOf = ({ connection }: ConsoleTab) =>
     items.find(({ key }) => key === keyOf(connection.id, connection.project));
+  /** A new Console shows, over a table tab that was on screen. */
+  const openConsole: typeof consoles.open = (...args) => {
+    setTableShown(undefined);
+    return consoles.open(...args);
+  };
   const newConsole =
     consoles.loaded && current
-      ? () => consoles.open(refOf(current))
+      ? () => openConsole(refOf(current))
       : undefined;
   /** A Saved query says nothing of where to run it: it opens on the current Connection. */
   const openSaved =
@@ -103,7 +151,7 @@ export function WorkbenchPage(props: Props) {
       ? (query: SavedQueryRef) => {
           setOpenFailure(undefined);
           readSavedQuery(fetchJson, query).then(
-            ({ text }) => consoles.open(refOf(current), text, query),
+            ({ text }) => openConsole(refOf(current), text, query),
             (error) => {
               setOpenFailure(errorText(error));
               // Where it is said, if Go to was asked with that panel put away.
@@ -120,7 +168,7 @@ export function WorkbenchPage(props: Props) {
     setOpenFailure(undefined);
     readHistoryEntry(fetchJson, id).then(
       ({ sql }) => {
-        consoles.open(on, sql);
+        openConsole(on, sql);
         setChosen(keyOf(on.id, on.project));
       },
       (error) => {
@@ -182,6 +230,7 @@ export function WorkbenchPage(props: Props) {
   const [closing, setClosing] = useState<ConsoleTab>();
   // The Console on screen makes its Connection the current one.
   const showConsole = (tab: ConsoleTab) => {
+    setTableShown(undefined);
     consoles.show(tab.id);
     setChosen(keyOf(tab.connection.id, tab.connection.project));
   };
@@ -190,7 +239,10 @@ export function WorkbenchPage(props: Props) {
     setClosing(undefined);
     const left = consoles.tabs.filter(({ id }) => id !== tab.id);
     const next = left[Math.min(consoles.tabs.indexOf(tab), left.length - 1)];
-    if (tab === consoles.active && next) showConsole(next);
+    if (tab === consoles.active && next) {
+      if (!tableShown) showConsole(next);
+      else consoles.show(next.id);
+    }
     consoles.close(tab.id);
   };
   const openGoTo = () => {
@@ -226,7 +278,7 @@ export function WorkbenchPage(props: Props) {
   const activeHere =
     consoles.active && current && itemOf(consoles.active)?.key === current.key ? consoles.active : undefined;
   const serverVersion = live?.serverVersion ?? (activeHere && versions[activeHere.id]);
-  const activeItem = consoles.active && itemOf(consoles.active);
+  const activeItem = !activeTable && consoles.active ? itemOf(consoles.active) : undefined;
   const mode =
     activeItem && !safetyOf(activeItem.connection).readOnly
       ? consoles.active?.manual
@@ -345,7 +397,15 @@ export function WorkbenchPage(props: Props) {
                     ),
                 )}
                 {list && !items.length && <p className="help m-0 p-3">No connections yet.</p>}
-                <ExplorerTree explorer={explorer} fetchJson={fetchJson} />
+                <ExplorerTree
+                  explorer={explorer}
+                  fetchJson={fetchJson}
+                  onOpenTable={openTable}
+                  onSchemaChanged={() => {
+                    explorer.refresh();
+                    setSchemaVersion((now) => now + 1);
+                  }}
+                />
               </>
             )}
           </aside>
@@ -356,10 +416,15 @@ export function WorkbenchPage(props: Props) {
               {consoles.problem}
             </p>
           )}
-          {consoles.tabs.length > 0 && (
+          {(consoles.tabs.length > 0 || tables.length > 0) && (
             <ConsoleTabs
               tabs={consoles.tabs}
               active={consoles.active}
+              tables={tables}
+              activeTable={activeTable}
+              onShowTable={showTable}
+              onCloseTable={closeTable}
+              tableItemOf={tableItemOf}
               inTransaction={inTransaction}
               itemOf={itemOf}
               onShow={showConsole}
@@ -373,7 +438,7 @@ export function WorkbenchPage(props: Props) {
               fetchJson={fetchJson}
               tab={tab}
               item={itemOf(tab)}
-              shown={shown && tab === consoles.active}
+              shown={shown && tab === consoles.active && !activeTable}
               onChange={(text) => consoles.write(tab.id, text)}
               onConnected={(version) => {
                 setVersions((now) => ({ ...now, [tab.id]: version }));
@@ -386,7 +451,19 @@ export function WorkbenchPage(props: Props) {
               onTransaction={(state) => noteTransaction(tab.id, state)}
             />
           ))}
-          {consoles.loaded && !consoles.tabs.length && (
+          {tables.map((tab) => (
+            <TableTab
+              key={tab.id}
+              fetchJson={fetchJson}
+              tab={tab}
+              item={tableItemOf(tab)}
+              shown={shown && tab === activeTable}
+              onOpenTable={openTable}
+              reloadKey={schemaVersion}
+              onPending={(count) => setUnsaved((now) => (now[tab.id] === count ? now : { ...now, [tab.id]: count }))}
+            />
+          ))}
+          {consoles.loaded && !consoles.tabs.length && !tables.length && (
             <div className="flex flex-1 flex-col items-center justify-center gap-1 p-4 text-center">
               <h1 className="h m-0 text-[22px]">Nothing open</h1>
               <p className="help m-0">
@@ -452,6 +529,14 @@ export function WorkbenchPage(props: Props) {
             </div>
           </div>
         </Dialog>
+      )}
+
+      {shown && discarding && (
+        <DiscardDialog
+          count={unsaved[discarding.id] ?? 0}
+          onKeep={() => setDiscarding(undefined)}
+          onDiscard={() => closeTable(discarding, true)}
+        />
       )}
 
       {shown && closing && (

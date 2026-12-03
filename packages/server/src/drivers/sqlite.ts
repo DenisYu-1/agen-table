@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { safetyOf, type StatementResult, type Value } from '@agentable/shared';
-import { byName, hex, oneAtATime, type Driver, type FileTarget } from './driver.ts';
+import { applying, byName, hex, oneAtATime, type Driver, type FileTarget } from './driver.ts';
 import { checkFile } from './file.ts';
 import { cancellable, unreadResult, type Source } from './reading.ts';
 import { explaining, sqlitePlan } from './plan.ts';
@@ -61,6 +61,15 @@ async function run(sql, wanted) {
   // 'changes' still counts an earlier write after a statement that writes no rows.
   return { affected: changed() === before ? 0 : Number(changes) };
 }
+// Rows a statement affected, or answered. Bytes come as { hex }.
+function execute(sql, params) {
+  const statement = database.prepare(sql);
+  const values = params.map((value) => (value && typeof value === 'object' ? Buffer.from(value.hex, 'hex') : value));
+  if (statement.columns().length) return statement.all(...values).length;
+  const before = changed();
+  statement.run(...values);
+  return changed() - before;
+}
 // Every answer says whether a transaction is open.
 const reply = (answer) => process.send({ ...answer, transaction: database?.isTransaction });
 process.on('message', async (message) => {
@@ -80,6 +89,7 @@ process.on('message', async (message) => {
     else {
       release();
       if (message.release) reply({});
+      else if (message.exec) reply({ count: execute(sql, params) });
       else if (whole) reply({ ran: await run(sql, page) });
       else reply({ rows: database.prepare(sql).all(...params) });
     }
@@ -248,6 +258,28 @@ export const sqlite: Driver<FileTarget> = {
 
     return {
       query: (sql) => query(sql),
+      apply: (steps) =>
+        turn(async () => {
+          const exec = async (sql: string, params: Value[]) => (await ask<{ count: number }>({ exec: true, sql, params })).count;
+          // A table rebuild starts by turning foreign keys off, which SQLite does not do inside a transaction;
+          // dropping the old table must not act on the rows that refer to it.
+          const off = /^\s*PRAGMA\s+foreign_keys\s*=\s*OFF\s*;?\s*$/i.test(steps[0]?.sql ?? '');
+          if (!off) return applying(exec, steps);
+          await exec('PRAGMA foreign_keys = OFF', []);
+          try {
+            // Still inside the transaction: a rebuild that leaves a row breaking a foreign key is not kept.
+            const rest = steps.slice(1);
+            const applied = await applying(exec, [...rest, { sql: 'PRAGMA foreign_key_check', params: [], expect: 0 }]);
+            if (applied.done) return applied;
+            if (!applied.done && applied.at === rest.length && !('error' in applied)) {
+              return { done: false, at: steps.length - 1, error: 'The change leaves rows that break a foreign key, so it was not applied' };
+            }
+            return { ...applied, at: applied.at + 1 };
+          } finally {
+            // A session that cannot turn the keys back on must not go on: they would stay off for what follows.
+            await exec('PRAGMA foreign_keys = ON', []).catch(() => end('foreign keys could not be turned back on'));
+          }
+        }),
       run: (sql, page) => work.work(turn, () => run(sql, page)),
       more: (rows) => work.work(inTurn, () => pages.more(rows)),
       release: () => inTurn(pages.release),

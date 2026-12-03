@@ -34,6 +34,9 @@ import type { Item } from '../home.ts';
 import { DetailsPanel, type About } from './DetailsPanel.tsx';
 import { TIER_NAMES } from './Safety.tsx';
 
+/** Opens the rows of a table, of the Connection of the item. */
+export type OpenTable = (item: Item, schema: string, table: string) => void;
+
 interface Row {
   id: string;
   level: number;
@@ -47,6 +50,8 @@ interface Row {
   /** Left out, there is nothing to open. */
   open?: boolean;
   toggle?: () => void;
+  /** What a double click does instead of `toggle`: opens the object itself. */
+  activate?: () => void;
 }
 
 /** A line in the tree that is not an object: why something is not there. */
@@ -306,7 +311,7 @@ function tableFolders(structure: TableStructure, schema: string, table: string):
 }
 
 /** The rows on screen, from the top. */
-function rowsOf(explorer: Explorer): (Row | Note)[] {
+function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note)[] {
   const { items, connected, attempts, isOpen, schemaOpen, setNodeOpen, connect, needle } = explorer;
   /** A filter holds open what leads to a table; there is nothing to toggle then. */
   const filtering = needle !== '';
@@ -424,9 +429,12 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
             kind: 'table',
             facts: [],
             counted: { schema: name, table: table.name },
+            engine: item.connection.engine,
             ddl: { schema: name, object: { kind: 'table', name: table.name } },
           };
-          if (!branch(4, path, { icon: Table, label: table.name, about }, false, [wanted])) continue;
+          const unfolded = branch(4, path, { icon: Table, label: table.name, about }, false, [wanted]);
+          if (onOpenTable) (rows.at(-1) as Row).activate = () => onOpenTable(item, name, table.name);
+          if (!unfolded) continue;
           const structure = listingOf(live, 'table', name, table.name);
           const tableId = nodeId(key, name, ...path);
           if (structure?.error) note(5, tableId, structure.error, 'error');
@@ -463,9 +471,21 @@ function rowsOf(explorer: Explorer): (Row | Note)[] {
 const isRow = (row: Row | Note): row is Row => 'item' in row;
 
 /** The Connections and what is in them, as the design's tree, filtered above and detailed below. */
-export function ExplorerTree({ explorer, fetchJson }: { explorer: Explorer; fetchJson: FetchJson }) {
+export function ExplorerTree({
+  explorer,
+  fetchJson,
+  onOpenTable,
+  onSchemaChanged,
+}: {
+  explorer: Explorer;
+  fetchJson: FetchJson;
+  /** Double-clicking a table opens its rows. */
+  onOpenTable?: OpenTable;
+  /** A table's structure was changed from its details. */
+  onSchemaChanged?: () => void;
+}) {
   const { selected, select, connected, attempts, connect, disconnect, filter, setFilter } = explorer;
-  const rows = rowsOf(explorer);
+  const rows = rowsOf(explorer, onOpenTable);
   const objects = rows.filter(isRow);
   /** The one row Tab comes to; the arrows move it. */
   const [reached, setReached] = useState<string>();
@@ -594,6 +614,7 @@ export function ExplorerTree({ explorer, fetchJson }: { explorer: Explorer; fetc
           fetchJson={fetchJson}
           live={connected[detailed.item.key]}
           about={detailed.about}
+          onSchemaChanged={onSchemaChanged}
         />
       )}
     </>
@@ -644,7 +665,7 @@ function TreeItem({
       style={indent}
       onFocus={onFocus}
       onClick={onSelect}
-      onDoubleClick={row.toggle}
+      onDoubleClick={row.activate ?? row.toggle}
       onKeyDown={onKeyDown}
     >
       {/* For the mouse; the keyboard has the arrows. */}

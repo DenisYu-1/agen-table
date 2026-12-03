@@ -21,7 +21,7 @@ export interface ConsoleTab {
 }
 
 // Not `randomUUID`, which a host's page served over plain http does not have.
-const newId = () =>
+export const newId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, '0')).join('');
 
 /** `console`, `console 2`, …, or the same of a Saved query's name: the first that no open tab has. */

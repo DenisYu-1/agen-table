@@ -1,0 +1,197 @@
+import type { Engine, ForeignKeyInfo, TableStructure, Value } from '@agentable/shared';
+import { quoteName } from '@agentable/shared/sql';
+import { uuidText } from './gridEdits.ts';
+
+/** A cell of the grid, by the index of its row and of its column. */
+export interface Cell {
+  row: number;
+  col: number;
+}
+
+/** The cells from the anchor to the cursor. The cursor is the one the keys move. */
+export interface Selection {
+  anchor: Cell;
+  cursor: Cell;
+}
+
+export interface Shape {
+  rows: number;
+  cols: number;
+  /** How many rows a page key moves by. */
+  page: number;
+}
+
+export interface Keystroke {
+  key: string;
+  shift?: boolean;
+  ctrl?: boolean;
+}
+
+const clamp = (value: number, high: number) => Math.max(0, Math.min(high, value));
+
+/** The selection after a key; `undefined` where the key moves nothing, so that the browser may handle it. */
+export function moveSelection(selection: Selection, { key, shift, ctrl }: Keystroke, shape: Shape): Selection | undefined {
+  const { rows, cols, page } = shape;
+  if (!rows || !cols) return undefined;
+  const { row, col } = selection.cursor;
+  const last = { row: rows - 1, col: cols - 1 };
+  let next: Cell;
+  switch (key) {
+    case 'ArrowUp':
+      next = { row: clamp(row - 1, last.row), col };
+      break;
+    case 'ArrowDown':
+      next = { row: clamp(row + 1, last.row), col };
+      break;
+    case 'ArrowLeft':
+      next = { row, col: clamp(col - 1, last.col) };
+      break;
+    case 'ArrowRight':
+      next = { row, col: clamp(col + 1, last.col) };
+      break;
+    case 'PageUp':
+      next = { row: clamp(row - page, last.row), col };
+      break;
+    case 'PageDown':
+      next = { row: clamp(row + page, last.row), col };
+      break;
+    case 'Home':
+      next = { row: ctrl ? 0 : row, col: 0 };
+      break;
+    case 'End':
+      next = { row: ctrl ? last.row : row, col: last.col };
+      break;
+    case 'Tab': {
+      // Tab goes from cell to cell; at the ends it leaves the grid.
+      const index = row * cols + col + (shift ? -1 : 1);
+      if (index < 0 || index >= rows * cols) return undefined;
+      const cell = { row: Math.floor(index / cols), col: index % cols };
+      return { anchor: cell, cursor: cell };
+    }
+    default:
+      return undefined;
+  }
+  return { anchor: shift ? selection.anchor : next, cursor: next };
+}
+
+export function selectedRange({ anchor, cursor }: Selection) {
+  return {
+    fromRow: Math.min(anchor.row, cursor.row),
+    toRow: Math.max(anchor.row, cursor.row),
+    fromCol: Math.min(anchor.col, cursor.col),
+    toCol: Math.max(anchor.col, cursor.col),
+  };
+}
+
+/** A value as it is copied: NULL is nothing, binary is hex. */
+function copied(value: Value | undefined, uuid?: boolean): string {
+  if (value === null || value === undefined) return '';
+  const text = typeof value === 'string' ? value : ((uuid && uuidText(value)) || `0x${value.hex}`);
+  return /[\t\n\r"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+/** The selected cells as tab-separated lines, which a spreadsheet pastes into cells. */
+export function toTsv(rowAt: (index: number) => Value[] | undefined, selection: Selection, uuids: boolean[] = []): string {
+  const { fromRow, toRow, fromCol, toCol } = selectedRange(selection);
+  const lines: string[] = [];
+  for (let row = fromRow; row <= toRow; row++) {
+    const cells: string[] = [];
+    for (let col = fromCol; col <= toCol; col++) cells.push(copied(rowAt(row)?.[col], uuids[col]));
+    lines.push(cells.join('\t'));
+  }
+  return lines.join('\n');
+}
+
+export interface ValueView {
+  kind: 'null' | 'text' | 'json' | 'binary';
+  text: string;
+  /** The length of binary. */
+  bytes?: number;
+  /** Binary of a UUID column, as a UUID. */
+  uuid?: string;
+}
+
+/** What the value panel shows of a value. */
+export function valueView(value: Value, uuid?: boolean): ValueView {
+  if (value === null) return { kind: 'null', text: 'NULL' };
+  if (typeof value !== 'string') {
+    const dashed = uuid ? uuidText(value) : undefined;
+    return {
+      kind: 'binary',
+      text: (value.hex.match(/../g) ?? []).join(' '),
+      bytes: value.hex.length / 2,
+      ...(dashed && { uuid: dashed }),
+    };
+  }
+  if (/^\s*[{[]/.test(value)) {
+    try {
+      return { kind: 'json', text: JSON.stringify(JSON.parse(value), null, 2) };
+    } catch {
+      // It is text that looks like JSON.
+    }
+  }
+  return { kind: 'text', text: value };
+}
+
+/** What a column is bound by, one line each. */
+export function constraintsOf(structure: TableStructure | undefined, column: string): string[] {
+  const info = structure?.columns.find(({ name }) => name === column);
+  if (!structure || !info) return [];
+  const lines = [info.type, info.nullable ? 'NULL allowed' : 'NOT NULL'].filter(Boolean);
+  for (const key of structure.keys) {
+    if (!key.columns.includes(column)) continue;
+    lines.push(key.primary ? 'Primary key' : `Unique (${key.name})`);
+  }
+  for (const { columns, references } of structure.foreignKeys) {
+    if (columns.includes(column)) {
+      lines.push(`Foreign key to ${references.schema}.${references.table} (${references.columns.join(', ')})`);
+    }
+  }
+  return lines;
+}
+
+function literal(engine: Engine, value: string | { hex: string }): string {
+  if (typeof value !== 'string') {
+    return engine === 'postgresql' ? `'\\x${value.hex}'::bytea` : `X'${value.hex}'`;
+  }
+  const escaped = value.replaceAll("'", "''");
+  // MySQL reads a backslash in a string as an escape.
+  return `'${engine === 'mysql' || engine === 'mariadb' ? escaped.replaceAll('\\', '\\\\') : escaped}'`;
+}
+
+/**
+ * The WHERE that shows the row a foreign key points at, from a row of this table; `undefined` where it points at
+ * nothing: a NULL, or a column that is not in the grid.
+ */
+export function followWhere(
+  engine: Engine,
+  key: Pick<ForeignKeyInfo, 'columns' | 'references'>,
+  names: string[],
+  row: Value[],
+): string | undefined {
+  const parts: string[] = [];
+  for (const [at, column] of key.columns.entries()) {
+    const index = names.indexOf(column);
+    const value = index < 0 ? undefined : row[index];
+    if (value === undefined || value === null) return undefined;
+    parts.push(`${quoteName(engine, key.references.columns[at]!)} = ${literal(engine, value)}`);
+  }
+  return parts.join(' AND ');
+}
+
+const UUID_LITERAL = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+
+/**
+ * A WHERE with the UUIDs written against UUID columns turned into bytes: `id = '…'` becomes `id = X'…'`, which is
+ * what a `BINARY(16)` compares with. Only `=`, `<>`, `!=` and `<=>` straight after the column are read.
+ */
+// ponytail: a regex, not a SQL parser; `IN ('…')` and UUIDs on the left are left as typed.
+export function uuidFilter(where: string, columns: string[]): string {
+  let out = where;
+  for (const name of columns) {
+    const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const column = `(?:\`${escaped}\`|"${escaped}"|\\b${escaped}\\b)`;
+    out = out.replace(new RegExp(`(${column}\\s*(?:<=>|<>|!=|=)\\s*)'(${UUID_LITERAL})'`, 'gi'), (_, head: string, id: string) => `${head}X'${id.replaceAll('-', '')}'`);
+  }
+  return out;
+}

@@ -431,6 +431,7 @@ export function ConsoleView(props: Props) {
       />
       <ResultPane
         key={runs}
+        exporting={item ? { fetchJson, connection: tab.connection } : undefined}
         running={!!output.running}
         loading={!!output.loading}
         onMore={loadMore}

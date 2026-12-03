@@ -1,0 +1,393 @@
+import {
+  API_PATHS,
+  type ConnectionRef,
+  type GridEditable,
+  type GridPage,
+  type GridRequest,
+  type GridTotal,
+  type TableStructure,
+  type Value,
+} from '@agentable/shared';
+import { quoteName } from '@agentable/shared/sql';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { errorText, explorerPath, type FetchJson } from '../api.ts';
+import type { Item } from '../home.ts';
+import { constraintsOf, followWhere, uuidFilter } from '../gridModel.ts';
+import { isBinaryType, isUuidType, pickerOf } from '../gridEdits.ts';
+import { DataGrid, type GridColumn } from './DataGrid.tsx';
+import { GridEditBar } from './GridEditBar.tsx';
+import { ReviewDialog } from './ReviewDialog.tsx';
+import { useGridEditing } from './useGridEditing.ts';
+import { ExportButton } from './ExportButton.tsx';
+import { DiscardDialog } from './DiscardDialog.tsx';
+import { RefreshCw } from 'lucide-react';
+
+/** One table that is open in a tab. */
+export interface TableTabRef {
+  /** Tells it from the other tabs. */
+  id: string;
+  connection: ConnectionRef;
+  schema: string;
+  table: string;
+  /** What the rows are narrowed by when the tab opens: where a foreign key was followed to. */
+  where?: string;
+}
+
+/** How many rows are read at a time. */
+const PAGE = 200;
+
+/** What narrows and orders the rows. */
+interface Query {
+  where: string;
+  orderBy: string;
+}
+
+const NONE: Query = { where: '', orderBy: '' };
+
+/** How many rows there are, in words that say how sure that is. */
+function totalText(total: GridTotal | undefined, rowCount: number): string {
+  const rows = (count: number) => `${count.toLocaleString('en-US')} ${count === 1 ? 'row' : 'rows'}`;
+  if (!total) return rowCount ? `${rows(rowCount)} so far` : '';
+  if (total.kind === 'exact') return rows(total.count);
+  if (total.kind === 'estimate') return `about ${rows(total.count)} (estimate)`;
+  return `more than ${rows(total.count)}`;
+}
+
+interface Props {
+  fetchJson: FetchJson;
+  tab: TableTabRef;
+  /** Its Connection as it is saved; left out when it is gone. */
+  item?: Item;
+  /** It is the tab on screen. The others stay mounted, so that nothing in them is lost. */
+  shown: boolean;
+  /** Opens a table, narrowed by `where`. */
+  onOpenTable?: (item: Item, schema: string, table: string, where?: string) => void;
+  /** Changes when a table's structure was changed: the rows and structure are read again. */
+  reloadKey?: number;
+  /** How many changes are pending, each time that changes. */
+  onPending?: (count: number) => void;
+}
+
+/** A table's rows in a grid, with the WHERE and ORDER BY that narrow and order them. */
+export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, onPending }: Props) {
+  const { connection: ref, schema, table } = tab;
+  const engine = item?.connection.engine;
+  const first = useMemo<Query>(() => ({ where: tab.where ?? '', orderBy: '' }), [tab.where]);
+  const [draft, setDraft] = useState<Query>(first);
+  /** What the rows on screen were read with. */
+  const [applied, setApplied] = useState<Query>(first);
+  const [sql, setSql] = useState('');
+  const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(true);
+  const [columns, setColumns] = useState<GridColumn[]>([]);
+  const [total, setTotal] = useState<GridTotal>();
+  const [rowCount, setRowCount] = useState(0);
+  const [structure, setStructure] = useState<TableStructure>();
+  /** The UUID columns, for the filter; a ref, so that reading the structure does not read the rows again. */
+  const uuidColumns = useRef<string[]>([]);
+  uuidColumns.current = structure?.columns.filter(({ type }) => isUuidType(type)).map(({ name }) => name) ?? [];
+  const [version, setVersion] = useState(0);
+  const [editable, setEditable] = useState<GridEditable>();
+  const [reviewing, setReviewing] = useState(false);
+
+  /** The rows read, by page. */
+  const pages = useRef(new Map<number, Value[][]>());
+  const asked = useRef(new Set<number>());
+  const queryRef = useRef(NONE);
+  /** Changes with each new set of rows: a page that arrives from an older one is let go. */
+  const generation = useRef(0);
+  /** The last time the filter or order was applied. */
+  const attempt = useRef(0);
+  /** The end of the rows is known. */
+  const ended = useRef(false);
+
+  const request = useCallback(
+    (query: Query, offset: number, count: boolean): Promise<GridPage> => {
+      const body: GridRequest = {
+        ...ref,
+        schema,
+        table,
+        where: uuidFilter(query.where, uuidColumns.current),
+        orderBy: query.orderBy,
+        offset,
+        limit: PAGE,
+        ...(count && { count }),
+      };
+      return fetchJson(API_PATHS.grid, { method: 'POST', body }) as Promise<GridPage>;
+    },
+    [fetchJson, ref, schema, table],
+  );
+
+  /** Reads the first page with a new query; the grid keeps its rows if that fails. */
+  const apply = useCallback(
+    async (query: Query) => {
+      const mine = ++attempt.current;
+      setLoading(true);
+      let page: GridPage;
+      try {
+        page = await request(query, 0, true);
+      } catch (failure) {
+        if (mine === attempt.current) {
+          setError(errorText(failure));
+          setLoading(false);
+        }
+        return;
+      }
+      if (mine !== attempt.current) return;
+      setLoading(false);
+      setSql(page.sql);
+      if (page.error !== undefined || !page.rows || !page.columns) {
+        setError(page.error);
+        return;
+      }
+      setError(undefined);
+      generation.current++;
+      pages.current = new Map([[0, page.rows]]);
+      asked.current = new Set([0]);
+      queryRef.current = query;
+      const { total: counted } = page;
+      ended.current = counted?.kind === 'exact' || page.rows.length < PAGE;
+      setTotal(counted);
+      setRowCount(counted?.kind === 'exact' ? counted.count : counted ? Math.max(counted.count, page.rows.length) : page.rows.length + (ended.current ? 0 : PAGE));
+      setColumns((now) => {
+        const next = page.columns!.map(({ name, numeric }) => ({ name, ...(numeric && { numeric }) }));
+        return now.length === next.length && now.every(({ name }, at) => name === next[at]!.name) ? now : next;
+      });
+      setApplied(query);
+      setVersion((now) => now + 1);
+    },
+    [request],
+  );
+
+  useEffect(() => {
+    void apply(first);
+    fetchJson(explorerPath(API_PATHS.explorerTable, ref, { schema, table })).then(
+      (found) => setStructure(found as TableStructure),
+      () => {},
+    );
+    fetchJson(API_PATHS.gridEdit, { method: 'POST', body: { ...ref, schema, table } }).then(
+      (found) => setEditable(found as GridEditable),
+      () => {},
+    );
+    return () => {
+      // What is on its way is no longer wanted.
+      attempt.current++;
+      generation.current++;
+    };
+  }, [apply, fetchJson, first, ref, schema, table, reloadKey]);
+
+  const load = useCallback(
+    async (index: number) => {
+      const made = generation.current;
+      asked.current.add(index);
+      let page: GridPage;
+      try {
+        page = await request(queryRef.current, index * PAGE, false);
+      } catch (failure) {
+        if (made === generation.current) setError(errorText(failure));
+        return;
+      }
+      if (made !== generation.current) return;
+      if (page.error !== undefined || !page.rows) {
+        setError(page.error);
+        setSql(page.sql);
+        return;
+      }
+      pages.current.set(index, page.rows);
+      const end = index * PAGE + page.rows.length;
+      if (page.rows.length < PAGE) {
+        ended.current = true;
+        setRowCount(end);
+      } else if (!ended.current) setRowCount((now) => Math.max(now, end + PAGE));
+      setVersion((now) => now + 1);
+    },
+    [request],
+  );
+
+  const onView = useCallback(
+    (from: number, to: number) => {
+      for (let index = Math.floor(from / PAGE); index <= Math.floor((to - 1) / PAGE); index++) {
+        if (!asked.current.has(index)) void load(index);
+      }
+    },
+    [load],
+  );
+
+  const rowAt = (at: number) => pages.current.get(Math.floor(at / PAGE))?.[at % PAGE];
+
+  const marked = useMemo(() => {
+    const primary = new Set(structure?.keys.find((key) => key.primary)?.columns);
+    const foreign = new Set(structure?.foreignKeys.flatMap((key) => key.columns));
+    const types = new Map(structure?.columns.map(({ name, type }) => [name, type]));
+    return columns.map((column): GridColumn => {
+      const type = types.get(column.name);
+      const picker = pickerOf(type);
+      return {
+        ...column,
+        ...(type && { type }),
+        ...(isUuidType(type) && { uuid: true }),
+        ...(picker && { picker }),
+        constraints: constraintsOf(structure, column.name),
+        ...(foreign.has(column.name) && { follows: true }),
+        ...(primary.has(column.name) && { primary: true }),
+        ...(foreign.has(column.name) && { foreign: true }),
+      };
+    });
+  }, [columns, structure]);
+
+  const edits = useGridEditing(
+    useMemo(() => columns.map(({ name }) => name), [columns]),
+    rowAt,
+    editable,
+    useMemo(() => marked.map(({ type }) => isBinaryType(type)), [marked]),
+    useMemo(() => marked.map(({ uuid }) => !!uuid), [marked]),
+  );
+  /** Pending changes are told by row place, so they are asked about before the rows are read again. */
+  const [discarding, setDiscarding] = useState<Query>();
+  useEffect(() => onPending?.(edits.count), [onPending, edits.count]);
+  const reapply = (query: Query) => {
+    if (edits.count) return setDiscarding(query);
+    edits.revertAll();
+    void apply(query);
+  };
+
+  /** Clicking a header: ascending, then descending, then not sorted by it. */
+  const sortBy = (column: string) => {
+    if (!engine) return;
+    const name = quoteName(engine, column);
+    const next = applied.orderBy === name ? `${name} DESC` : applied.orderBy === `${name} DESC` ? '' : name;
+    const query = { where: draft.where, orderBy: next };
+    setDraft(query);
+    reapply(query);
+  };
+  const sorted = useMemo(() => {
+    if (!engine) return undefined;
+    for (const { name } of columns) {
+      const quotedName = quoteName(engine, name);
+      if (applied.orderBy === quotedName) return { column: name, descending: false };
+      if (applied.orderBy === `${quotedName} DESC`) return { column: name, descending: true };
+    }
+    return undefined;
+  }, [engine, columns, applied.orderBy]);
+
+  /** Opens the row that a foreign key points at, in its table. */
+  const follow = (row: Value[], at: number) => {
+    const name = columns[at]?.name;
+    if (!engine || !item || !structure || name === undefined) return;
+    const key = structure.foreignKeys.find(({ columns: own }) => own.includes(name));
+    if (!key) return;
+    const where = followWhere(
+      engine,
+      key,
+      columns.map((column) => column.name),
+      row,
+    );
+    if (where !== undefined) onOpenTable?.(item, key.references.schema, key.references.table, where);
+  };
+
+  const submit = (event: KeyboardEvent) => {
+    if (event.key !== 'Enter') return;
+    // The dialog this may open takes the focus: the same key must not press its button.
+    event.preventDefault();
+    reapply(draft);
+  };
+
+  if (!item) return <p className="help m-3" hidden={!shown}>This connection is gone.</p>;
+  return (
+    <section aria-label={`Table ${table}`} className={shown ? 'flex min-h-0 flex-1 flex-col' : 'hidden'} hidden={!shown}>
+      <div className="gridbar">
+        <label>
+          <span className="cap">WHERE</span>
+          <input
+            type="text"
+            aria-label="WHERE"
+            spellCheck={false}
+            autoComplete="off"
+            value={draft.where}
+            onChange={(event) => setDraft({ ...draft, where: event.target.value })}
+            onKeyDown={submit}
+          />
+        </label>
+        <label>
+          <span className="cap">ORDER BY</span>
+          <input
+            type="text"
+            aria-label="ORDER BY"
+            spellCheck={false}
+            autoComplete="off"
+            value={draft.orderBy}
+            onChange={(event) => setDraft({ ...draft, orderBy: event.target.value })}
+            onKeyDown={submit}
+          />
+        </label>
+        <button type="button" className="btn btn-sm" onClick={() => reapply(draft)} disabled={loading}>
+          Apply
+        </button>
+        <button type="button" className="btn btn-sm" onClick={() => reapply(applied)} disabled={loading}>
+          <RefreshCw size={12} strokeWidth={1.5} aria-hidden /> Reload
+        </button>
+      </div>
+      <pre aria-label="Query" className="gridsql">
+        {sql}
+      </pre>
+      {error !== undefined && (
+        <p role="alert" className="banner-danger m-2 whitespace-pre-wrap font-mono">
+          {error}
+        </p>
+      )}
+      <GridEditBar editable={editable} edits={edits} onReview={() => setReviewing(true)} />
+      <DataGrid
+        label={`Rows of ${table}`}
+        columns={marked}
+        rowCount={rowCount}
+        rowAt={rowAt}
+        onView={onView}
+        onSort={sortBy}
+        sorted={sorted}
+        onFollow={follow}
+        version={version}
+        editing={edits.editing}
+      />
+      <div className="flex h-7 flex-none items-center gap-3 border-t border-divider px-2">
+        <span role="status" aria-label="Row count" className="help">
+          {loading && !columns.length ? 'Loading…' : totalText(total, rowCount)}
+        </span>
+        <span className="flex-1" />
+        <ExportButton
+          fetchJson={fetchJson}
+          connection={ref}
+          what={applied.where.trim() ? `filtered ${table}` : table}
+          source={{ schema, table, where: uuidFilter(applied.where, uuidColumns.current), orderBy: applied.orderBy }}
+        />
+      </div>
+      {shown && discarding && (
+        <DiscardDialog
+          count={edits.count}
+          onKeep={() => setDiscarding(undefined)}
+          onDiscard={() => {
+            const query = discarding;
+            setDiscarding(undefined);
+            edits.revertAll();
+            void apply(query);
+          }}
+        />
+      )}
+      {reviewing && engine && (
+        <ReviewDialog
+          fetchJson={fetchJson}
+          connection={ref}
+          engine={engine}
+          schema={schema}
+          table={table}
+          changes={edits.changes()}
+          onClose={() => setReviewing(false)}
+          onApplied={() => {
+            setReviewing(false);
+            edits.revertAll();
+            void apply(queryRef.current);
+          }}
+        />
+      )}
+    </section>
+  );
+}
