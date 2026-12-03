@@ -55,6 +55,17 @@ export const API_PATHS = {
   explorerDdl: '/api/explorer/ddl',
   /** `DELETE` forgets what was introspected through every explorer session; it is read again when asked for. */
   explorerCache: '/api/explorer/cache',
+  /** `POST` a `GridRequest` answers a `GridPage`: some rows of a table, through the explorer's session. */
+  grid: '/api/grid',
+  /** `POST` a `GridEditRequest` answers a `GridEditable`: whether the rows of a table can be changed, and by which key. */
+  gridEdit: '/api/grid/edit',
+  /** `POST` a `GridChangesRequest` answers a `GridChangesResult`: the SQL of the changes, and with `apply` their effect. */
+  gridChanges: '/api/grid/changes',
+  /**
+   * `POST` an `ExportRequest` answers an `ExportResult`: the rows of a table, a filter of it or a Console
+   * statement, written to a file on the server's machine as they are read.
+   */
+  export: '/api/export',
   /**
    * The Consoles' sessions, one for each Console that has run something. `DELETE <this>?console=<id>` closes one.
    */
@@ -819,6 +830,122 @@ export interface ConsoleMoreResult extends ConsoleTransaction {
   rows: Value[][];
   more?: true;
   ms: number;
+}
+
+/** How many rows of a table the grid asks for at a time, at most. */
+export const GRID_PAGE_MAX = 1000;
+
+/** Some rows of a table. `where` and `orderBy` are SQL as the user wrote it, without the keywords. */
+export type GridRequest = ConnectionRef & {
+  schema: string;
+  table: string;
+  where?: string;
+  orderBy?: string;
+  offset: number;
+  limit: number;
+  /** Also count the rows. */
+  count?: boolean;
+};
+
+/** How many rows the table or its filter has, and how sure that is. */
+export interface GridTotal {
+  count: number;
+  /** `exact`; `estimate` is the Engine's own figure; `atLeast`: counting stopped here. */
+  kind: 'exact' | 'estimate' | 'atLeast';
+}
+
+export interface GridPage {
+  /** The query this page was read with, written for the user to read. */
+  sql: string;
+  /** The database's message when it refused the query. Without rows, the grid keeps those it has. */
+  error?: string;
+  columns?: ResultColumn[];
+  rows?: Value[][];
+  total?: GridTotal;
+}
+
+export const EXPORT_FORMATS = ['csv', 'json', 'sql', 'markdown'] as const;
+export type ExportFormat = (typeof EXPORT_FORMATS)[number];
+
+/**
+ * What to export: all rows of a table (or those `where` keeps), or the rows one statement reads. The rows are
+ * read again, not taken from what the grid has loaded.
+ */
+export type ExportSource = (TableRef & { where?: string; orderBy?: string }) | { sql: string };
+
+export type ExportRequest = ConnectionRef & {
+  format: ExportFormat;
+  source: ExportSource;
+  /** CSV only: leave text that a spreadsheet would run as a formula as it is. */
+  raw?: boolean;
+  /** The file to write, an absolute path that is not there yet. Left out, a new file in the Downloads folder. */
+  path?: string;
+};
+
+export interface ExportResult {
+  path: string;
+  rows: number;
+}
+
+/** A table, by its schema and name. */
+export type TableRef = { schema: string; table: string };
+
+/** The table whose rows are asked about. */
+export type GridEditRequest = ConnectionRef & TableRef;
+
+/**
+ * Whether the rows of a table can be changed. Rows are identified by the primary key, else by a unique key
+ * whose columns cannot be NULL. `key` is its columns, in the key's order.
+ */
+export type GridEditable = { editable: true; key: string[] } | { editable: false; reason: string };
+
+/** What a cell is set to: a value, or the column's DEFAULT. */
+export type CellValue = Value | { default: true };
+
+/**
+ * One change to a table, keyed by column name. An update or delete finds its row by the table's key
+ * (`GridEditable.key`, as it was read) and, for an update, by the `original` value of each column it sets, and
+ * it must affect exactly one row. A delete may give `original` too, to match more of the row.
+ */
+export type RowChange =
+  | { kind: 'insert'; values: Record<string, CellValue> }
+  | { kind: 'update'; key: Record<string, Value>; original: Record<string, Value>; set: Record<string, CellValue> }
+  | { kind: 'delete'; key: Record<string, Value>; original?: Record<string, Value> };
+
+/**
+ * Changes to a table, in the order they are made. Without `apply` they are only turned into SQL; with it they
+ * are run in one transaction, all or none.
+ */
+export type GridChangesRequest = ConnectionRef & TableRef & {
+  changes: RowChange[];
+  apply?: boolean;
+  /** The `approval` of a `confirm` the user has just agreed to: these same changes are applied without asking again. */
+  confirmed?: string;
+};
+
+/**
+ * Why changes were not applied. `change` is the index of the one at fault, where one is. `changed`: its row is
+ * there but its key or original values no longer match; `vanished`: its row is gone; `invalid`: the change is
+ * not one that can be made; `error`: the database refused it (`message`); `notEditable`: see `GridEditable`.
+ */
+export interface GridChangeFailure {
+  kind: 'changed' | 'vanished' | 'invalid' | 'error' | 'notEditable';
+  message: string;
+  change?: number;
+}
+
+export interface GridChangesResult {
+  /** The statement of each change, in the same order, with the values written in, for the user to review. */
+  statements: string[];
+  /** They all ran and are committed. */
+  applied?: true;
+  /** Nothing was applied. */
+  failure?: GridChangeFailure;
+  /**
+   * Nothing was applied: the Connection's Confirm writes has the user agree first. The statements it lists are
+   * places in `statements` joined by a line break. Sent back as `confirmed` with the same changes, they apply.
+   */
+  confirm?: WritesToConfirm;
 }
 
 /** One step of a plan, with the steps it takes its rows from. */

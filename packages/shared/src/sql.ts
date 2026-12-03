@@ -411,3 +411,7 @@ export function toConfirm(
     return asks ? [{ index, ...(noWhere && { noWhere: true as const }) }] : [];
   });
 }
+
+/** A table or column name as the Engine reads it in a statement, whatever it is made of. */
+export const quoteName = (engine: Engine, name: string) =>
+  engine === 'mysql' || engine === 'mariadb' ? `\`${name.replaceAll('`', '``')}\`` : `"${name.replaceAll('"', '""')}"`;

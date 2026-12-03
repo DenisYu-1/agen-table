@@ -14,9 +14,9 @@ import {
   type WritesToConfirm,
   type WriteToConfirm,
 } from '@agentable/shared';
-import { beginsInManual, classify, splitStatements, toConfirm, type Statement } from '@agentable/shared/sql';
+import { beginsInManual, classify, splitStatements, type Statement } from '@agentable/shared/sql';
 import type { FastifyInstance } from 'fastify';
-import { createHash } from 'node:crypto';
+import { unapproved } from './confirmation.ts';
 import type { Session } from './drivers/driver.ts';
 import { writeEstimate } from './drivers/plan.ts';
 import { leadingTo, type ExplorerDependencies } from './explorer.ts';
@@ -219,13 +219,17 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     const { sql, delimiter, manual, statements } = run;
     const texts = statements.map(({ text }) => text);
     const inTransaction = session.transaction() !== undefined;
-    const asked = toConfirm(own.engine, texts, { confirmWrites, manual, inTransaction });
-    if (!asked.length) return undefined;
     const { name } = own.target;
-    const approval = createHash('sha256')
-      .update(JSON.stringify([own.of, name, tier, delimiter, sql, asked]))
-      .digest('base64url');
-    if (run.confirmed === approval) return undefined;
+    const unasked = unapproved(
+      own.engine,
+      texts,
+      { confirmWrites, manual, inTransaction },
+      [own.of, name, tier, delimiter],
+      sql,
+      run.confirmed,
+    );
+    if (!unasked) return undefined;
+    const { asked, approval } = unasked;
 
     const moved = texts.findIndex((text) => MOVES.test(text));
     const listed: WriteToConfirm[] = [];

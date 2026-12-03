@@ -1,6 +1,6 @@
 import { safetyOf, type ConnectionInput } from '@agentable/shared';
 import { classify } from '@agentable/shared/sql';
-import type { Driver } from './driver.ts';
+import type { Applied, Driver } from './driver.ts';
 
 /** The Driver, refusing on a Read-only connection every statement that is not a single read. */
 export function guarded<Target extends ConnectionInput>(driver: Driver<Target>): Driver<Target> {
@@ -18,7 +18,14 @@ export function guarded<Target extends ConnectionInput>(driver: Driver<Target>):
           }
           return ask(sql, ...rest);
         };
-      return { ...session, query: only(session.query), run: only(session.run), explain: only(session.explain) };
+      const refused = async (): Promise<Applied> => ({ done: false, at: 0, error: 'This connection is read only' });
+      return {
+        ...session,
+        query: only(session.query),
+        run: only(session.run),
+        explain: only(session.explain),
+        apply: refused,
+      };
     },
   };
 }

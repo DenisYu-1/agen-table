@@ -22,6 +22,51 @@ export type { Capabilities };
 /** The error, saying where in the statement the database found fault: an index into its text. */
 export const faultAt = (error: unknown, at: number) => Object.assign(error as Error, { at });
 
+/** One statement of `Session.apply`, with its values as parameters. */
+export interface Step {
+  sql: string;
+  params: Value[];
+  /** How many rows it must affect; any other number fails the step. */
+  expect?: number;
+  /** Asked when `expect` was not met, in the same transaction: a statement that reads rows, to say if any are there. */
+  probe?: { sql: string; params: Value[] };
+}
+
+/** What `Session.apply` did: all of it, or none, at the step `at`. */
+export type Applied =
+  | { done: true }
+  | { done: false; at: number; error: string }
+  | { done: false; at: number; affected: number; found?: boolean };
+
+/**
+ * Runs steps in one transaction through `exec`, which answers how many rows a statement affected or, for one
+ * that reads, answered. The first step that fails or does not affect the rows it must ends it, with nothing kept.
+ */
+export async function applying(exec: (sql: string, params: Value[]) => Promise<number>, steps: Step[]): Promise<Applied> {
+  const quiet = (sql: string) => exec(sql, []).catch(() => 0);
+  try {
+    await exec('BEGIN', []);
+  } catch (error) {
+    return { done: false, at: 0, error: (error as Error).message };
+  }
+  let at = 0;
+  try {
+    for (; at < steps.length; at++) {
+      const { sql, params, expect, probe } = steps[at]!;
+      const affected = await exec(sql, params);
+      if (expect === undefined || affected === expect) continue;
+      const found = probe ? await exec(probe.sql, probe.params).then((rows) => rows > 0, () => undefined) : undefined;
+      await quiet('ROLLBACK');
+      return { done: false, at, affected, ...(found !== undefined && { found }) };
+    }
+    await exec('COMMIT', []);
+    return { done: true };
+  } catch (error) {
+    await quiet('ROLLBACK');
+    return { done: false, at: Math.min(at, steps.length - 1), error: (error as Error).message };
+  }
+}
+
 /** An open connection to one database. */
 export interface Session {
   /** The TLS version in use; left out when nothing is encrypted. */
@@ -42,6 +87,11 @@ export interface Session {
    * one that writes would be done only as far as it was read.
    */
   run(sql: string, page?: number): Promise<StatementResult>;
+  /**
+   * Runs the steps in one transaction, all or none, with the values as parameters. Fails the whole when one
+   * fails or affects other rows than it must. On a Read-only connection none runs.
+   */
+  apply(steps: Step[]): Promise<Applied>;
   /** The next rows of the result that `run` left unread. Fails when none is being read. */
   more(rows: number): Promise<Page>;
   /** Ends the reading of an unread result, freeing what it holds in the database. */
@@ -135,6 +185,9 @@ export const schemasFrom = (rows: unknown[]): SchemaInfo[] =>
 
 /** Bytes as a `Value`. */
 export const hex = (bytes: Uint8Array): Value => ({ hex: Buffer.from(bytes).toString('hex') });
+
+/** Parameters as a driver takes them: bytes as a `Buffer`. */
+export const bound = (params: Value[]) => params.map((value) => (value && typeof value === 'object' ? Buffer.from(value.hex, 'hex') : value));
 
 /** A table's structure in one order on every Engine: columns as they are, the primary key first, names after. */
 export const inOrder = (structure: TableStructure): TableStructure => ({

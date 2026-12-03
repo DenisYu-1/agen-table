@@ -30,6 +30,9 @@ A table tab with a grid: filter, sort, edit cells, add and delete rows, review t
 14. As a user, I want Confirm writes honoured when I apply.
 15. As a user, I want to export a table, filter or result as CSV, JSON, SQL INSERTs or Markdown.
 16. As a user, I want to reload, and to be warned before losing pending changes.
+17. As a user, I want a `BINARY(16)` column shown, copied, edited and filtered as a UUID, not as hex.
+18. As a user, I want a date picker for `DATE`, `DATETIME` and `TIMESTAMP` cells while editing.
+19. As a user, I want a shortcut on a selected foreign key cell that opens the referenced row.
 
 ## Implementation Decisions
 

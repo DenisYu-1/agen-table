@@ -1,0 +1,531 @@
+import type { CellValue, Value } from '@agentable/shared';
+import { ArrowDown, ArrowUp, KeyRound, Link2, PanelBottom } from 'lucide-react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+} from 'react';
+import { fromPickerValue, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
+import { moveSelection, selectedRange, toTsv, valueView, type Selection } from '../gridModel.ts';
+
+/** A value longer than this is cut on screen: a cell shows one line of it anyway. */
+const SHOWN = 1000;
+/** Every row is this tall, in pixels: which rows are on screen follows from the scroll position. */
+export const ROW_HEIGHT = 25;
+/** The header is this tall, in pixels. */
+const HEADER_HEIGHT = 28;
+/** Rows drawn beyond the edges of the view, so that scrolling does not show gaps. */
+const OVERSCAN = 8;
+/** Before the view has been measured. */
+const GUESSED_HEIGHT = 600;
+
+export interface GridColumn {
+  name: string;
+  /** It holds numbers. */
+  numeric?: boolean;
+  /** As the Engine writes it. */
+  type?: string;
+  primary?: boolean;
+  foreign?: boolean;
+  /** What binds the column, a line each, for the value panel. */
+  constraints?: string[];
+  /** It has a foreign key that can be followed. */
+  follows?: boolean;
+  /** `BINARY(16)`: its bytes show as a UUID. */
+  uuid?: boolean;
+  /** The native picker its cells are edited with. */
+  picker?: Picker;
+}
+
+/** What lets cells of a grid be changed: the pending changes as they show, and what the user does to them. */
+export interface GridEditing {
+  /** A row read is told by its index, a new one by a number below zero. */
+  cell: (target: number, column: number, read?: Value[]) => { value: CellValue | undefined; changed: boolean };
+  deleted: (target: number) => boolean;
+  /** How many new rows there are; they show above the rows read. */
+  added: number;
+  active?: { target: number; column: number };
+  editing?: { target: number; column: number; text: string; invalid?: boolean };
+  onActivate: (target: number, column: number) => void;
+  onEdit: (target: number, column: number, read?: Value[]) => void;
+  onText: (text: string) => void;
+  onCommit: () => void;
+  onCancel: () => void;
+}
+
+function Cell({ value, uuid }: { value: CellValue | undefined; uuid?: boolean }) {
+  if (value === undefined) return <span className="null">DEFAULT</span>;
+  if (value === null) return <span className="null">NULL</span>;
+  if (typeof value === 'object' && 'default' in value) return <span className="null">DEFAULT</span>;
+  const text = typeof value === 'string' ? value : ((uuid && uuidText(value)) || `0x${value.hex}`);
+  return text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text;
+}
+
+/** A row of the grid. Memoized: rows already shown are not drawn again as the view moves. */
+const Row = memo(function Row({
+  row,
+  index,
+  columns,
+  from,
+  to,
+  cursor,
+  editing,
+  onFollow,
+}: {
+  row?: Value[];
+  index: number;
+  editing?: GridEditing;
+  columns: GridColumn[];
+  /** The selected columns of this row; `from` is -1 where it has none. */
+  from: number;
+  to: number;
+  /** The column of the cursor, or -1 where the cursor is in another row. */
+  cursor: number;
+  /** Shown on the cursor's cell, and on the one the mouse is over. */
+  onFollow?: (row: Value[], column: number) => void;
+}) {
+  const deleted = editing?.deleted(index);
+  return (
+    <tr className={deleted ? 'del' : undefined}>
+      <td className={from === 0 && to === columns.length - 1 ? 'rn sel' : 'rn'} data-r={index}>
+        {index + 1}
+      </td>
+      {columns.map(({ numeric, uuid, picker, follows }, at) => {
+        const selected = at >= from && at <= to;
+        const { value, changed } = editing && row ? editing.cell(index, at, row) : { value: row?.[at], changed: false };
+        const className = [numeric && 'num', selected && 'sel', at === cursor && 'cur', follows && 'fk', changed && 'chg'].filter(Boolean).join(' ');
+        const typing = editing?.editing?.target === index && editing.editing.column === at ? editing.editing : undefined;
+        return (
+          <td
+            key={at}
+            className={className || undefined}
+            data-r={index}
+            data-c={at}
+            data-selected={selected || undefined}
+            data-changed={changed || undefined}
+            onDoubleClick={editing && row ? () => editing.onEdit(index, at, row) : undefined}
+          >
+            {typing && editing ? (
+              <CellInput editing={editing} text={typing.text} invalid={typing.invalid} picker={picker} uuid={uuid} />
+            ) : row ? (
+              <>
+                <Cell value={value} uuid={uuid} />
+                {follows && onFollow && row[at] !== null && (
+                  <button
+                    type="button"
+                    className="fk-go"
+                    aria-label="Follow foreign key"
+                    title="Follow foreign key (Ctrl/Cmd+click)"
+                    onMouseDown={(event) => event.stopPropagation()}
+                    onClick={() => onFollow(row, at)}
+                  >
+                    <Link2 size={12} strokeWidth={1.75} aria-hidden />
+                  </button>
+                )}
+              </>
+            ) : (
+              <span className="null">…</span>
+            )}
+          </td>
+        );
+      })}
+    </tr>
+  );
+});
+
+function CellInput({
+  editing,
+  text,
+  invalid,
+  picker,
+  uuid,
+}: {
+  editing: GridEditing;
+  text: string;
+  invalid?: boolean;
+  picker?: Picker;
+  uuid?: boolean;
+}) {
+  // A value the picker cannot hold stays as text.
+  const picked = picker ? toPickerValue(picker, text) : undefined;
+  const fraction = /\.\d/.test(text) || undefined;
+  return (
+    <input
+      aria-label="Edit cell"
+      className="cellinput"
+      aria-invalid={invalid || undefined}
+      title={invalid ? (uuid ? 'A UUID, such as 123e4567-e89b-12d3-a456-426614174000, or hex digits in pairs' : 'Binary is typed as hex digits in pairs, such as 0x00ff') : undefined}
+      autoFocus
+      {...(picker && picked !== undefined ? { type: picker, step: picker === 'date' ? undefined : fraction ? 0.001 : 1 } : {})}
+      value={picker && picked !== undefined ? picked : text}
+      onChange={(event) => {
+        const value = event.target.value;
+        if (picker && picked !== undefined) {
+          // A cleared picker keeps what was there.
+          if (value !== '') editing.onText(fromPickerValue(picker, value));
+        } else editing.onText(value);
+      }}
+      onBlur={editing.onCommit}
+      onKeyDown={(event) => {
+        if (event.key === 'Enter') editing.onCommit();
+        else if (event.key === 'Escape') editing.onCancel();
+      }}
+    />
+  );
+}
+
+/** A new row, above the rows read: its cells are told by a target below zero. */
+function NewRow({ target, columns, editing }: { target: number; columns: GridColumn[]; editing: GridEditing }) {
+  return (
+    <tr className="new">
+      <td className="rn">+</td>
+      {columns.map(({ numeric, uuid, picker }, at) => {
+        const { value, changed } = editing.cell(target, at);
+        const active = editing.active?.target === target && editing.active.column === at;
+        const typing = editing.editing?.target === target && editing.editing.column === at ? editing.editing : undefined;
+        const className = [numeric && 'num', changed && 'chg', active && 'act'].filter(Boolean).join(' ');
+        return (
+          <td
+            key={at}
+            className={className || undefined}
+            data-changed={changed || undefined}
+            onClick={() => editing.onActivate(target, at)}
+            onDoubleClick={() => editing.onEdit(target, at)}
+          >
+            {typing ? (
+              <CellInput editing={editing} text={typing.text} invalid={typing.invalid} picker={picker} uuid={uuid} />
+            ) : (
+              <Cell value={value} uuid={uuid} />
+            )}
+          </td>
+        );
+      })}
+    </tr>
+  );
+}
+
+interface Props {
+  /** What the table is called to a screen reader. */
+  label: string;
+  columns: GridColumn[];
+  rowCount: number;
+  /** The row at an index, where it is known; the others show as loading. */
+  rowAt: (index: number) => Value[] | undefined;
+  /** The rows from `from` up to, not including, `to` are in view: whoever has them not yet should read them. */
+  onView?: (from: number, to: number) => void;
+  /** Left out, the headers do not sort. `column` is its name. */
+  onSort?: (column: string) => void;
+  sorted?: { column: string; descending: boolean };
+  /** Follow the foreign key of a column (by its index), from a row. */
+  onFollow?: (row: Value[], column: number) => void;
+  /** It changes whenever what `rowAt` answers does, so that the rows in view are drawn again. */
+  version?: unknown;
+  /** Left out, the cells cannot be changed. */
+  editing?: GridEditing;
+}
+
+/**
+ * Rows in a table, of which only those in view are drawn: a large table scrolls as smoothly as a small one.
+ * It is the one grid of Console results and of tables.
+ */
+export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, version, onFollow, editing }: Props) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const [view, setView] = useState({ top: 0, height: GUESSED_HEIGHT });
+  const [selection, setSelection] = useState<Selection>();
+  const [panel, setPanel] = useState(false);
+  /** The cursor was put by the mouse. */
+  const byMouse = useRef(false);
+  // Stable, so that rows already drawn are not drawn again when the parent is.
+  const followed = useRef(onFollow);
+  followed.current = onFollow;
+  const follow = useCallback((row: Value[], column: number) => followed.current?.(row, column), []);
+
+  useLayoutEffect(() => {
+    const element = scroller.current;
+    if (!element) return;
+    const measure = () => setView({ top: element.scrollTop, height: element.clientHeight || GUESSED_HEIGHT });
+    measure();
+    const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure);
+    observer?.observe(element);
+    element.addEventListener('scroll', measure, { passive: true });
+    return () => {
+      observer?.disconnect();
+      element.removeEventListener('scroll', measure);
+    };
+  }, []);
+
+  const from = Math.max(0, Math.floor(view.top / ROW_HEIGHT) - OVERSCAN);
+  const to = Math.min(rowCount, Math.ceil((view.top + view.height) / ROW_HEIGHT) + OVERSCAN);
+  useEffect(() => {
+    if (to > from) onView?.(from, to);
+  }, [from, to, onView, version]);
+
+  const last = { row: rowCount - 1, col: columns.length - 1 };
+  const live = rowCount > 0 && columns.length > 0;
+  // Held to what is there: the rows or columns may have become fewer.
+  const held = (cell: { row: number; col: number }) => ({
+    row: Math.min(cell.row, last.row),
+    col: Math.min(cell.col, last.col),
+  });
+  const active: Selection | undefined =
+    selection && live ? { anchor: held(selection.anchor), cursor: held(selection.cursor) } : undefined;
+  const range = active && selectedRange(active);
+  const cursor = active?.cursor;
+
+  /** Scrolls the rows so that the cursor's row shows; its column is brought in once its cell is drawn. */
+  const reveal = (row: number) => {
+    const element = scroller.current;
+    if (!element) return;
+    const top = row * ROW_HEIGHT;
+    if (top < element.scrollTop) element.scrollTop = top;
+    else if (top + ROW_HEIGHT + HEADER_HEIGHT > element.scrollTop + element.clientHeight) {
+      element.scrollTop = top + ROW_HEIGHT + HEADER_HEIGHT - element.clientHeight;
+    }
+  };
+  useEffect(() => {
+    const element = scroller.current;
+    if (!element || !cursor) return;
+    // A click selects the cell where it is; only keys bring a cell into view.
+    if (byMouse.current) {
+      byMouse.current = false;
+      return;
+    }
+    const cell = element.querySelector<HTMLElement>(`td[data-r="${cursor.row}"][data-c="${cursor.col}"]`);
+    if (!cell) return;
+    if (cell.offsetLeft < element.scrollLeft) element.scrollLeft = cell.offsetLeft;
+    else if (cell.offsetLeft + cell.offsetWidth > element.scrollLeft + element.clientWidth) {
+      element.scrollLeft = cell.offsetLeft + cell.offsetWidth - element.clientWidth;
+    }
+  }, [cursor?.row, cursor?.col]);
+
+  const onActivate = editing?.onActivate;
+  useEffect(() => {
+    if (cursor && onActivate) onActivate(cursor.row, cursor.col);
+  }, [cursor?.row, cursor?.col, onActivate]);
+
+  const pick = (next: Selection) => {
+    setSelection(next);
+    reveal(next.cursor.row);
+  };
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    // What is typed into a cell being edited is its own.
+    if (!live || (event.target as HTMLElement).tagName === 'INPUT') return;
+    if (editing && cursor && (event.key === 'F2' || (event.key === 'Enter' && !event.ctrlKey && !event.metaKey))) {
+      const read = rowAt(cursor.row);
+      if (read) {
+        event.preventDefault();
+        editing.onEdit(cursor.row, cursor.col, read);
+      }
+      return;
+    }
+    const modified = event.ctrlKey || event.metaKey;
+    if (modified && event.key === 'a') {
+      event.preventDefault();
+      pick({ anchor: { row: 0, col: 0 }, cursor: { row: last.row, col: last.col } });
+      return;
+    }
+    if (modified && event.key === 'Enter') {
+      const row = cursor && rowAt(cursor.row);
+      if (cursor && row && columns[cursor.col]?.follows) {
+        event.preventDefault();
+        onFollow?.(row, cursor.col);
+      }
+      return;
+    }
+    if (!active) {
+      // The first key puts the cursor on the first cell.
+      if (moveSelection({ anchor: { row: 0, col: 0 }, cursor: { row: 0, col: 0 } }, { key: event.key }, { rows: 1, cols: 1, page: 1 })) {
+        event.preventDefault();
+        pick({ anchor: { row: 0, col: 0 }, cursor: { row: 0, col: 0 } });
+      }
+      return;
+    }
+    const height = scroller.current?.clientHeight ?? GUESSED_HEIGHT;
+    const page = Math.max(1, Math.floor((height - HEADER_HEIGHT) / ROW_HEIGHT) - 1);
+    const next = moveSelection(
+      active,
+      { key: event.key, shift: event.shiftKey, ctrl: modified },
+      { rows: rowCount, cols: columns.length, page },
+    );
+    if (!next) return;
+    event.preventDefault();
+    pick(next);
+  };
+
+  /** The cell, or the row number, that the mouse is on. */
+  const cellOf = (event: MouseEvent): { row: number; col?: number } | undefined => {
+    const td = (event.target as HTMLElement).closest<HTMLElement>('td[data-r]');
+    if (!td) return undefined;
+    return { row: Number(td.dataset.r), ...(td.dataset.c !== undefined && { col: Number(td.dataset.c) }) };
+  };
+  const onMouseDown = (event: MouseEvent) => {
+    if (event.button !== 0 || !live) return;
+    const found = cellOf(event);
+    if (!found) return;
+    byMouse.current = true;
+    // Ctrl/Cmd+click on a foreign key cell opens the row it points at.
+    const clicked = found.col === undefined ? undefined : rowAt(found.row);
+    if ((event.ctrlKey || event.metaKey) && clicked && found.col !== undefined && columns[found.col]?.follows && clicked[found.col] !== null) {
+      event.preventDefault();
+      onFollow?.(clicked, found.col);
+      return;
+    }
+    // A row number takes the whole row.
+    const whole = found.col === undefined;
+    const end = { row: found.row, col: whole ? last.col : found.col! };
+    if (event.shiftKey && active) setSelection({ anchor: active.anchor, cursor: end });
+    else setSelection({ anchor: { row: found.row, col: whole ? 0 : found.col! }, cursor: end });
+  };
+  const onMouseOver = (event: MouseEvent) => {
+    if (event.buttons !== 1 || !active) return;
+    const found = cellOf(event);
+    if (!found) return;
+    const wholeRows = active.anchor.col === 0 && active.cursor.col === last.col;
+    const col = found.col ?? (wholeRows ? last.col : undefined);
+    if (col !== undefined) setSelection({ anchor: active.anchor, cursor: { row: found.row, col } });
+  };
+
+  const onCopy = (event: ClipboardEvent) => {
+    if (!active || (event.target as HTMLElement).tagName === 'INPUT') return;
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', toTsv(rowAt, active, columns.map(({ uuid }) => !!uuid)));
+  };
+
+  const cursorRow = cursor && rowAt(cursor.row);
+  const cursorColumn = cursor && columns[cursor.col];
+  const shownValue = cursorRow && cursor ? cursorRow[cursor.col] : undefined;
+  const viewed = shownValue === undefined ? undefined : valueView(shownValue, cursorColumn?.uuid);
+
+  const rows = [];
+  for (let at = from; at < to; at++) {
+    const inside = range && at >= range.fromRow && at <= range.toRow;
+    rows.push(
+      <Row
+        key={at}
+        row={rowAt(at)}
+        index={at}
+        columns={columns}
+        from={inside ? range.fromCol : -1}
+        to={inside ? range.toCol : -1}
+        cursor={cursor?.row === at ? cursor.col : -1}
+        editing={editing}
+        onFollow={onFollow && follow}
+      />,
+    );
+  }
+  const added = [];
+  for (let at = 0; editing && at < editing.added; at++) {
+    added.push(<NewRow key={`new${at}`} target={-1 - at} columns={columns} editing={editing} />);
+  }
+  const span = columns.length + 1;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div
+        ref={scroller}
+        className="min-h-0 flex-1 overflow-auto outline-none"
+        tabIndex={0}
+        aria-label={`${label}, cells`}
+        onKeyDown={onKeyDown}
+        onCopy={onCopy}
+      >
+        <table className="dg" aria-label={label} aria-rowcount={rowCount}>
+          <thead>
+            <tr>
+              <th className="rn" aria-label="Row" />
+              {columns.map((column, at) => {
+                const { name, numeric, type, primary, foreign } = column;
+                const order = sorted?.column === name ? (sorted.descending ? 'descending' : 'ascending') : undefined;
+                const marks = (
+                  <>
+                    {primary && <KeyRound size={11} strokeWidth={1.75} role="img" aria-label="Primary key" />}
+                    {foreign && <Link2 size={11} strokeWidth={1.75} role="img" aria-label="Foreign key" />}
+                  </>
+                );
+                return (
+                  // Two columns may have one name.
+                  <th key={at} className={numeric ? 'num' : undefined} aria-sort={order}>
+                    {onSort ? (
+                      <button type="button" className="sortbtn" onClick={() => onSort(name)}>
+                        <span>{name}</span>
+                        {marks}
+                        {type && <span className="ty">{type}</span>}
+                        {order === 'ascending' && <ArrowUp size={11} strokeWidth={1.75} aria-hidden />}
+                        {order === 'descending' && <ArrowDown size={11} strokeWidth={1.75} aria-hidden />}
+                      </button>
+                    ) : (
+                      <>
+                        <span>{name}</span>
+                        {marks}
+                        {type && <span className="ty">{type}</span>}
+                      </>
+                    )}
+                  </th>
+                );
+              })}
+            </tr>
+          </thead>
+          <tbody onMouseDown={onMouseDown} onMouseOver={onMouseOver}>
+            {added}
+            {from > 0 && (
+              <tr aria-hidden>
+                <td className="rn pad" colSpan={span} style={{ height: from * ROW_HEIGHT }} />
+              </tr>
+            )}
+            {rows}
+            {to < rowCount && (
+              <tr aria-hidden>
+                <td className="rn pad" colSpan={span} style={{ height: (rowCount - to) * ROW_HEIGHT }} />
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+      <div className="flex h-7 flex-none items-center gap-2 border-t border-divider px-2">
+        <button type="button" className="btn btn-sm" aria-pressed={panel} onClick={() => setPanel(!panel)}>
+          <PanelBottom size={13} strokeWidth={1.75} aria-hidden /> Value
+        </button>
+      </div>
+      {panel && (
+        <section aria-label="Value panel" className="vp">
+          {viewed && cursorColumn && cursor ? (
+            <>
+              <div className="vph">
+                <strong>{cursorColumn.name}</strong>
+                <span className="help">
+                  row {cursor.row + 1}
+                  {viewed.kind === 'json' && ', JSON'}
+                  {viewed.kind === 'binary' && `, binary, ${viewed.bytes} ${viewed.bytes === 1 ? 'byte' : 'bytes'}`}
+                </span>
+                {cursorColumn.follows && shownValue !== null && cursorRow && (
+                  <button type="button" className="btn btn-sm" onClick={() => onFollow?.(cursorRow, cursor.col)}>
+                    <Link2 size={13} strokeWidth={1.75} aria-hidden /> Follow foreign key
+                  </button>
+                )}
+              </div>
+              {viewed.uuid && <pre aria-label="UUID">{viewed.uuid}</pre>}
+              <pre aria-label="Value" className={viewed.kind === 'null' ? 'null' : undefined}>
+                {viewed.text}
+              </pre>
+              {!!cursorColumn.constraints?.length && (
+                <ul aria-label="Constraints">
+                  {cursorColumn.constraints.map((line) => (
+                    <li key={line}>{line}</li>
+                  ))}
+                </ul>
+              )}
+            </>
+          ) : (
+            <p className="help m-2">Select a cell to see its value.</p>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
