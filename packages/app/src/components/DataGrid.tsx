@@ -122,8 +122,8 @@ const Row = memo(function Row({
                     className="fk-go"
                     aria-label="Follow foreign key"
                     title="Follow foreign key (Ctrl/Cmd+click)"
-                    onMouseDown={(event) => event.stopPropagation()}
-                    onClick={() => onFollow(row, at)}
+                    // Mousedown bubbles to the grid and selects the cell; Ctrl/Cmd+mousedown already followed.
+                    onClick={(event) => !(event.ctrlKey || event.metaKey) && onFollow(row, at)}
                   >
                     <Link2 size={12} strokeWidth={1.75} aria-hidden />
                   </button>

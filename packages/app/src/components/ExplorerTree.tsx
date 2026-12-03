@@ -429,6 +429,7 @@ function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note)[] {
             kind: 'table',
             facts: [],
             counted: { schema: name, table: table.name },
+            engine: item.connection.engine,
             ddl: { schema: name, object: { kind: 'table', name: table.name } },
           };
           const unfolded = branch(4, path, { icon: Table, label: table.name, about }, false, [wanted]);
@@ -474,11 +475,14 @@ export function ExplorerTree({
   explorer,
   fetchJson,
   onOpenTable,
+  onSchemaChanged,
 }: {
   explorer: Explorer;
   fetchJson: FetchJson;
   /** Double-clicking a table opens its rows. */
   onOpenTable?: OpenTable;
+  /** A table's structure was changed from its details. */
+  onSchemaChanged?: () => void;
 }) {
   const { selected, select, connected, attempts, connect, disconnect, filter, setFilter } = explorer;
   const rows = rowsOf(explorer, onOpenTable);
@@ -610,6 +614,7 @@ export function ExplorerTree({
           fetchJson={fetchJson}
           live={connected[detailed.item.key]}
           about={detailed.about}
+          onSchemaChanged={onSchemaChanged}
         />
       )}
     </>

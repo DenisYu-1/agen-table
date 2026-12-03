@@ -91,8 +91,10 @@ export function postgresqlObjects(listed: Listed) {
     async table(schema, table) {
       const of = [schema, table];
       const columns = await listed(
-        `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, NOT a.attnotnull AS nullable
-           FROM pg_attribute a WHERE a.attrelid = ${TABLE} AND a.attnum > 0 AND NOT a.attisdropped
+        `SELECT a.attname AS name, format_type(a.atttypid, a.atttypmod) AS type, NOT a.attnotnull AS nullable,
+                pg_get_expr(d.adbin, d.adrelid) AS fallback
+           FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+          WHERE a.attrelid = ${TABLE} AND a.attnum > 0 AND NOT a.attisdropped
           ORDER BY a.attnum`,
         of,
       );
@@ -126,10 +128,11 @@ export function postgresqlObjects(listed: Listed) {
       );
       const ofType = (...types: string[]) => constraints.filter(({ type }) => types.includes(text(type)));
       return inOrder({
-        columns: columns.map(({ name, type, nullable }) => ({
+        columns: columns.map(({ name, type, nullable, fallback }) => ({
           name: text(name),
           type: text(type),
           nullable: nullable === true,
+          ...(fallback !== null && fallback !== undefined && { default: text(fallback) }),
         })),
         keys: ofType('p', 'u').map(({ name, type, columns }) => ({
           name: text(name),

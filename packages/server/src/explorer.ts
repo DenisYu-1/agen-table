@@ -145,7 +145,16 @@ export function explorerRoutes(app: FastifyInstance, dependencies: ExplorerDepen
     const found = current(keyOf(ref));
     if (!found) throw httpError(409, 'Not connected');
     const connection = connectionOf(ref)!;
-    return { session: found.session, engine: connection.engine, readOnly: safetyOf(connection).readOnly, target: connection };
+    return {
+      session: found.session,
+      engine: connection.engine,
+      readOnly: safetyOf(connection).readOnly,
+      target: connection,
+      /** Drops what was introspected through this session: the database's structure has changed. */
+      forget: () => {
+        found.cache = new Map();
+      },
+    };
   };
 
   app.get(API_PATHS.explorer, async (): Promise<ExplorerState> => ({

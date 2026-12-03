@@ -130,6 +130,14 @@ describe('the Driver contract: table structure', () => {
       ]);
     });
 
+    it('says the defaults of columns as SQL, none for a column without one', async () => {
+      if (engine === 'sqlite') return;
+      await sql(`CREATE TABLE ${quote('defaults')} (a INTEGER NOT NULL DEFAULT 7, b VARCHAR(20) DEFAULT 'it''s', c INTEGER, d INTEGER DEFAULT NULL)`);
+      const { columns } = await structure('defaults');
+      const text = engine === 'postgresql' ? `'it''s'::character varying` : `'it''s'`;
+      expect(columns.map(({ default: fallback }) => fallback)).toEqual(['7', text, undefined, undefined]);
+    });
+
     it('says the primary key first, then the unique ones', async () => {
       const primary = engine === 'postgresql' ? 'orders_pkey' : 'PRIMARY';
       // SQLite names the index of a unique constraint itself.

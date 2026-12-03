@@ -62,6 +62,23 @@ export const API_PATHS = {
   /** `POST` a `GridChangesRequest` answers a `GridChangesResult`: the SQL of the changes, and with `apply` their effect. */
   gridChanges: '/api/grid/changes',
   /**
+   * `POST` a `SchemaApplyRequest` answers a `SchemaApplyResult`: runs the SQL that changes a table's structure,
+   * as the Connection's Confirm writes allows, and forgets what was introspected so the new structure is read.
+   */
+  schemaApply: '/api/schema/apply',
+  /**
+   * `GET <this>?project=<path>` answers the `SqlFileSettings` remembered for an opened Project (the defaults where
+   * there are none). `POST` a `SqlFileRequest` answers a `SqlFileResult`: where the SQL's file would go, or, with
+   * `create`, writes it there (never over a file that is there) and remembers the settings for the Project.
+   */
+  schemaFile: '/api/schema/file',
+  /**
+   * Running a new Migration with the Project's own command, kept in the data folder only. `GET <this>?project=&id=`
+   * answers a `MigrationRunSettings`; `PUT {project, command}` stores the command; `POST` a `MigrationRunRequest`
+   * runs it in the Project's folder (no shell) for a `local` or `test` Connection, and answers a `MigrationRunResult`.
+   */
+  schemaRun: '/api/schema/run',
+  /**
    * `POST` an `ExportRequest` answers an `ExportResult`: the rows of a table, a filter of it or a Console
    * statement, written to a file on the server's machine as they are read.
    */
@@ -514,6 +531,8 @@ export interface ColumnInfo {
   /** As the Engine writes it; empty where a column may have none (SQLite). */
   type: string;
   nullable: boolean;
+  /** The SQL expression of its default, as written after `DEFAULT`; none for a column that has none. */
+  default?: string;
 }
 
 /** The primary key or a unique key. */
@@ -945,6 +964,30 @@ export interface GridChangesResult {
    * Nothing was applied: the Connection's Confirm writes has the user agree first. The statements it lists are
    * places in `statements` joined by a line break. Sent back as `confirmed` with the same changes, they apply.
    */
+  confirm?: WritesToConfirm;
+}
+
+/** SQL that changes the structure of a table, to run in order. */
+export type SchemaApplyRequest = ConnectionRef &
+  TableRef & {
+    statements: string[];
+    /** The `approval` of a `confirm` the user has just agreed to: these same statements run without asking again. */
+    confirmed?: string;
+    /** The client's own finding that the changes lose data (a narrower type, which the SQL does not show). */
+    losesData?: true;
+    /** The user agreed to lose data. Asked for when `losesData` is set or the statements drop a column or table. */
+    confirmedLoss?: true;
+  };
+
+export interface SchemaApplyResult {
+  /** They all ran. */
+  applied?: true;
+  /**
+   * Why not: `message` is the database's, or the reason it was not tried; `statement` is the index of the one that
+   * failed, where one did. MySQL and MariaDB commit each statement as it runs, so those before it stand.
+   */
+  failure?: { message: string; statement?: number };
+  /** Nothing ran: the Connection's Confirm writes has the user agree first. Places are in the statements joined by a line break. */
   confirm?: WritesToConfirm;
 }
 
