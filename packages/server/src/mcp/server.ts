@@ -3,9 +3,16 @@ import type { Readable, Writable } from 'node:stream';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import product from '../../../../package.json' with { type: 'json' };
+import type { ConnectQuestions } from '@agentable/shared';
 import { aiConnections, aiSettingsFile } from '../aiSettings.ts';
+import { allowedFilesIn } from '../allowedFiles.ts';
 import { connectionsFile } from '../connections.ts';
+import { knownHostsFile } from '../knownHosts.ts';
+import { sessionsFor } from '../openSession.ts';
+import { passwordsIn } from '../passwords.ts';
 import { projectsIn } from '../projects.ts';
+import { keychainSecrets, type SecretStore } from '../secrets.ts';
+import { KEYCHAIN_PREFIX } from '../stores.ts';
 import { TOOLS, type ToolContext } from './tools.ts';
 
 /** An MCP server offering `TOOLS`, not yet connected to a transport. */
@@ -36,23 +43,53 @@ export interface McpOptions {
   homeDir: string;
   /** Who this install is, as given to `createHandler`. */
   store: { id: string; label: string; projectFolder: string };
+  /** Where passwords are kept, as given to `createHandler`. Left out, the OS keychain of `store`. */
+  secrets?: SecretStore;
   /** Left out, this process's stdin and stdout. */
   input?: Readable;
   output?: Writable;
 }
 
 /** The context of this install's Store: read afresh on each call, so a change in Settings counts at once. */
-export function storeContext({ dataDir, homeDir, store }: McpOptions): ToolContext {
+export function storeContext({ dataDir, homeDir, store, secrets }: McpOptions): ToolContext {
   const personal = connectionsFile(join(dataDir, 'connections.json'));
   const projects = projectsIn(dataDir, homeDir, store.projectFolder);
   const settings = aiSettingsFile(dataDir);
+  const sessions = sessionsFor({
+    fileOf: (project) => (project === undefined ? personal : projects.file(project)),
+    passwords: passwordsIn(secrets ?? keychainSecrets(`${KEYCHAIN_PREFIX}${store.id}`)),
+    knownHosts: knownHostsFile(join(dataDir, 'known-hosts.json')),
+    allowedFiles: allowedFilesIn(join(dataDir, 'allowed-files.json')),
+    // Each session is closed when its call is done.
+    signal: new AbortController().signal,
+  });
   return {
+    async session(ref, use) {
+      const opened = await sessions.open(ref);
+      if (!opened.session) throw new Error(unanswered(opened.asked));
+      try {
+        return await use(opened.session);
+      } finally {
+        await opened.session.close();
+      }
+    },
     connections: () =>
       aiConnections(
         { personal: personal.list, projects: projects.list, project: (path) => projects.file(path).list() },
         settings,
       ),
   };
+}
+
+/** Why a Connection cannot be opened without the user: nobody is there to ask. */
+function unanswered(asked: ConnectQuestions): string {
+  const why = asked.passwordNeeded ?? asked.sshSecretNeeded;
+  const first = asked.filesToAllow
+    ? 'Its Project names files that have not been allowed yet.'
+    : asked.hostKey
+      ? "The SSH server's host key is not trusted yet."
+      : why;
+  return `This connection needs the user first. ${first} Connect to it once in Agentable.`;
 }
 
 /**
