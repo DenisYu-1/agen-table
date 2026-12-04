@@ -6,6 +6,8 @@ import {
   type AiAccessChange,
   type AiConnection,
   type AiConnectionList,
+  type AiMasking,
+  type AiMaskingChange,
   type Connection,
   type ConnectionRef,
   type Tier,
@@ -15,11 +17,12 @@ import { httpError, versionedFile } from './jsonFile.ts';
 
 const VERSION = 1;
 
-/**
- * What this install decided about AI for one Connection. Later per-Connection AI settings (masked columns) go
- * here too.
- */
-export type AiConnectionSettings = ConnectionRef & { access?: AiAccess; askBeforeWrites?: boolean };
+/** What this install decided about AI for one Connection. */
+export type AiConnectionSettings = ConnectionRef & {
+  access?: AiAccess;
+  askBeforeWrites?: boolean;
+  masking?: AiMasking;
+};
 
 /** Whether an AI client's write waits for the user: as set, on until set, and always on `production`. */
 export const asksBeforeWrites = (tier: Tier, set: boolean | undefined) => tier === 'production' || set !== false;
@@ -40,35 +43,45 @@ export function aiSettingsFile(dataDir: string) {
     ({ connections, toolsOff }) => Array.isArray(connections) && (toolsOff === undefined || Array.isArray(toolsOff)),
   );
 
+  /** Sets some of what is decided for a Connection. */
+  function set({ id, project }: ConnectionRef, change: Omit<AiConnectionSettings, 'id' | 'project'>) {
+    if (typeof id !== 'string' || !id) throw httpError(400, 'id must be text');
+    if (project !== undefined && typeof project !== 'string') throw httpError(400, 'project must be text');
+    const data = file.read();
+    const ref = { id, ...(project !== undefined && { project }) };
+    const current = data.connections.find((entry) => same(entry, ref));
+    const next = { ...current, ...ref, ...change };
+    file.write({
+      ...data,
+      connections: current
+        ? data.connections.map((entry) => (entry === current ? next : entry))
+        : [...data.connections, next],
+    });
+  }
+
   return {
     /** What was set for a Connection; nothing when nothing was. */
     of: (ref: ConnectionRef): AiConnectionSettings | undefined =>
       file.read().connections.find((entry) => same(entry, ref)),
-    /** The caller checks the Connection is there, and that `production` keeps asking before writes. */
+    /** The caller checks that `production` keeps asking before writes. */
     change({ id, project, access, askBeforeWrites }: AiAccessChange) {
-      if (typeof id !== 'string' || !id) throw httpError(400, 'id must be text');
-      if (project !== undefined && typeof project !== 'string') throw httpError(400, 'project must be text');
       if (access !== undefined && !AI_ACCESS.includes(access)) {
         throw httpError(400, `access must be one of ${AI_ACCESS.join(', ')}`);
       }
       if (askBeforeWrites !== undefined && typeof askBeforeWrites !== 'boolean') {
         throw httpError(400, 'askBeforeWrites must be true or false');
       }
-      const data = file.read();
-      const ref = { id, ...(project !== undefined && { project }) };
-      const current = data.connections.find((entry) => same(entry, ref));
-      const next = {
-        ...current,
-        ...ref,
-        ...(access !== undefined && { access }),
-        ...(askBeforeWrites !== undefined && { askBeforeWrites }),
-      };
-      file.write({
-        ...data,
-        connections: current
-          ? data.connections.map((entry) => (entry === current ? next : entry))
-          : [...data.connections, next],
-      });
+      set(
+        { id, project },
+        { ...(access !== undefined && { access }), ...(askBeforeWrites !== undefined && { askBeforeWrites }) },
+      );
+    },
+    mask({ id, project, on, patterns }: AiMaskingChange) {
+      if (typeof on !== 'boolean') throw httpError(400, 'on must be true or false');
+      if (!Array.isArray(patterns) || !patterns.every((each) => typeof each === 'string')) {
+        throw httpError(400, 'patterns must be a list of text');
+      }
+      set({ id, project }, { masking: { on, patterns: patterns.map((each) => each.trim()).filter(Boolean) } });
     },
     /** Whether the MCP tool of that name is on. */
     toolOn: (name: string): boolean => !(file.read().toolsOff ?? []).includes(name),
@@ -120,7 +133,17 @@ export function aiConnections(store: StoreConnections, settings: AiSettings): Ai
     const set = settings.of(ref);
     const access = set?.access ?? AI_ACCESS_DEFAULTS[tier];
     const askBeforeWrites = asksBeforeWrites(tier, set?.askBeforeWrites);
-    return { ...ref, name: connection.name, engine: connection.engine, tier, access, readOnly, askBeforeWrites };
+    const masking = set?.masking;
+    return {
+      ...ref,
+      name: connection.name,
+      engine: connection.engine,
+      tier,
+      access,
+      readOnly,
+      askBeforeWrites,
+      ...(masking && { masking }),
+    };
   };
   const connections = [
     ...read(store.personal).map((connection) => entryOf(connection)),

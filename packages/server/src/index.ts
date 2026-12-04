@@ -8,6 +8,7 @@ import {
   THEMES,
   TOKEN_HEADER,
   type AiAccessChange,
+  type AiMaskingChange,
   type AiClientInstall,
   type AiConnection,
   type AiConnectionList,
@@ -217,19 +218,24 @@ export function createHandler(options: HandlerOptions): Handler {
       ai,
     );
   app.get(API_PATHS.aiAccess, async () => aiList());
-  app.put<{ Body: AiAccessChange }>(API_PATHS.aiAccess, withBody, async (req): Promise<AiConnection> => {
-    const { id, project } = req.body;
-    // Only a Connection that is there: nothing made up is written.
+  /** Changes what is decided for a Connection that is there (nothing made up is written), and answers it. */
+  const aiChange = <Change extends ConnectionRef>(change: Change, apply: (change: Change) => void): AiConnection => {
+    const { id, project } = change;
     fileOf(project).entry(id);
-    const tier = aiList().connections.find((each) => each.id === id && each.project === project)?.tier;
-    if (tier === 'production' && req.body.askBeforeWrites === false) {
-      throw httpError(400, 'A production connection always asks before writes');
-    }
-    ai.change(req.body);
+    apply(change);
     const changed = aiList().connections.find((each) => each.id === id && each.project === project);
     if (!changed) throw httpError(404, 'There is no such connection; it may have been deleted');
     return changed;
+  };
+  app.put<{ Body: AiAccessChange }>(API_PATHS.aiAccess, withBody, async (req) => {
+    const { id, project, askBeforeWrites } = req.body;
+    const tier = aiList().connections.find((each) => each.id === id && each.project === project)?.tier;
+    if (tier === 'production' && askBeforeWrites === false) {
+      throw httpError(400, 'A production connection always asks before writes');
+    }
+    return aiChange(req.body, ai.change);
   });
+  app.put<{ Body: AiMaskingChange }>(API_PATHS.aiMasking, withBody, async (req) => aiChange(req.body, ai.mask));
   const aiTool = ({ name, title, description, kind }: (typeof TOOLS)[number]): AiTool => ({
     name,
     title,

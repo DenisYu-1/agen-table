@@ -2,12 +2,15 @@ import { useEffect, useState } from 'react';
 import {
   AI_ACCESS,
   API_PATHS,
+  MASK_PATTERNS,
   type AiAccess,
   type AiAccessChange,
   type AiActivityList,
   type AiCallStatus,
   type AiConnection,
   type AiConnectionList,
+  type AiMasking,
+  type AiMaskingChange,
   type AiTool,
   type AiToolChange,
   type AiToolList,
@@ -52,18 +55,10 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
     );
   }, [fetchJson]);
 
-  const change = async (connection: AiConnection, settings: Pick<AiAccessChange, 'access' | 'askBeforeWrites'>) => {
-    const body: AiAccessChange = {
-      id: connection.id,
-      project: connection.project,
-      ...settings,
-    };
+  const put = async (path: string, body: AiAccessChange | AiMaskingChange) => {
     setError('');
     try {
-      const changed = (await fetchJson(API_PATHS.aiAccess, {
-        method: 'PUT',
-        body,
-      })) as AiConnection;
+      const changed = (await fetchJson(path, { method: 'PUT', body })) as AiConnection;
       setList(
         (current) =>
           current && {
@@ -75,6 +70,10 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
       setError(errorText(reason));
     }
   };
+  const change = (connection: AiConnection, settings: Pick<AiAccessChange, 'access' | 'askBeforeWrites'>) =>
+    put(API_PATHS.aiAccess, { id: connection.id, project: connection.project, ...settings });
+  const mask = (connection: AiConnection, masking: AiMasking) =>
+    put(API_PATHS.aiMasking, { id: connection.id, project: connection.project, ...masking });
 
   return (
     <>
@@ -100,6 +99,7 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
                 <th>Tier</th>
                 <th>AI access</th>
                 <th>Ask before writes</th>
+                <th>Mask columns</th>
               </tr>
             </thead>
             <tbody>
@@ -132,12 +132,15 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
                       title={
                         connection.tier === 'production'
                           ? 'A production connection always asks before writes'
-                          : 'An AI client\'s write waits for your yes in a dialog'
+                          : "An AI client's write waits for your yes in a dialog"
                       }
                       checked={connection.askBeforeWrites}
                       disabled={connection.tier === 'production'}
                       onChange={(event) => void change(connection, { askBeforeWrites: event.target.checked })}
                     />
+                  </td>
+                  <td>
+                    <MaskCell connection={connection} onChange={(masking) => void mask(connection, masking)} />
                   </td>
                 </tr>
               ))}
@@ -154,6 +157,13 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
           AI clients write on Read-write only, never on a Read-only connection. Asking before writes shows each write
           in a dialog, with this window closed too: Deny is the default, and the answer when there is none within a
           minute. Allow for this session lasts until the AI client stops Agentable's MCP server.
+        </p>
+        <p role="note" aria-label="Masking limit" className="help m-0 max-w-[640px]">
+          Masked columns: AI clients get ••• in place of the values of columns whose names match a pattern (
+          <code className="mono">*</code> any text, <code className="mono">?</code> one character). A query that uses
+          one other than as a column of its own, in an expression, a function, WHERE, JOIN or ORDER BY, is refused.
+          Masking goes by column names, so it protects against accidents, not against an AI client set on getting
+          round it: give such a client no access, or a database user without the columns.
         </p>
         {[...(list?.problems ?? []), ...(error ? [error] : [])].map((problem) => (
           <p key={problem} role="status" className="help m-0">
@@ -213,6 +223,43 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
       </section>
       <McpInstall fetchJson={fetchJson} />
     </>
+  );
+}
+
+/** The masking switch of a Connection and its patterns, written comma-separated and saved on Enter or leaving. */
+function MaskCell({ connection, onChange }: { connection: AiConnection; onChange: (masking: AiMasking) => void }) {
+  const masking = connection.masking ?? { on: false, patterns: MASK_PATTERNS };
+  const written = masking.patterns.join(', ');
+  const [draft, setDraft] = useState(written);
+  useEffect(() => setDraft(written), [written]);
+  const save = () => {
+    const patterns = draft
+      .split(',')
+      .map((each) => each.trim())
+      .filter(Boolean);
+    if (patterns.join(', ') !== written) onChange({ ...masking, patterns });
+  };
+  return (
+    <div className="flex items-center gap-2">
+      <input
+        type="checkbox"
+        role="switch"
+        className="toggle"
+        aria-label={`Mask columns on ${connection.name}`}
+        checked={masking.on}
+        onChange={(event) => onChange({ ...masking, on: event.target.checked })}
+      />
+      <input
+        className="input mono w-[220px] text-[11.5px]"
+        aria-label={`Masked column patterns for ${connection.name}`}
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        onBlur={save}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter') save();
+        }}
+      />
+    </div>
   );
 }
 

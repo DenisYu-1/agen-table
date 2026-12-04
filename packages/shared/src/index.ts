@@ -120,6 +120,8 @@ export const API_PATHS = {
    * `PUT` an `AiAccessChange`, which answers the `AiConnection` as it now is.
    */
   aiAccess: '/api/ai/access',
+  /** Masked columns of a Connection, kept by this install only: `PUT` an `AiMaskingChange`, which answers the `AiConnection`. */
+  aiMasking: '/api/ai/masking',
   /** `GET` answers an `AiActivityList`: the calls AI clients made or attempted. */
   aiActivity: '/api/ai/activity',
   /**
@@ -659,7 +661,23 @@ export type AiConnection = ConnectionRef & {
   readOnly: boolean;
   /** An AI client's write waits for the user to allow it. On by default; always on `production`. */
   askBeforeWrites: boolean;
+  /** As set in Settings; none until set, which is off, with `MASK_PATTERNS`. Not shown to AI clients. */
+  masking?: AiMasking;
 };
+
+/**
+ * Masked columns: with it on, AI clients never get the values of columns whose names match a pattern (`*` any
+ * text, `?` one character, case ignored).
+ */
+export interface AiMasking {
+  on: boolean;
+  patterns: string[];
+}
+
+/** The patterns a Connection starts with. */
+export const MASK_PATTERNS = ['*password*', '*secret*', '*token*'];
+
+export type AiMaskingChange = ConnectionRef & AiMasking;
 
 export interface AiConnectionList {
   connections: AiConnection[];
