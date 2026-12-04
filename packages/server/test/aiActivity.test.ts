@@ -45,6 +45,7 @@ describe('AI activity', () => {
       {
         connections: () => ({ connections: [connection] }),
         record: activity.record,
+        session: () => Promise.reject(new Error('no sessions here')),
       },
       [query],
     );
