@@ -6,6 +6,9 @@ import {
   type AiAccessChange,
   type AiConnection,
   type AiConnectionList,
+  type AiTool,
+  type AiToolChange,
+  type AiToolList,
 } from '@agentable/shared';
 import { errorText, type FetchJson } from '../api.ts';
 import { TierTag } from './Safety.tsx';
@@ -19,7 +22,7 @@ const ACCESS_NAMES: Record<AiAccess, string> = {
 
 const keyOf = ({ id, project }: AiConnection) => JSON.stringify([id, project]);
 
-/** The design's "MCP server" settings: for now, the AI access of each Connection. */
+/** The design's "MCP server" settings: the AI access of each Connection, and the tool switches. */
 export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
   const [list, setList] = useState<AiConnectionList>();
   const [error, setError] = useState('');
@@ -113,6 +116,82 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
           </p>
         ))}
       </section>
+      <McpTools fetchJson={fetchJson} />
     </>
+  );
+}
+
+/** One switch per MCP tool, for every Connection: a tool that is off is not offered to AI clients. */
+function McpTools({ fetchJson }: { fetchJson: FetchJson }) {
+  const [tools, setTools] = useState<AiTool[]>();
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    fetchJson(API_PATHS.aiTools).then(
+      (answer) => setTools((answer as AiToolList).tools),
+      (reason) => setError(errorText(reason)),
+    );
+  }, [fetchJson]);
+
+  const turn = async (tool: AiTool, on: boolean) => {
+    const body: AiToolChange = { name: tool.name, on };
+    setError('');
+    try {
+      const changed = (await fetchJson(API_PATHS.aiTools, { method: 'PUT', body })) as AiTool;
+      setTools((current) => current?.map((each) => (each.name === changed.name ? changed : each)));
+    } catch (reason) {
+      setError(errorText(reason));
+    }
+  };
+
+  return (
+    <section className="flex flex-col gap-3" aria-labelledby="mcp-tools">
+      <div className="flex items-baseline gap-2.5">
+        <h2 id="mcp-tools" className="h m-0 text-[21px]">
+          Tools
+        </h2>
+        <span className="help">For every connection. A tool that is off is not offered to AI clients.</span>
+      </div>
+      <div className="card overflow-auto">
+        <table className="tbl" aria-labelledby="mcp-tools">
+          <thead>
+            <tr>
+              <th>Tool</th>
+              <th>What it does</th>
+              <th>Kind</th>
+              <th className="text-right">On</th>
+            </tr>
+          </thead>
+          <tbody>
+            {tools?.map((tool) => (
+              <tr key={tool.name} className="cursor-default">
+                <td className="mono whitespace-nowrap text-xs" title={tool.title}>
+                  {tool.name}
+                </td>
+                <td>{tool.description}</td>
+                <td>
+                  <span className={`tag${tool.kind === 'write' ? ' warn' : ''}`}>{tool.kind}</span>
+                </td>
+                <td className="text-right">
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    className="toggle"
+                    aria-label={tool.name}
+                    checked={tool.on}
+                    onChange={(event) => void turn(tool, event.target.checked)}
+                  />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {error && (
+        <p role="status" className="help m-0">
+          {error}
+        </p>
+      )}
+    </section>
   );
 }

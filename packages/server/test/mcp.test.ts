@@ -5,9 +5,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { API_PATHS, TOKEN_HEADER, type AiConnectionList } from '@agentable/shared';
+import { API_PATHS, TOKEN_HEADER, type AiConnectionList, type AiToolList } from '@agentable/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
+import { TOOLS } from '../src/mcp/tools.ts';
 
 const repo = join(import.meta.dirname, '../../..');
 const store = { id: 'test', label: 'Test', projectFolder: '.test' };
@@ -110,6 +111,52 @@ describe('agentable --mcp', () => {
       connections: [
         { id: prod, project, name: 'shop_prod', engine: 'mysql', tier: 'production', access: 'schema-only' },
       ],
+    });
+  });
+
+  describe('tool switches in Settings', () => {
+    const toolsOf = async () => ((await (await api(API_PATHS.aiTools)).json()) as AiToolList).tools;
+    const turn = (name: string, on: unknown) => api(API_PATHS.aiTools, { method: 'PUT', body: { name, on } });
+
+    it('has one switch per tool of the registry, all on until the user turns one off', async () => {
+      const tools = await toolsOf();
+      expect(tools.map((tool) => tool.name)).toEqual(TOOLS.map((tool) => tool.name));
+      expect(tools.every((tool) => tool.on)).toBe(true);
+      expect(tools.find((tool) => tool.name === 'list_connections')).toEqual({
+        name: 'list_connections',
+        title: 'List connections',
+        description: expect.any(String),
+        kind: 'read',
+        on: true,
+      });
+    });
+
+    it('a tool turned off is not listed to AI clients and is refused when called; turned on, it is back', async () => {
+      await create({ ...mysqlServer, name: 'shop_dev' });
+      const off = await turn('list_connections', false);
+      expect(off.status).toBe(200);
+      expect(await off.json()).toMatchObject({ name: 'list_connections', on: false });
+      expect(JSON.parse(readFileSync(join(dataDir, 'ai-settings.json'), 'utf8'))).toMatchObject({
+        toolsOff: ['list_connections'],
+      });
+
+      const mcp = await connect();
+      expect((await mcp.listTools()).tools.map((tool) => tool.name)).not.toContain('list_connections');
+      const refused = await mcp.callTool({ name: 'list_connections', arguments: {} });
+      expect(refused.isError).toBe(true);
+      expect(JSON.stringify(refused.content)).toMatch(/list_connections is turned off/);
+      expect(JSON.stringify(refused.content)).not.toMatch(/shop_dev/);
+
+      // Settings count at once, without restarting the AI client.
+      expect((await turn('list_connections', true)).status).toBe(200);
+      expect((await mcp.listTools()).tools.map((tool) => tool.name)).toContain('list_connections');
+      expect(((await listed(mcp)) as unknown as AiConnectionList).connections).toHaveLength(1);
+    });
+
+    it('refuses a tool that is not there, and a switch that is not on or off', async () => {
+      expect((await turn('drop_everything', false)).status).toBe(404);
+      expect((await turn('list_connections', 'no')).status).toBe(400);
+      expect((await toolsOf()).every((tool) => tool.on)).toBe(true);
     });
   });
 

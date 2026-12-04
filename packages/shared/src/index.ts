@@ -120,6 +120,11 @@ export const API_PATHS = {
    * `PUT` an `AiAccessChange`, which answers the `AiConnection` as it now is.
    */
   aiAccess: '/api/ai/access',
+  /**
+   * The MCP tools, each on or off for every Connection; kept by this install only. `GET` answers an `AiToolList`;
+   * `PUT` an `AiToolChange`, which answers the `AiTool` as it now is.
+   */
+  aiTools: '/api/ai/tools',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -652,6 +657,25 @@ export interface AiConnectionList {
 }
 
 export type AiAccessChange = ConnectionRef & { access: AiAccess };
+
+/** One MCP tool as Settings show it. A tool that is off is not listed to AI clients, and a call to it is refused. */
+export interface AiTool {
+  name: string;
+  title: string;
+  description: string;
+  /** Whether it may change a database. */
+  kind: 'read' | 'write';
+  on: boolean;
+}
+
+export interface AiToolList {
+  tools: AiTool[];
+}
+
+export interface AiToolChange {
+  name: string;
+  on: boolean;
+}
 
 /** How the home page shows the Connections. */
 export const LAYOUTS = ['cards', 'list'] as const;

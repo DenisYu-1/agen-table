@@ -5,6 +5,8 @@ import { z, type ZodRawShape } from 'zod';
 export interface ToolContext {
   /** The Store's Connections, each with its AI access in effect, None included. */
   connections(): AiConnectionList;
+  /** Whether the tool of that name is turned on in Settings. */
+  toolOn(name: string): boolean;
 }
 
 /**
