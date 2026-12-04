@@ -19,7 +19,8 @@ const VERSION = 1;
  */
 export type AiConnectionSettings = ConnectionRef & { access?: AiAccess };
 
-type Data = { version: number; connections: AiConnectionSettings[] };
+/** `toolsOff`: the MCP tools turned off, by name. A tool not in it is on, so a tool added later starts on. */
+type Data = { version: number; connections: AiConnectionSettings[]; toolsOff?: string[] };
 
 const same = (a: ConnectionRef, b: ConnectionRef) => a.id === b.id && a.project === b.project;
 
@@ -31,7 +32,7 @@ export function aiSettingsFile(dataDir: string) {
   const file = versionedFile<Data>(
     join(dataDir, 'ai-settings.json'),
     () => ({ version: VERSION, connections: [] }),
-    ({ connections }) => Array.isArray(connections),
+    ({ connections, toolsOff }) => Array.isArray(connections) && (toolsOff === undefined || Array.isArray(toolsOff)),
   );
 
   return {
@@ -52,6 +53,15 @@ export function aiSettingsFile(dataDir: string) {
           ? data.connections.map((entry) => (entry === current ? next : entry))
           : [...data.connections, next],
       });
+    },
+    /** Whether the MCP tool of that name is on. */
+    toolOn: (name: string): boolean => !(file.read().toolsOff ?? []).includes(name),
+    /** Turns a tool on or off; the caller checks it is a tool. */
+    turnTool(name: string, on: unknown) {
+      if (typeof on !== 'boolean') throw httpError(400, 'on must be true or false');
+      const data = file.read();
+      const others = (data.toolsOff ?? []).filter((each) => each !== name);
+      file.write({ ...data, toolsOff: on ? others : [...others, name] });
     },
     /** A Connection moved between a Project and this machine keeps what was decided for it. */
     moved(from: ConnectionRef, project: string | undefined) {

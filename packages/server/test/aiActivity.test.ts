@@ -37,15 +37,19 @@ describe('AI activity', () => {
   let dataDir: string;
   let activity: AiActivity;
   let client: Client;
+  /** The tools turned off in Settings. */
+  let off: string[];
 
   beforeEach(async () => {
     dataDir = mkdtempSync(join(tmpdir(), 'agentable-activity-'));
     activity = aiActivityIn(dataDir);
+    off = [];
     const server = createMcpServer(
       {
         connections: () => ({ connections: [connection] }),
         record: activity.record,
         session: () => Promise.reject(new Error('no sessions here')),
+        toolOn: (name) => !off.includes(name),
       },
       [query],
     );
@@ -115,6 +119,14 @@ describe('AI activity', () => {
         status: 'ok',
         result: '3 rows',
       },
+    ]);
+  });
+
+  it('records a call to a tool turned off in Settings as blocked', async () => {
+    off = ['query'];
+    expect((await call('SELECT 1')).isError).toBe(true);
+    expect(activity.list().entries).toMatchObject([
+      { tool: 'query', connectionName: 'shop_dev', status: 'blocked', result: expect.stringMatching(/turned off/) },
     ]);
   });
 

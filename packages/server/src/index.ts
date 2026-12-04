@@ -10,6 +10,9 @@ import {
   type AiAccessChange,
   type AiConnection,
   type AiConnectionList,
+  type AiTool,
+  type AiToolChange,
+  type AiToolList,
   type AppInfo,
   type ConnectAnswers,
   type Connection,
@@ -28,6 +31,7 @@ import product from '../../../package.json' with { type: 'json' };
 import { aiActivityIn, aiActivityRoutes } from './aiActivity.ts';
 import { aiConnections, aiSettingsFile } from './aiSettings.ts';
 import { allowedFilesIn } from './allowedFiles.ts';
+import { TOOLS } from './mcp/tools.ts';
 import { connectionsFile, inputOf } from './connections.ts';
 import { consoleRoutes } from './consoles.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
@@ -213,6 +217,20 @@ export function createHandler(options: HandlerOptions): Handler {
     const changed = aiList().connections.find((each) => each.id === id && each.project === project);
     if (!changed) throw httpError(404, 'There is no such connection; it may have been deleted');
     return changed;
+  });
+  const aiTool = ({ name, title, description, kind }: (typeof TOOLS)[number]): AiTool => ({
+    name,
+    title,
+    description,
+    kind,
+    on: ai.toolOn(name),
+  });
+  app.get(API_PATHS.aiTools, async (): Promise<AiToolList> => ({ tools: TOOLS.map(aiTool) }));
+  app.put<{ Body: AiToolChange }>(API_PATHS.aiTools, withBody, async (req): Promise<AiTool> => {
+    const tool = TOOLS.find((each) => each.name === req.body.name);
+    if (!tool) throw httpError(404, 'There is no such tool');
+    ai.turnTool(tool.name, req.body.on);
+    return aiTool(tool);
   });
   aiActivityRoutes(app, aiActivityIn(dataDir));
   const service = `${KEYCHAIN_PREFIX}${store.id}`;

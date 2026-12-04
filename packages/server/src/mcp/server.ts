@@ -1,13 +1,16 @@
 import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
-import { McpServer, type RegisteredTool } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import {
   CallToolRequestSchema,
   type CallToolRequest,
   type CallToolResult,
   type RequestId,
+  ListToolsRequestSchema,
+  type Tool as ToolDefinition,
 } from '@modelcontextprotocol/sdk/types.js';
+import { z, type ZodRawShape } from 'zod';
 import product from '../../../../package.json' with { type: 'json' };
 import type { AiCallStatus, ConnectQuestions } from '@agentable/shared';
 import { aiActivityIn, type AiCall } from '../aiActivity.ts';
@@ -20,31 +23,40 @@ import { passwordsIn } from '../passwords.ts';
 import { projectsIn } from '../projects.ts';
 import { keychainSecrets, type SecretStore } from '../secrets.ts';
 import { KEYCHAIN_PREFIX } from '../stores.ts';
-import { RefusedCall, TOOLS, type Tool, type ToolContext } from './tools.ts';
+import { RefusedCall, TOOLS, blocked, type Tool, type ToolContext } from './tools.ts';
 
-/** An MCP server offering `tools`, not yet connected to a transport. Every call to it goes into AI activity. */
+const annotationsOf = (tool: Tool) => ({ readOnlyHint: tool.kind === 'read', openWorldHint: false });
+
+const jsonSchema = (shape: ZodRawShape, io: 'input' | 'output') =>
+  z.toJSONSchema(z.object(shape), { target: 'draft-7', io }) as ToolDefinition['inputSchema'];
+
+/**
+ * An MCP server offering `tools`, not yet connected to a transport. A tool turned off in Settings is not listed,
+ * and a call to it is refused; both are read afresh, so a switch counts at once. Every call goes into AI activity.
+ */
 export function createMcpServer(context: ToolContext, tools: readonly Tool[] = TOOLS): McpServer {
   const server = new McpServer({ name: 'agentable', title: 'Agentable', version: product.version });
   const refusals = new Map<RequestId, RefusedCall['status']>();
-  const registered = new Map<string, RegisteredTool>();
-  recordCalls(server, context, (name, requestId) => {
+  recordCalls(server, context, (requestId) => {
     const refusal = refusals.get(requestId);
     refusals.delete(requestId);
-    // A tool turned off in Settings is refused by the SDK before it runs.
-    return refusal ?? (registered.get(name)?.enabled === false ? 'blocked' : undefined);
+    return refusal;
   });
   for (const tool of tools) {
-    const handle = server.registerTool(
+    server.registerTool(
       tool.name,
       {
         title: tool.title,
         description: tool.description,
         inputSchema: tool.input,
         outputSchema: tool.output,
-        annotations: { readOnlyHint: tool.kind === 'read', openWorldHint: false },
+        annotations: annotationsOf(tool),
       },
       async (args: Record<string, unknown>, extra) => {
         try {
+          if (!context.toolOn(tool.name)) {
+            throw blocked(`The tool ${tool.name} is turned off in Agentable's Settings (AI > MCP server > Tools).`);
+          }
           const result = await tool.run(context, args);
           return { structuredContent: result, content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
         } catch (error) {
@@ -53,8 +65,21 @@ export function createMcpServer(context: ToolContext, tools: readonly Tool[] = T
         }
       },
     );
-    registered.set(tool.name, handle);
   }
+  // In place of the SDK's list (the same definitions), which cannot ask Settings which tools are on.
+  server.server.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: tools.filter((tool) => context.toolOn(tool.name)).map(
+      (tool): ToolDefinition => ({
+        name: tool.name,
+        title: tool.title,
+        description: tool.description,
+        inputSchema: jsonSchema(tool.input, 'input'),
+        outputSchema: jsonSchema(tool.output, 'output'),
+        annotations: annotationsOf(tool),
+        execution: { taskSupport: 'forbidden' },
+      }),
+    ),
+  }));
   return server;
 }
 
@@ -77,7 +102,7 @@ function summaryOf(result: CallToolResult): string {
 function recordCalls(
   server: McpServer,
   context: ToolContext,
-  refusalOf: (tool: string, requestId: RequestId) => RefusedCall['status'] | undefined,
+  refusalOf: (requestId: RequestId) => RefusedCall['status'] | undefined,
 ) {
   const low = server.server;
   const install = low.setRequestHandler.bind(low);
@@ -99,11 +124,11 @@ function recordCalls(
         });
       try {
         const result = await handler(request, extra);
-        const refusal = refusalOf(name, extra.requestId);
+        const refusal = refusalOf(extra.requestId);
         record(result.isError ? (refusal ?? 'failed') : 'ok', summaryOf(result));
         return result;
       } catch (error) {
-        refusalOf(name, extra.requestId);
+        refusalOf(extra.requestId);
         record('failed', (error as Error).message);
         throw error;
       }
@@ -155,6 +180,7 @@ export function storeContext({ dataDir, homeDir, store, secrets }: McpOptions): 
   });
   return {
     record: activity.record,
+    toolOn: (name) => settings.toolOn(name),
     async session(ref, use) {
       const opened = await sessions.open(ref);
       if (!opened.session) throw new Error(unanswered(opened.asked));

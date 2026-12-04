@@ -9,6 +9,8 @@ export interface ToolContext {
   connections(): AiConnectionList;
   /** Keeps a call in AI activity. The MCP server does it for every call: no tool needs to. */
   record(call: AiCall): void;
+  /** Whether the tool of that name is turned on in Settings. */
+  toolOn(name: string): boolean;
   /**
    * Runs `use` on a new session of the saved Connection, closed afterwards. Fails when the Connection needs
    * the user (a password not saved, files not allowed, a host key not trusted). AI access is not checked here.
