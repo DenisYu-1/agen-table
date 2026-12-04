@@ -42,3 +42,29 @@ test('Settings show the AI access of each Connection, from its Tier until the us
   await page.getByRole('button', { name: 'MCP server' }).click();
   await expect(access('shop_dev')).toHaveValue('schema-only');
 });
+
+test('Settings turn each MCP tool on or off for every Connection; all start on', async ({ page, server }) => {
+  const open = async () => {
+    await button(page, 'Settings').click();
+    await page.getByRole('button', { name: 'MCP server' }).click();
+  };
+  const tools = page.getByRole('table', { name: 'Tools' });
+  const tool = tools.getByRole('switch', { name: 'list_connections' });
+
+  await page.goto(server.url);
+  await open();
+  await expect(tools.getByRole('row', { name: /list_connections/ })).toContainText('read');
+  await expect(tool).toBeChecked();
+
+  const saved = page.waitForResponse((res) => res.request().method() === 'PUT');
+  await tool.click();
+  expect((await saved).status()).toBe(200);
+  await expect(tool).not.toBeChecked();
+  expect(JSON.parse(readFileSync(join(server.dataDir, 'ai-settings.json'), 'utf8'))).toMatchObject({
+    toolsOff: ['list_connections'],
+  });
+
+  await page.reload();
+  await open();
+  await expect(tool).not.toBeChecked();
+});

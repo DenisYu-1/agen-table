@@ -8,9 +8,14 @@ import {
   THEMES,
   TOKEN_HEADER,
   type AiAccessChange,
+  type AiClientInstall,
   type AiConnection,
   type AiConnectionList,
+  type AiTool,
+  type AiToolChange,
+  type AiToolList,
   type AppInfo,
+  type McpCommand,
   type ConnectAnswers,
   type Connection,
   type ConnectionList,
@@ -27,6 +32,8 @@ import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { aiConnections, aiSettingsFile } from './aiSettings.ts';
 import { allowedFilesIn } from './allowedFiles.ts';
+import { TOOLS } from './mcp/tools.ts';
+import { aiClients } from './mcp/install.ts';
 import { connectionsFile, inputOf } from './connections.ts';
 import { consoleRoutes } from './consoles.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
@@ -85,6 +92,11 @@ export interface HandlerOptions {
    * the API, is the host's job.
    */
   origin?: string;
+  /**
+   * How an AI client starts this install's MCP server (`agentable --mcp`, by absolute path), which Settings add
+   * to AI clients' configs. Left out, none can be added.
+   */
+  mcpCommand?: McpCommand;
 }
 
 export interface StoreIdentity {
@@ -110,7 +122,7 @@ const API_PREFIX = '/api/';
 const isOrigin = (value: string) => URL.canParse(value) && new URL(value).origin === value;
 
 export function createHandler(options: HandlerOptions): Handler {
-  const { token, dataDir, homeDir, store, secrets, keychain = keychainSecrets, origin: allowed } = options;
+  const { token, dataDir, homeDir, store, secrets, keychain = keychainSecrets, origin: allowed, mcpCommand } = options;
   const required = {
     token,
     dataDir,
@@ -213,6 +225,27 @@ export function createHandler(options: HandlerOptions): Handler {
     if (!changed) throw httpError(404, 'There is no such connection; it may have been deleted');
     return changed;
   });
+  const aiTool = ({ name, title, description, kind }: (typeof TOOLS)[number]): AiTool => ({
+    name,
+    title,
+    description,
+    kind,
+    on: ai.toolOn(name),
+  });
+  app.get(API_PATHS.aiTools, async (): Promise<AiToolList> => ({ tools: TOOLS.map(aiTool) }));
+  app.put<{ Body: AiToolChange }>(API_PATHS.aiTools, withBody, async (req): Promise<AiTool> => {
+    const tool = TOOLS.find((each) => each.name === req.body.name);
+    if (!tool) throw httpError(404, 'There is no such tool');
+    ai.turnTool(tool.name, req.body.on);
+    return aiTool(tool);
+  });
+  const clients = aiClients(homeDir, store.id, mcpCommand);
+  app.get(API_PATHS.aiClients, async () => clients.list());
+  app.post<{ Body: AiClientInstall }>(
+    API_PATHS.aiClients,
+    { schema: { body: { type: 'object', required: ['client'], properties: { client: text } } } },
+    async (req) => clients.install(req.body.client),
+  );
   const service = `${KEYCHAIN_PREFIX}${store.id}`;
   const own = {
     id: store.id,

@@ -16,6 +16,8 @@ import type { Session } from '../drivers/driver.ts';
 export interface ToolContext {
   /** The Store's Connections, each with its AI access in effect, None included. */
   connections(): AiConnectionList;
+  /** Whether the tool of that name is turned on in Settings. */
+  toolOn(name: string): boolean;
   /**
    * Runs `use` on a new session of the saved Connection, closed afterwards. The session is read only, on the
    * Engine too. Fails when the Connection needs the user (a password not saved, files not allowed, a host key

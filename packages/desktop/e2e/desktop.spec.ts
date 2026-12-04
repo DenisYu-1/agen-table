@@ -393,3 +393,38 @@ test('agentable --mcp answers an AI client on stdio with no window, and lists no
     await client.close();
   }
 });
+
+test('Settings add this binary to an AI client, which then starts it as the MCP server', async ({
+  desktop,
+  page,
+  homeDir,
+}) => {
+  await page.getByRole('button', { name: 'Settings', exact: true }).click();
+  await page.getByRole('button', { name: 'MCP server' }).click();
+  await page.getByRole('group', { name: 'AI client' }).getByRole('button', { name: 'Cursor', exact: true }).click();
+  await page.getByRole('button', { name: 'Add to Cursor' }).click();
+  await expect(page.getByRole('status', { name: 'Install result' })).toHaveText(
+    'Added to Cursor. Restart Cursor to use it.',
+  );
+
+  const { mcpServers } = JSON.parse(readFileSync(join(homeDir, '.cursor/mcp.json'), 'utf8')) as {
+    mcpServers: Record<string, { command: string; args: string[] }>;
+  };
+  const { command, args } = mcpServers.agentable!;
+  const { executablePath, env } = launch(homeDir);
+  expect(command).toBe(executablePath);
+  expect(args).toEqual([...(packaged ? [] : [packageDir]), '--mcp']);
+
+  // The client starts it later, with the app closed.
+  await desktop.close();
+  const client = new Client({ name: 'cursor', version: '1.0.0' });
+  // The profile folder only keeps this test's files apart from the user's.
+  const profile = `--user-data-dir=${join(homeDir, '../mcp-profile')}`;
+  await client.connect(new StdioClientTransport({ command, args: [...args, profile], env, stderr: 'pipe' }));
+  try {
+    const result = await client.callTool({ name: 'list_connections', arguments: {} });
+    expect(result.structuredContent).toEqual({ connections: [] });
+  } finally {
+    await client.close();
+  }
+});
