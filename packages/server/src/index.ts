@@ -25,6 +25,7 @@ import {
 } from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
+import { aiActivityIn, aiActivityRoutes } from './aiActivity.ts';
 import { aiConnections, aiSettingsFile } from './aiSettings.ts';
 import { allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
@@ -213,6 +214,7 @@ export function createHandler(options: HandlerOptions): Handler {
     if (!changed) throw httpError(404, 'There is no such connection; it may have been deleted');
     return changed;
   });
+  aiActivityRoutes(app, aiActivityIn(dataDir));
   const service = `${KEYCHAIN_PREFIX}${store.id}`;
   const own = {
     id: store.id,

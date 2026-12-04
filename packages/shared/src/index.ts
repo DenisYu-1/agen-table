@@ -120,6 +120,8 @@ export const API_PATHS = {
    * `PUT` an `AiAccessChange`, which answers the `AiConnection` as it now is.
    */
   aiAccess: '/api/ai/access',
+  /** `GET` answers an `AiActivityList`: the calls AI clients made or attempted. */
+  aiActivity: '/api/ai/activity',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -652,6 +654,43 @@ export interface AiConnectionList {
 }
 
 export type AiAccessChange = ConnectionRef & { access: AiAccess };
+
+/**
+ * How an AI call ended: `blocked` by AI access or a switch in Settings, `denied` by the user when asked, `failed`
+ * for any other error.
+ */
+export const AI_CALL_STATUSES = ['ok', 'failed', 'blocked', 'denied'] as const;
+export type AiCallStatus = (typeof AI_CALL_STATUSES)[number];
+
+/** One call an AI client made or attempted, in AI activity. */
+export interface AiActivityEntry {
+  id: number;
+  /** When it was made, as an ISO 8601 time. */
+  at: string;
+  /** The AI client, as it named itself in the MCP handshake. */
+  client: string;
+  tool: string;
+  /** The Connection it named, and what that was called then. */
+  connection?: ConnectionRef;
+  connectionName?: string;
+  /** As JSON, with passwords cut out as in the history. In a list, only how it begins. */
+  arguments: string;
+  status: AiCallStatus;
+  /** What came back, in short (`3 rows`), or why it did not. */
+  result: string;
+  ms: number;
+  /** An argument set or held a password, and stops before it. */
+  redacted?: true;
+}
+
+export interface AiActivityList {
+  /** The newest first. */
+  entries: AiActivityEntry[];
+  /** There are older ones. */
+  more?: true;
+  /** Why there is no AI activity. */
+  problem?: string;
+}
 
 /** How the home page shows the Connections. */
 export const LAYOUTS = ['cards', 'list'] as const;

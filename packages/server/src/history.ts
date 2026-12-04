@@ -2,8 +2,6 @@
  * What ran in the Consoles, in `<dataDir>/history.sqlite`. Writing it never holds up or fails a query: it
  * happens after the answer is on its way, waits for no lock, and a failure only loses the entry.
  */
-import { closeSync, mkdirSync, openSync } from 'node:fs';
-import { join } from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import {
   API_PATHS,
@@ -16,6 +14,7 @@ import {
 import type { FastifyInstance } from 'fastify';
 import { httpError } from './jsonFile.ts';
 import { redact } from './redact.ts';
+import { openSqlite } from './sqliteFile.ts';
 
 /** The retention limit: this many entries are kept, the oldest going first. */
 const KEPT = 10_000;
@@ -90,32 +89,6 @@ function entryOf(row: Row): HistoryEntry {
   };
 }
 
-function open(dataDir: string): DatabaseSync {
-  // Not imported: Node 22 warns as soon as it is loaded, and the server is also shipped as one bundled file.
-  const { DatabaseSync } = process.getBuiltinModule('node:sqlite');
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
-  const path = join(dataDir, 'history.sqlite');
-  // It holds what the user typed: made for its owner only, as SQLite then makes its side files.
-  closeSync(openSync(path, 'a', 0o600));
-  const database = new DatabaseSync(path);
-  try {
-    // Another install of this Store may be at it: worth a moment while starting.
-    database.exec('PRAGMA busy_timeout = 500');
-    // No write then waits for the disk.
-    database.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL');
-    database.exec('BEGIN IMMEDIATE');
-    const { user_version: version } = database.prepare('PRAGMA user_version').get() as { user_version: number };
-    if (version > MIGRATIONS.length) throw new Error(`${path} was written by a newer version of Agentable`);
-    for (const migration of MIGRATIONS.slice(version)) database.exec(migration);
-    database.exec(`PRAGMA user_version = ${MIGRATIONS.length}; COMMIT`);
-    database.exec('PRAGMA busy_timeout = 0');
-    return database;
-  } catch (error) {
-    database.close();
-    throw error;
-  }
-}
-
 export function historyIn(dataDir: string, kept = KEPT) {
   let database: DatabaseSync | undefined;
   let closed = false;
@@ -127,7 +100,7 @@ export function historyIn(dataDir: string, kept = KEPT) {
   const opened = (): DatabaseSync | undefined => {
     if (database || closed) return database;
     try {
-      database = open(dataDir);
+      database = openSqlite(dataDir, 'history.sqlite', MIGRATIONS);
       problem = undefined;
     } catch (error) {
       problem = `The history cannot be used: ${(error as Error).message}`;

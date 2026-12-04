@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
-import { API_PATHS, TOKEN_HEADER, type AiConnectionList } from '@agentable/shared';
+import { API_PATHS, TOKEN_HEADER, type AiActivityList, type AiConnectionList } from '@agentable/shared';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
 
@@ -111,6 +111,21 @@ describe('agentable --mcp', () => {
         { id: prod, project, name: 'shop_prod', engine: 'mysql', tier: 'production', access: 'schema-only' },
       ],
     });
+  });
+
+  it('records each call in AI activity, with the AI client named in the handshake, the newest first', async () => {
+    await create({ ...mysqlServer, name: 'shop_dev', password: 'dev-password' });
+    const mcp = await connect();
+    await listed(mcp);
+    expect((await mcp.callTool({ name: 'no_such_tool', arguments: {} })).isError).toBe(true);
+
+    const { entries } = (await (await api(API_PATHS.aiActivity)).json()) as AiActivityList;
+    const call = { id: expect.any(Number), at: expect.any(String), client: 'test-client', ms: expect.any(Number) };
+    expect(entries).toEqual([
+      { ...call, tool: 'no_such_tool', arguments: '{}', status: 'failed', result: expect.stringMatching(/not found/) },
+      { ...call, tool: 'list_connections', arguments: '{}', status: 'ok', result: '1 connection' },
+    ]);
+    expect(Date.parse(entries[1]!.at)).toBeGreaterThan(Date.now() - 60_000);
   });
 
   describe('AI access in Settings', () => {

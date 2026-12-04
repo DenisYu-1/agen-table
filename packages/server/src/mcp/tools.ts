@@ -1,11 +1,29 @@
 import { AI_ACCESS, ENGINES, TIERS, type AiConnectionList } from '@agentable/shared';
 import { z, type ZodRawShape } from 'zod';
+import type { AiCall } from '../aiActivity.ts';
 
-/** What a tool works with. One per MCP session; tools to come add to it (sessions, AI activity). */
+/** What a tool works with. One per MCP session; tools to come add to it (sessions). */
 export interface ToolContext {
   /** The Store's Connections, each with its AI access in effect, None included. */
   connections(): AiConnectionList;
+  /** Keeps a call in AI activity. The MCP server does it for every call: no tool needs to. */
+  record(call: AiCall): void;
 }
+
+/**
+ * A call that was not let through: `blocked` by AI access or a switch in Settings, `denied` by the user. Thrown
+ * by a tool, the AI client is shown the message and AI activity says which it was.
+ */
+export class RefusedCall extends Error {
+  readonly status: 'blocked' | 'denied';
+  constructor(status: 'blocked' | 'denied', message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const blocked = (message: string) => new RefusedCall('blocked', message);
+export const denied = (message: string) => new RefusedCall('denied', message);
 
 /**
  * One MCP tool. `kind` says whether it may change a database: Settings show it, and AI access is checked
