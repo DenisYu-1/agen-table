@@ -1,4 +1,14 @@
-import { AI_ACCESS, ENGINES, TIERS, type AiConnectionList, type ConnectionRef } from '@agentable/shared';
+import {
+  AI_ACCESS,
+  ENGINES,
+  TIERS,
+  type AiAccess,
+  type AiConnectionList,
+  type ConnectionRef,
+  type Engine,
+  type Value,
+} from '@agentable/shared';
+import { classify, quoteName } from '@agentable/shared/sql';
 import { z, type ZodRawShape } from 'zod';
 import type { Session } from '../drivers/driver.ts';
 
@@ -7,11 +17,23 @@ export interface ToolContext {
   /** The Store's Connections, each with its AI access in effect, None included. */
   connections(): AiConnectionList;
   /**
-   * Runs `use` on a new session of the saved Connection, closed afterwards. Fails when the Connection needs
-   * the user (a password not saved, files not allowed, a host key not trusted). AI access is not checked here.
+   * Runs `use` on a new session of the saved Connection, closed afterwards. The session is read only, on the
+   * Engine too. Fails when the Connection needs the user (a password not saved, files not allowed, a host key
+   * not trusted). AI access is not checked here.
    */
   session<T>(ref: ConnectionRef, use: (session: Session) => Promise<T>): Promise<T>;
+  limits: Limits;
 }
+
+/** What a result given to an AI client may hold, and how long its statement may take. */
+export interface Limits {
+  rows: number;
+  /** Of the rows, as JSON. */
+  bytes: number;
+  ms: number;
+}
+
+export const LIMITS: Limits = { rows: 200, bytes: 256 * 1024, ms: 30_000 };
 
 /**
  * One MCP tool. `kind` says whether it may change a database: Settings show it, and AI access is checked
@@ -66,25 +88,105 @@ const schemaInput = z
   .optional()
   .describe("The schema (a database on MySQL); left out, the connection's default one");
 
+type Named = { connection: string; project?: string };
+
+/** What reading rows takes. */
+const READS: AiAccess = 'read-only';
+
 /**
- * Runs `use` on a session of a Connection that AI clients may see, in `schema` or else its default one. One
+ * Runs `use` on a session of a Connection that AI clients may see, with at least the AI access `least`. One
  * with AI access None is refused as if it were not there.
  */
-async function inSchema<T>(
+async function connected<T>(
   context: ToolContext,
-  { connection: id, project, schema }: { connection: string; project?: string; schema?: string },
-  use: (session: Session, schema: string) => Promise<T>,
+  { connection: id, project }: Named,
+  least: AiAccess,
+  use: (session: Session, engine: Engine) => Promise<T>,
 ): Promise<T> {
   const found = context
     .connections()
     .connections.find((each) => each.id === id && each.project === project && each.access !== 'none');
   if (!found) throw new Error(`There is no connection ${id}; list_connections lists those you may use`);
-  return context.session({ id, ...(project !== undefined && { project }) }, async (session) => {
-    const named = schema ?? (await session.schemas()).find((each) => each.isDefault)?.name;
-    if (named === undefined) throw new Error('The connection has no default schema; name one');
-    return use(session, named);
+  if (AI_ACCESS.indexOf(found.access) < AI_ACCESS.indexOf(least)) {
+    throw new Error(
+      `The connection ${id} has AI access ${found.access}, and this takes ${least} or more. ` +
+        'The user can change that in Agentable\'s Settings.',
+    );
+  }
+  return context.session({ id, ...(project !== undefined && { project }) }, (session) => use(session, found.engine));
+}
+
+/** As `connected`, in `schema` or else the Connection's default one. */
+function inSchema<T>(
+  context: ToolContext,
+  { schema, ...named }: Named & { schema?: string },
+  least: AiAccess,
+  use: (session: Session, schema: string, engine: Engine) => Promise<T>,
+): Promise<T> {
+  return connected(context, named, least, async (session, engine) => {
+    const found = schema ?? (await session.schemas()).find((each) => each.isDefault)?.name;
+    if (found === undefined) throw new Error('The connection has no default schema; name one');
+    return use(session, found, engine);
   });
 }
+
+/** The one statement of `sql` if it is a read, as `classify` tells; otherwise an error, before anything runs. */
+export function readStatement(engine: Engine, sql: string): string {
+  if (classify(engine, sql) !== 'read') {
+    throw new Error('Only a single statement that reads is allowed here (SELECT, WITH, SHOW, VALUES, ...)');
+  }
+  return sql;
+}
+
+/** Up to `rows` rows of the read `sql`, within `limits`; `cut` says what was left out, and why. */
+async function readRows(session: Session, sql: string, limits: Limits, rows = limits.rows) {
+  const wanted = Math.min(rows, limits.rows);
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    void session.cancel().catch(() => {});
+  }, limits.ms);
+  const stopped = () => new Error(`The statement took longer than ${limits.ms / 1000} seconds and was stopped`);
+  let result;
+  try {
+    result = await session.run(sql, wanted);
+  } catch (error) {
+    throw late ? stopped() : error;
+  } finally {
+    clearTimeout(timer);
+  }
+  // Stopped, some answer all the same: MySQL's SLEEP does.
+  if (late) throw stopped();
+  if (!('columns' in result)) return { columns: [], rows: [] };
+  const kept: Value[][] = [];
+  let size = 2;
+  for (const row of result.rows) {
+    size += JSON.stringify(row).length + 1;
+    if (size > limits.bytes) {
+      return {
+        columns: result.columns.map(({ name }) => name),
+        rows: kept,
+        cut: `Only the first ${kept.length} rows: the result is limited to ${limits.bytes} bytes.`,
+      };
+    }
+    kept.push(row);
+  }
+  return {
+    columns: result.columns.map(({ name }) => name),
+    rows: kept,
+    ...(result.more && { cut: `Only the first ${kept.length} rows; there are more.` }),
+  };
+}
+
+const valueOutput = z
+  .union([z.string(), z.null(), z.object({ hex: z.string() }).describe('Bytes, in hex')])
+  .describe('As the database writes it');
+const rowsOutput = {
+  columns: z.array(z.string()),
+  rows: z.array(z.array(valueOutput)).describe('Each one in the order of columns'),
+  cut: z.string().optional().describe('Said when rows were left out, and why'),
+};
+const limitInput = z.number().int().positive().optional().describe(`How many rows at most; at most ${LIMITS.rows}`);
 
 const listTables = tool({
   name: 'list_tables',
@@ -94,7 +196,7 @@ const listTables = tool({
   input: { ...connectionInput, schema: schemaInput },
   output: { schema: z.string(), tables: z.array(z.string()) },
   run: (context, args) =>
-    inSchema(context, args, async (session, schema) => ({
+    inSchema(context, args, 'schema-only', async (session, schema) => ({
       schema,
       tables: (await session.tables(schema)).map((table) => table.name),
     })),
@@ -145,12 +247,86 @@ const describeTable = tool({
     triggers: z.array(z.object({ name: z.string(), timing: z.string() })),
   },
   run: (context, args) =>
-    inSchema(context, args, async (session, schema) => {
+    inSchema(context, args, 'schema-only', async (session, schema) => {
       const structure = await session.table(schema, args.table);
       if (structure.columns.length === 0) throw new Error(`There is no table ${args.table} in ${schema}`);
       return { schema, table: args.table, ...structure };
     }),
 });
 
+const sampleRows = tool({
+  name: 'sample_rows',
+  title: 'Sample rows',
+  description:
+    'Reads the first rows of a table, as they come. Takes read-only access or more. Results are limited in ' +
+    'rows, size and time.',
+  kind: 'read',
+  input: {
+    ...connectionInput,
+    schema: schemaInput,
+    table: z.string().describe('The table, as list_tables gives it'),
+    limit: limitInput,
+  },
+  output: { schema: z.string(), table: z.string(), ...rowsOutput },
+  run: (context, args) =>
+    inSchema(context, args, READS, async (session, schema, engine) => {
+      const from = `${quoteName(engine, schema)}.${quoteName(engine, args.table)}`;
+      const read = await readRows(session, `SELECT * FROM ${from}`, context.limits, args.limit ?? 20);
+      return { schema, table: args.table, ...read };
+    }),
+});
+
+const sqlInput = z
+  .string()
+  .describe("One statement that reads, in the connection's SQL; it runs in the connection's default schema");
+
+const query = tool({
+  name: 'query',
+  title: 'Run a read query',
+  description:
+    'Runs one statement that reads (SELECT, WITH, SHOW, VALUES, ...) and answers its rows. Several statements, ' +
+    'or one that may write, are refused; it runs in a read-only session. Takes read-only access or more. ' +
+    'Results are limited in rows, size and time.',
+  kind: 'read',
+  input: { ...connectionInput, sql: sqlInput, limit: limitInput },
+  output: rowsOutput,
+  run: (context, args) =>
+    connected(context, args, READS, (session, engine) =>
+      readRows(session, readStatement(engine, args.sql), context.limits, args.limit),
+    ),
+});
+
+interface PlanOutput {
+  type: string;
+  object?: string;
+  note?: string;
+  rows?: string;
+  children: PlanOutput[];
+}
+const planNode: z.ZodType<PlanOutput> = z.object({
+  type: z.string().describe('What the step does, as the database calls it'),
+  object: z.string().optional().describe('The table or index it works on'),
+  note: z.string().optional(),
+  rows: z.string().optional().describe('How many rows the database expects'),
+  get children() {
+    return z.array(planNode);
+  },
+});
+
+const explain = tool({
+  name: 'explain',
+  title: 'Explain a query',
+  description:
+    'Answers the plan of one statement that reads, as a tree of steps, without running it. Takes read-only ' +
+    'access or more.',
+  kind: 'read',
+  input: { ...connectionInput, sql: sqlInput },
+  output: { plan: z.array(planNode) },
+  run: (context, args) =>
+    connected(context, args, READS, async (session, engine) => ({
+      plan: await session.explain(readStatement(engine, args.sql)),
+    })),
+});
+
 /** Every tool, in the order AI clients and Settings list them. A new tool is added here. */
-export const TOOLS: readonly Tool[] = [listConnections, listTables, describeTable];
+export const TOOLS: readonly Tool[] = [listConnections, listTables, describeTable, sampleRows, query, explain];

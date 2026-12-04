@@ -107,6 +107,11 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
           </table>
           {list?.connections.length === 0 && <p className="help m-0 p-3.5">No connections yet.</p>}
         </div>
+        <p role="note" aria-label="Read-only grants" className="help m-0 max-w-[640px]">
+          Use a database user with read-only grants for connections AI clients may read but not change. Read-only
+          and Schema only are enforced twice, by allowing single statements that read and by running them in a
+          read-only session, but a database user that cannot write is the surest guard.
+        </p>
         {[...(list?.problems ?? []), ...(error ? [error] : [])].map((problem) => (
           <p key={problem} role="status" className="help m-0">
             {problem}

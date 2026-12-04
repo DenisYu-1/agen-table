@@ -28,6 +28,9 @@ test('Settings show the AI access of each Connection, from its Tier until the us
   await expect(access('shop_prod')).toHaveValue('none');
   const table = page.getByRole('table', { name: 'Access per connection' });
   await expect(table.getByRole('row', { name: /shop_prod/ })).toContainText('Production');
+  await expect(page.getByRole('note', { name: 'Read-only grants' })).toContainText(
+    'Use a database user with read-only grants',
+  );
 
   const saved = page.waitForResponse((res) => res.request().method() === 'PUT');
   await access('shop_dev').selectOption('Schema only');

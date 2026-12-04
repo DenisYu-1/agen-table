@@ -185,14 +185,20 @@ export function sessionsFor(dependencies: SessionDependencies) {
   /**
    * Opens a session for the saved Connection, or answers what the user has to be asked for. The session stays
    * open until it is closed or `signal` is aborted, and its tunnel with it. A failure to connect throws.
+   * `readOnly` opens it as a Read-only connection is opened, whatever the Connection says.
    */
-  async function open({ id, project }: ConnectionRef, answers: ConnectAnswers = {}): Promise<Opened> {
+  async function open(
+    { id, project }: ConnectionRef,
+    answers: ConnectAnswers = {},
+    { readOnly = false } = {},
+  ): Promise<Opened> {
     const found = fileOf(project)
       .list()
       .find((connection) => connection.id === id);
     if (!found) throw httpError(404, 'There is no such connection; it may have been deleted');
-    const target = inputOf(found);
-    const prepared = await prepare({ target, id, project, saved: target }, answers);
+    const saved = inputOf(found);
+    const target = readOnly ? { ...saved, readOnly: true } : saved;
+    const prepared = await prepare({ target, id, project, saved }, answers);
     if (!prepared.link) return { asked: prepared.asked };
     const { link, keep } = prepared;
     const passed = { tunnel: false, signIn: false };

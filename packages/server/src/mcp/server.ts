@@ -13,7 +13,7 @@ import { passwordsIn } from '../passwords.ts';
 import { projectsIn } from '../projects.ts';
 import { keychainSecrets, type SecretStore } from '../secrets.ts';
 import { KEYCHAIN_PREFIX } from '../stores.ts';
-import { TOOLS, type ToolContext } from './tools.ts';
+import { LIMITS, TOOLS, type Limits, type ToolContext } from './tools.ts';
 
 /** An MCP server offering `TOOLS`, not yet connected to a transport. */
 export function createMcpServer(context: ToolContext): McpServer {
@@ -45,13 +45,15 @@ export interface McpOptions {
   store: { id: string; label: string; projectFolder: string };
   /** Where passwords are kept, as given to `createHandler`. Left out, the OS keychain of `store`. */
   secrets?: SecretStore;
+  /** What a result may hold and a statement may take. Left out, `LIMITS`. */
+  limits?: Limits;
   /** Left out, this process's stdin and stdout. */
   input?: Readable;
   output?: Writable;
 }
 
 /** The context of this install's Store: read afresh on each call, so a change in Settings counts at once. */
-export function storeContext({ dataDir, homeDir, store, secrets }: McpOptions): ToolContext {
+export function storeContext({ dataDir, homeDir, store, secrets, limits = LIMITS }: McpOptions): ToolContext {
   const personal = connectionsFile(join(dataDir, 'connections.json'));
   const projects = projectsIn(dataDir, homeDir, store.projectFolder);
   const settings = aiSettingsFile(dataDir);
@@ -64,8 +66,10 @@ export function storeContext({ dataDir, homeDir, store, secrets }: McpOptions): 
     signal: new AbortController().signal,
   });
   return {
+    limits,
     async session(ref, use) {
-      const opened = await sessions.open(ref);
+      // Read only on the Engine too, whatever the Connection and its AI access say.
+      const opened = await sessions.open(ref, {}, { readOnly: true });
       if (!opened.session) throw new Error(unanswered(opened.asked));
       try {
         return await use(opened.session);
