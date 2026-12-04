@@ -7,6 +7,8 @@ import {
   type AiConnectionList,
   type ConnectionRef,
   type Engine,
+  type SavedQueryList,
+  type SavedQueryRef,
   type StatementResult,
   type Value,
 } from '@agentable/shared';
@@ -45,6 +47,8 @@ export interface ToolContext {
   approve(request: ApprovalRequest): Promise<void>;
   /** How each Project writes its Migrations: its format, and the folder and pattern of a format. */
   fileSettings: { format(project: string): FileFormat; get(project: string, format: FileFormat): SqlFileSettings };
+  /** The Saved queries: the user's own, and each opened Project's. `read` answers undefined for none of that name. */
+  savedQueries: { list(): SavedQueryList; read(ref: SavedQueryRef): string | undefined };
   limits: Limits;
 }
 
@@ -383,6 +387,13 @@ const sqlInput = z
   .string()
   .describe("One statement that reads, in the connection's SQL; it runs in the connection's default schema");
 
+/** Runs the read `sql` for `query` and `run_saved_query`: read checks, masking and limits. */
+const runRead = (context: ToolContext, args: Named & { sql: string; limit?: number | undefined }) =>
+  connected(context, args, READS, (session, engine, masked) => {
+    const sql = readStatement(engine, args.sql);
+    return readRows(session, sql, context.limits, unmasked(engine, sql, masked), args.limit);
+  });
+
 const query = tool({
   name: 'query',
   title: 'Run a read query',
@@ -394,11 +405,7 @@ const query = tool({
   kind: 'read',
   input: { ...connectionInput, sql: sqlInput, limit: limitInput },
   output: rowsOutput,
-  run: (context, args) =>
-    connected(context, args, READS, (session, engine, masked) => {
-      const sql = readStatement(engine, args.sql);
-      return readRows(session, sql, context.limits, unmasked(engine, sql, masked), args.limit);
-    }),
+  run: (context, args) => runRead(context, args),
 });
 
 interface PlanOutput {
@@ -458,6 +465,28 @@ export async function writeAllowed(
   return found;
 }
 
+/**
+ * Runs `sql`, one statement that may write, for `execute` and `run_saved_query`: write checks, then the user's yes
+ * to `action` when the Connection asks before writes.
+ */
+async function runWrite(context: ToolContext, args: Named & { sql: string }, call: Call, action: string) {
+  const { engine } = allowed(context, args, WRITES);
+  if (splitStatements(engine, args.sql).length !== 1) throw blocked('One statement at a time');
+  const found = await writeAllowed(context, args, call, { action, details: args.sql });
+  const ref = { id: found.id, ...(found.project !== undefined && { project: found.project }) };
+  return context.session(
+    ref,
+    async (session) => {
+      const reads = classify(engine, args.sql) === 'read';
+      const result = await runTimed(session, args.sql, context.limits, reads ? context.limits.rows : undefined);
+      // Rows it answers (RETURNING) are masked by column name, as a read's.
+      if ('columns' in result) return rowsWithin(result, context.limits, maskedBy(found));
+      return result.affected === undefined ? {} : { affected: result.affected };
+    },
+    { writable: true },
+  );
+}
+
 const execute = tool({
   name: 'execute',
   title: 'Run a write',
@@ -477,22 +506,57 @@ const execute = tool({
     rows: rowsOutput.rows.optional(),
     cut: rowsOutput.cut,
   },
-  run: async (context, args, call) => {
-    const { engine } = allowed(context, args, WRITES);
-    if (splitStatements(engine, args.sql).length !== 1) throw blocked('One statement at a time');
-    const found = await writeAllowed(context, args, call, { action: 'Run this SQL', details: args.sql });
-    const ref = { id: found.id, ...(found.project !== undefined && { project: found.project }) };
-    return context.session(
-      ref,
-      async (session) => {
-        const reads = classify(engine, args.sql) === 'read';
-        const result = await runTimed(session, args.sql, context.limits, reads ? context.limits.rows : undefined);
-        // Rows it answers (RETURNING) are masked by column name, as a read's.
-        if ('columns' in result) return rowsWithin(result, context.limits, maskedBy(found));
-        return result.affected === undefined ? {} : { affected: result.affected };
-      },
-      { writable: true },
-    );
+  run: (context, args, call) => runWrite(context, args, call, 'Run this SQL'),
+});
+
+const listSavedQueries = tool({
+  name: 'list_saved_queries',
+  title: 'List saved queries',
+  description:
+    "Lists the user's Saved queries: their own, and each opened Project's, by name, with how each begins. " +
+    'run_saved_query runs one against a connection.',
+  kind: 'read',
+  input: {},
+  output: {
+    queries: z.array(
+      z.object({
+        name: z.string(),
+        project: z.string().optional().describe("The Project folder it is in; none for the user's own"),
+        sql: z.string().describe('How it begins, on one line'),
+      }),
+    ),
+    problems: z.array(z.string()).optional().describe('Why some are not listed'),
+  },
+  run: async (context) => {
+    const { queries, problems } = context.savedQueries.list();
+    return { queries, ...(problems.length > 0 && { problems }) };
+  },
+});
+
+const runSavedQuery = tool({
+  name: 'run_saved_query',
+  title: 'Run a saved query',
+  description:
+    'Runs a Saved query, as list_saved_queries lists it, against a connection. One that reads runs as query ' +
+    'does (read-only access or more, masked columns, limits); anything else runs as execute does (read-write ' +
+    'access, one statement, and the user is asked first unless they turned that off).',
+  kind: 'write',
+  input: {
+    name: z.string().describe('The Saved query, as list_saved_queries gives it'),
+    queryProject: z
+      .string()
+      .optional()
+      .describe("The Project the Saved query is in, as list_saved_queries gives it; none for the user's own"),
+    ...connectionInput,
+    limit: limitInput,
+  },
+  output: execute.output,
+  run: async (context, { name, queryProject, limit, ...named }, call) => {
+    const sql = context.savedQueries.read({ name, ...(queryProject !== undefined && { project: queryProject }) });
+    if (sql === undefined) throw new Error(`There is no saved query ${name}; list_saved_queries lists them`);
+    const { engine } = allowed(context, named, READS);
+    if (classify(engine, sql) === 'read') return runRead(context, { ...named, sql, limit });
+    return runWrite(context, { ...named, sql }, call, `Run the saved query ${name}`);
   },
 });
 
@@ -643,5 +707,7 @@ export const TOOLS: readonly Tool[] = [
   query,
   explain,
   execute,
+  listSavedQueries,
+  runSavedQuery,
   proposeMigration,
 ];

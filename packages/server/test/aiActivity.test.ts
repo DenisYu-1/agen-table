@@ -53,6 +53,7 @@ describe('AI activity', () => {
         session: () => Promise.reject(new Error('no sessions here')),
         approve: () => Promise.reject(denied('nobody to ask here')),
         fileSettings: { format: () => 'sql', get: () => ({ folder: '', pattern: 'x.sql' }) },
+        savedQueries: { list: () => ({ queries: [], problems: [] }), read: () => undefined },
         limits: LIMITS,
         toolOn: (name) => !off.includes(name),
       },
