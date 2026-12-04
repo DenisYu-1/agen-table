@@ -21,6 +21,7 @@ import { knownHostsFile } from '../knownHosts.ts';
 import { sessionsFor } from '../openSession.ts';
 import { passwordsIn } from '../passwords.ts';
 import { projectsIn } from '../projects.ts';
+import { savedQueriesIn } from '../savedQueries.ts';
 import { keychainSecrets, type SecretStore } from '../secrets.ts';
 import { KEYCHAIN_PREFIX } from '../stores.ts';
 import { approvals, nobodyToAsk, type Approver } from './approval.ts';
@@ -201,6 +202,7 @@ export function storeContext({
     toolOn: (name) => settings.toolOn(name),
     // Allowed for the session: for as long as this context, one per MCP process.
     approve: approvals(approve, approvalMs),
+    savedQueries: savedQueriesIn({ dataDir, projects, projectFolder: store.projectFolder }),
     async session(ref, use, { writable = false } = {}) {
       // Read only on the Engine too, whatever the Connection and its AI access say, unless it is to write.
       const opened = await sessions.open(ref, {}, { readOnly: !writable });

@@ -52,6 +52,7 @@ describe('AI activity', () => {
         record: activity.record,
         session: () => Promise.reject(new Error('no sessions here')),
         approve: () => Promise.reject(denied('nobody to ask here')),
+        savedQueries: { list: () => ({ queries: [], problems: [] }), read: () => undefined },
         limits: LIMITS,
         toolOn: (name) => !off.includes(name),
       },
