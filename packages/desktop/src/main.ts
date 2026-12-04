@@ -58,6 +58,12 @@ async function mcp() {
   app.exit(0);
 }
 
+/** How an AI client starts this install as an MCP server: this binary, and the app's folder unless packaged. */
+const mcpCommand = () => ({
+  command: process.execPath,
+  args: [...(app.isPackaged ? [] : [app.getAppPath()]), '--mcp'],
+});
+
 async function main() {
   if (process.argv.includes('--mcp')) return mcp();
   // One app per profile: two would write the same files in the data folder. The first one comes forward.
@@ -74,7 +80,13 @@ async function main() {
 
   const { homeDir, dataDir } = dataFolder();
   // The build puts the page next to this bundle (CommonJS, hence __dirname).
-  const server = await startAppServer({ dataDir, homeDir, store: AGENTABLE_STORE, pageDir: join(__dirname, 'page') });
+  const server = await startAppServer({
+    dataDir,
+    homeDir,
+    store: AGENTABLE_STORE,
+    pageDir: join(__dirname, 'page'),
+    mcpCommand: mcpCommand(),
+  });
   app.once('will-quit', (event) => {
     event.preventDefault();
     // What the page sent as its window closed (the open consoles' text) may still be on its way.

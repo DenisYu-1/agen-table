@@ -11,6 +11,7 @@ import {
   type AiToolList,
 } from '@agentable/shared';
 import { errorText, type FetchJson } from '../api.ts';
+import { McpInstall } from './McpInstall.tsx';
 import { TierTag } from './Safety.tsx';
 
 const ACCESS_NAMES: Record<AiAccess, string> = {
@@ -117,6 +118,7 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
         ))}
       </section>
       <McpTools fetchJson={fetchJson} />
+      <McpInstall fetchJson={fetchJson} />
     </>
   );
 }

@@ -63,6 +63,8 @@ export const test = base.extend<{ noOpenTabs: void }, { server: TestServer; data
         secrets: memorySecrets(),
         // Another Store's, for the Cross-check: never the user's own keychain.
         keychain: () => memorySecrets(),
+        // Never started: Settings only write it into AI clients' configs, in this home folder.
+        mcpCommand: { command: join(root, 'Agentable'), args: ['--mcp'] },
       });
       const web = await preview({
         root: appRoot,
