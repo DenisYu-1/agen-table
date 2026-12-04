@@ -32,11 +32,10 @@ import {
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
 import { aiActivityIn, aiActivityRoutes } from './aiActivity.ts';
-import { aiConnections, aiSettingsFile } from './aiSettings.ts';
-import { allowedFilesIn } from './allowedFiles.ts';
+import { aiConnectionOf, aiConnections, aiSettingsFile } from './aiSettings.ts';
 import { TOOLS } from './mcp/tools.ts';
 import { aiClients } from './mcp/install.ts';
-import { connectionsFile, inputOf } from './connections.ts';
+import { inputOf } from './connections.ts';
 import { consoleRoutes } from './consoles.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
 import { explorerRoutes } from './explorer.ts';
@@ -49,9 +48,8 @@ import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
 import { openConsoleRoutes } from './openConsoles.ts';
 import { scanPhpStorm } from './phpstormImport.ts';
-import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
-import { projectsIn } from './projects.ts';
+import { storeFilesIn } from './storeFiles.ts';
 import { schemaRoutes } from './schemaApply.ts';
 import { migrationRunRoutes } from './migrationRun.ts';
 import { SQL_FILES, schemaFileRoutes } from './schemaFile.ts';
@@ -182,14 +180,12 @@ export function createHandler(options: HandlerOptions): Handler {
   app.put<{ Body: HomeChange }>(API_PATHS.home, { schema: { body: homeChange } }, async (req) =>
     home.change(req.body),
   );
-  const personal = connectionsFile(join(dataDir, 'connections.json'));
-  const projects = projectsIn(dataDir, homeDir, store.projectFolder);
+  const files = storeFilesIn(dataDir, homeDir, store.projectFolder);
+  const { personal, projects, fileOf, knownHosts, allowedFiles } = files;
   // The body is checked by the file's own schema, which the files read from disk go through as well.
   const withBody = { schema: { body: { type: 'object' } } };
   const one = `${API_PATHS.connections}/:id`;
   type One = { Params: { id: string }; Querystring: { project?: string } };
-  /** The file a request means: a Project's, or with none named the Personal one. */
-  const fileOf = (project: unknown) => (project === undefined ? personal : projects.file(project));
   /** What is wrong with one file is reported beside the rest, not instead of it. */
   const read = <T>(list: () => T[]): { found: T[]; problem?: string } => {
     try {
@@ -212,29 +208,20 @@ export function createHandler(options: HandlerOptions): Handler {
     };
   });
   const ai = aiSettingsFile(dataDir);
-  const aiList = (): AiConnectionList =>
-    aiConnections(
-      { personal: personal.list, projects: projects.list, project: (path) => projects.file(path).list() },
-      ai,
-    );
+  const aiList = (): AiConnectionList => aiConnections(files.connections, ai);
   app.get(API_PATHS.aiAccess, async () => aiList());
   /** Changes what is decided for a Connection that is there (nothing made up is written), and answers it. */
   const aiChange = <Change extends ConnectionRef>(change: Change, apply: (change: Change) => void): AiConnection => {
     const { id, project } = change;
     fileOf(project).entry(id);
     apply(change);
-    const changed = aiList().connections.find((each) => each.id === id && each.project === project);
+    const changed = aiConnectionOf(aiList(), { id, project });
     if (!changed) throw httpError(404, 'There is no such connection; it may have been deleted');
     return changed;
   };
-  app.put<{ Body: AiAccessChange }>(API_PATHS.aiAccess, withBody, async (req) => {
-    const { id, project, askBeforeWrites } = req.body;
-    const tier = aiList().connections.find((each) => each.id === id && each.project === project)?.tier;
-    if (tier === 'production' && askBeforeWrites === false) {
-      throw httpError(400, 'A production connection always asks before writes');
-    }
-    return aiChange(req.body, ai.change);
-  });
+  app.put<{ Body: AiAccessChange }>(API_PATHS.aiAccess, withBody, async (req) =>
+    aiChange(req.body, (change) => ai.change(change, aiConnectionOf(aiList(), change)?.tier)),
+  );
   app.put<{ Body: AiMaskingChange }>(API_PATHS.aiMasking, withBody, async (req) => aiChange(req.body, ai.mask));
   const aiTool = ({ name, title, description, kind }: (typeof TOOLS)[number]): AiTool => ({
     name,
@@ -368,8 +355,6 @@ export function createHandler(options: HandlerOptions): Handler {
     return { ...copy, ...outcome(await inTurn(copies)) };
   });
   savedQueryRoutes(app, { dataDir, projects, projectFolder: store.projectFolder });
-  const knownHosts = knownHostsFile(join(dataDir, 'known-hosts.json'));
-  const allowedFiles = allowedFilesIn(join(dataDir, 'allowed-files.json'));
   crossCheckRoutes(app, API_PATHS.crossCheck, {
     own,
     dataDir,

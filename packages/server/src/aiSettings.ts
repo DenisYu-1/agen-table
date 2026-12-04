@@ -32,6 +32,10 @@ type Data = { version: number; connections: AiConnectionSettings[]; toolsOff?: s
 
 const same = (a: ConnectionRef, b: ConnectionRef) => a.id === b.id && a.project === b.project;
 
+/** The Connection of `list` that `ref` names. */
+export const aiConnectionOf = (list: AiConnectionList, ref: ConnectionRef): AiConnection | undefined =>
+  list.connections.find((each) => same(each, ref));
+
 /**
  * `<dataDir>/ai-settings.json`: the AI settings of this install. Never part of a Connections file, so never part
  * of the Cross-check (ADR 0002).
@@ -63,13 +67,16 @@ export function aiSettingsFile(dataDir: string) {
     /** What was set for a Connection; nothing when nothing was. */
     of: (ref: ConnectionRef): AiConnectionSettings | undefined =>
       file.read().connections.find((entry) => same(entry, ref)),
-    /** The caller checks that `production` keeps asking before writes. */
-    change({ id, project, access, askBeforeWrites }: AiAccessChange) {
+    /** `tier`: the Connection's, as it is now; a `production` one keeps asking before writes. */
+    change({ id, project, access, askBeforeWrites }: AiAccessChange, tier: Tier | undefined) {
       if (access !== undefined && !AI_ACCESS.includes(access)) {
         throw httpError(400, `access must be one of ${AI_ACCESS.join(', ')}`);
       }
       if (askBeforeWrites !== undefined && typeof askBeforeWrites !== 'boolean') {
         throw httpError(400, 'askBeforeWrites must be true or false');
+      }
+      if (tier === 'production' && askBeforeWrites === false) {
+        throw httpError(400, 'A production connection always asks before writes');
       }
       set(
         { id, project },

@@ -49,7 +49,7 @@ test('Settings list the calls of AI clients, the newest first', async ({ page, r
   await page.goto(server.url);
   await button(page, 'Settings').click();
   await page.getByRole('button', { name: 'MCP server' }).click();
-  const rows = page.getByRole('table', { name: 'Activity log' }).getByRole('row');
+  const rows = page.getByRole('table', { name: 'AI activity' }).getByRole('row');
   await expect(rows.nth(1)).toContainText(/cursor\s*drop_everything.*failed/);
   await expect(rows.nth(2)).toContainText(/claude-code\s*list_connections.*1 connection/);
 });

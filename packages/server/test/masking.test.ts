@@ -1,6 +1,6 @@
 import type { Engine } from '@agentable/shared';
 import { describe, expect, it } from 'vitest';
-import { maskedUse, maskOf } from '../src/mcp/masking.ts';
+import { maskedUse, maskedWrite, maskOf } from '../src/mcp/masking.ts';
 
 const masked = maskOf(['*password*', '*token*']);
 const use = (sql: string, engine: Engine = 'postgresql') => maskedUse(engine, sql, masked);
@@ -102,5 +102,91 @@ describe('a masked column used in a read', () => {
     const { outputs } = use('SELECT * FROM users');
     expect(outputs('api_token')).toBe(true);
     expect(outputs('email')).toBe(false);
+  });
+});
+
+describe('a whole row used in a read', () => {
+  const rows = (sql: string, engine: Engine = 'postgresql') => maskedUse(engine, sql, masked).rows;
+
+  it('is told with the table or alias it is of, wherever it is', () => {
+    for (const sql of [
+      'SELECT row_to_json(u) FROM users u',
+      'SELECT to_jsonb(u) FROM users AS u',
+      'SELECT json_agg(u.*) FROM users u',
+      'SELECT u FROM users u',
+      'SELECT u::text FROM users u WHERE u.id = 1',
+      'SELECT (u).id FROM users u',
+      'SELECT o.id FROM orders o JOIN users u ON u.id = o.user_id WHERE row_to_json(u) IS NOT NULL',
+    ]) {
+      expect(rows(sql), sql).toEqual([{ alias: 'u', table: ['users'] }]);
+    }
+    expect(rows('SELECT users FROM users')).toEqual([{ alias: 'users', table: ['users'] }]);
+    expect(rows('SELECT row_to_json(u) FROM public.users u')).toEqual([{ alias: 'u', table: ['public', 'users'] }]);
+  });
+
+  it('of a subquery or a WITH query is told without a table', () => {
+    expect(rows('SELECT row_to_json(t) FROM (SELECT * FROM users) t')).toEqual([{ alias: 't' }]);
+    expect(rows('SELECT row_to_json(t) FROM (SELECT * FROM users) AS t')).toEqual([{ alias: 't' }]);
+    expect(rows('WITH t AS (SELECT * FROM users) SELECT row_to_json(t) FROM t')).toEqual([{ alias: 't' }]);
+  });
+
+  it('is not told for columns, for t.* and * of the select list, or for count(*)', () => {
+    for (const sql of [
+      'SELECT * FROM users',
+      'SELECT u.* FROM users u',
+      'SELECT u.*, o.id FROM users u JOIN orders o ON o.user_id = u.id',
+      'SELECT u.id FROM users u WHERE u.email IS NOT NULL',
+      'SELECT count(*) FROM users',
+      'SELECT id FROM users, orders WHERE users.id = orders.user_id',
+      'SELECT EXTRACT(YEAR FROM created) AS year, created FROM users',
+      'SELECT x FROM (SELECT * FROM users) t',
+    ]) {
+      expect(rows(sql), sql).toEqual([]);
+    }
+    expect(rows('SELECT u.* FROM users u', 'mysql')).toEqual([]);
+    expect(rows('SELECT `u`.* FROM `users` `u`', 'mariadb')).toEqual([]);
+  });
+});
+
+describe('a masked column used in a write', () => {
+  const write = (sql: string, engine: Engine = 'postgresql') => maskedWrite(engine, sql, masked);
+
+  it('is let through only as what is assigned to', () => {
+    for (const [sql, engine] of [
+      ["UPDATE users SET password_hash = 'x' WHERE id = 1", 'postgresql'],
+      ["UPDATE users u SET u.password_hash = 'x', email = 'a' WHERE u.id = 1", 'mysql'],
+      ["UPDATE users SET (password_hash, email) = ('x', 'a') WHERE id = 1", 'postgresql'],
+      ["INSERT INTO users (id, password_hash) VALUES (1, 'x')", 'postgresql'],
+      ["INSERT INTO users (id, `password_hash`) VALUES (1, 'x') ON DUPLICATE KEY UPDATE password_hash = 'y'", 'mysql'],
+      ["INSERT INTO users SET id = 1, password_hash = 'x'", 'mariadb'],
+      ["INSERT INTO password_resets (id) VALUES (1)", 'postgresql'],
+      ['DELETE FROM users WHERE id = 1 RETURNING id', 'postgresql'],
+      ['UPDATE users SET email = lower(email)', 'sqlite'],
+    ] as const) {
+      expect(write(sql, engine), sql).toEqual({ rows: [] });
+    }
+  });
+
+  it('is refused anywhere else: a value, WHERE, RETURNING, a SELECT that is inserted', () => {
+    for (const sql of [
+      'UPDATE users SET email = password_hash',
+      "UPDATE users SET email = 'x' WHERE password_hash = 'h'",
+      "UPDATE users SET email = 'x' RETURNING password_hash || ''",
+      "UPDATE users SET email = 'x' RETURNING password_hash",
+      'INSERT INTO copies (id, secret) SELECT id, password_hash FROM users',
+      "DELETE FROM users WHERE api_token LIKE 'a%'",
+      "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET email = users.password_hash",
+    ]) {
+      expect(write(sql).misused, sql).toMatch(/password_hash|api_token/);
+    }
+  });
+
+  it('tells whole rows, and every * that is copied or answered', () => {
+    expect(write('INSERT INTO copies SELECT * FROM users').rows).toEqual([{ alias: 'users', table: ['users'] }]);
+    expect(write('INSERT INTO copies SELECT u.* FROM users u').rows).toEqual([{ alias: 'u', table: ['users'] }]);
+    expect(write("UPDATE users SET email = 'x' RETURNING *").rows).toEqual([{ alias: 'users', table: ['users'] }]);
+    expect(write('UPDATE users SET bio = users::text').rows).toEqual([{ alias: 'users', table: ['users'] }]);
+    expect(write('UPDATE users SET n = n * 2').rows).toEqual([]);
+    expect(write('INSERT INTO c (n) SELECT count(*) FROM users').rows).toEqual([]);
   });
 });

@@ -60,10 +60,16 @@ export function sqlFileSettingsIn(path: string) {
         formats: { ...data.formats, [project]: format },
       });
     },
-    /** The format the Project's last file was made in; plain SQL until one is made. */
+    /**
+     * The format the Project's last file was made in; before one is made, the only format that has a folder set
+     * for the Project; else plain SQL.
+     */
     format(project: string): FileFormat {
-      const format = file.read().formats?.[project];
-      return format !== undefined && format in GENERATORS ? format : DEFAULT_FORMAT;
+      const data = file.read();
+      const last = data.formats?.[project];
+      if (last !== undefined && last in GENERATORS) return last;
+      const set = FILE_FORMATS.filter(({ id }) => keyOf(project, id) in data.projects);
+      return set.length === 1 ? set[0]!.id : DEFAULT_FORMAT;
     },
   };
 }

@@ -50,9 +50,10 @@ const APPROVALS: readonly Approval[] = ['deny', 'once', 'session'];
 
 /**
  * The approval dialog of the MCP process: native, so it shows with the window closed. Deny is the default, and
- * what Escape or closing it answers; it closes when the answer is not wanted anymore.
+ * what Escape or closing it answers; it closes when the answer is not wanted anymore. What is to be allowed
+ * `onlyOnce` has no "Allow for this session".
  */
-const askInDialog: Approver = async ({ client, connection, action, details }, signal) => {
+const askInDialog: Approver = async ({ client, connection, action, details, onlyOnce }, signal) => {
   await app.whenReady();
   // No dock icon: brought forward all the same.
   app.focus({ steal: true });
@@ -61,7 +62,7 @@ const askInDialog: Approver = async ({ client, connection, action, details }, si
     title: 'Agentable',
     message: `${client} asks for your approval on ${connection.name} (${connection.tier})`,
     detail: `${action}:\n\n${details}`,
-    buttons: ['Deny', 'Allow once', 'Allow for this session'],
+    buttons: ['Deny', 'Allow once', ...(onlyOnce ? [] : ['Allow for this session'])],
     defaultId: 0,
     cancelId: 0,
     noLink: true,

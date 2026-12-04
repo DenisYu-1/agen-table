@@ -14,17 +14,14 @@ import { z, type ZodRawShape } from 'zod';
 import product from '../../../../package.json' with { type: 'json' };
 import type { AiCallStatus, ConnectQuestions } from '@agentable/shared';
 import { aiActivityIn, type AiCall } from '../aiActivity.ts';
-import { aiConnections, aiSettingsFile } from '../aiSettings.ts';
+import { aiConnectionOf, aiConnections, aiSettingsFile } from '../aiSettings.ts';
 import { SQL_FILES, sqlFileSettingsIn } from '../schemaFile.ts';
-import { allowedFilesIn } from '../allowedFiles.ts';
-import { connectionsFile } from '../connections.ts';
-import { knownHostsFile } from '../knownHosts.ts';
 import { sessionsFor } from '../openSession.ts';
 import { passwordsIn } from '../passwords.ts';
-import { projectsIn } from '../projects.ts';
 import { savedQueriesIn } from '../savedQueries.ts';
 import { keychainSecrets, type SecretStore } from '../secrets.ts';
 import { KEYCHAIN_PREFIX } from '../stores.ts';
+import { storeFilesIn } from '../storeFiles.ts';
 import { approvals, nobodyToAsk, type Approver } from './approval.ts';
 import { LIMITS, RefusedCall, TOOLS, blocked, type Limits, type Tool, type ToolContext } from './tools.ts';
 
@@ -152,7 +149,7 @@ function connectionIn(context: ToolContext, args: Record<string, unknown>): AiCa
   const ref = { id, ...(typeof project === 'string' && { project }) };
   let found;
   try {
-    found = context.connections().connections.find((each) => each.id === id && each.project === ref.project);
+    found = aiConnectionOf(context.connections(), ref);
   } catch {
     // Kept without its name.
   }
@@ -188,15 +185,15 @@ export function storeContext({
   approve = nobodyToAsk,
   approvalMs,
 }: McpOptions): ToolContext {
-  const personal = connectionsFile(join(dataDir, 'connections.json'));
-  const projects = projectsIn(dataDir, homeDir, store.projectFolder);
+  const files = storeFilesIn(dataDir, homeDir, store.projectFolder);
+  const { projects, fileOf, knownHosts, allowedFiles } = files;
   const settings = aiSettingsFile(dataDir);
   const activity = aiActivityIn(dataDir);
   const sessions = sessionsFor({
-    fileOf: (project) => (project === undefined ? personal : projects.file(project)),
+    fileOf,
     passwords: passwordsIn(secrets ?? keychainSecrets(`${KEYCHAIN_PREFIX}${store.id}`)),
-    knownHosts: knownHostsFile(join(dataDir, 'known-hosts.json')),
-    allowedFiles: allowedFilesIn(join(dataDir, 'allowed-files.json')),
+    knownHosts,
+    allowedFiles,
     // Each session is closed when its call is done.
     signal: new AbortController().signal,
   });
@@ -218,11 +215,7 @@ export function storeContext({
         await opened.session.close();
       }
     },
-    connections: () =>
-      aiConnections(
-        { personal: personal.list, projects: projects.list, project: (path) => projects.file(path).list() },
-        settings,
-      ),
+    connections: () => aiConnections(files.connections, settings),
   };
 }
 

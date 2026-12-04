@@ -130,6 +130,7 @@ describeEveryEngine((contract) => {
         connection: expect.objectContaining({ id, project, engine }),
         action: 'Write this Migration',
         details: `${file}\n\n${statements[0]}\n`,
+        onlyOnce: true,
       },
     ]);
     expect(await columns()).not.toContain('tag');
@@ -160,6 +161,19 @@ describeEveryEngine((contract) => {
     expect((await propose({ connection: id, project, table: 'customers', columns: [addTag] })).isError).toBe(true);
     expect(asked).toHaveLength(1);
     expect(filesIn('migrations')).toEqual([]);
+  });
+
+  test('shows every Migration before it is written: it can be allowed once only, never for the session', async () => {
+    const id = await saved();
+    // An answer of `session` all the same counts once.
+    const { asked, approve } = user('session', 'deny');
+    const propose = await mcpProcess(approve);
+    expect((await propose({ connection: id, project, table: 'customers', columns: [addTag] })).isError).toBeFalsy();
+    const drop = await propose({ connection: id, project, table: 'customers', columns: [{ kind: 'drop', name: 'email' }] });
+    expect(drop.isError).toBe(true);
+    expect(drop.content[0]!.text).toMatch(/The user denied it/);
+    expect(asked.map(({ onlyOnce }) => onlyOnce)).toEqual([true, true]);
+    expect(filesIn('migrations')).toHaveLength(1);
   });
 
   test('is refused below Read-write AI access, without asking', async () => {

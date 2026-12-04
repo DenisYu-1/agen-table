@@ -725,13 +725,16 @@ export interface AiActivityList {
   problem?: string;
 }
 
+/** Whether a statement, or an MCP tool, only reads or may change a database. */
+export type ReadOrWrite = 'read' | 'write';
+
 /** One MCP tool as Settings show it. A tool that is off is not listed to AI clients, and a call to it is refused. */
 export interface AiTool {
   name: string;
   title: string;
   description: string;
   /** Whether it may change a database. */
-  kind: 'read' | 'write';
+  kind: ReadOrWrite;
   on: boolean;
 }
 

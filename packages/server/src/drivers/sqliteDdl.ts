@@ -1,5 +1,6 @@
 /** What SQLite says only in the text a table or trigger was created with. */
 import type { CheckInfo } from '@agentable/shared';
+import { unquotedName } from '@agentable/shared/sql';
 
 /** Comments, quoted text and names, words, and every other character on its own. */
 const TOKEN =
@@ -10,12 +11,6 @@ const tokensOf = (sql: string) =>
   [...sql.matchAll(TOKEN)].flatMap((match) =>
     match[1] ? [] : [{ token: match[0], word: match[0].toUpperCase(), at: match.index }],
   );
-
-/** A name as it is meant, without the quotes it may be written in. */
-function unquoted(name: string) {
-  const close = { '"': '"', "'": "'", '`': '`', '[': ']' }[name[0]!];
-  return close ? name.slice(1, -1).replaceAll(close + close, close) : name;
-}
 
 /** The checks of a `CREATE TABLE` statement. SQLite names none itself: an unnamed one is numbered. */
 export function checksIn(sql: string): CheckInfo[] {
@@ -30,7 +25,7 @@ export function checksIn(sql: string): CheckInfo[] {
     }
     const named = tokens[i - 2]?.word === 'CONSTRAINT';
     checks.push({
-      name: named ? unquoted(tokens[i - 1]!.token) : `check ${checks.length + 1}`,
+      name: named ? unquotedName(tokens[i - 1]!.token) : `check ${checks.length + 1}`,
       expression: sql.slice(tokens[i + 1]!.at + 1, tokens[end]?.at).trim(),
     });
     i = end;

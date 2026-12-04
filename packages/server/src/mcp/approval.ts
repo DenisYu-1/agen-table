@@ -10,6 +10,11 @@ export interface ApprovalRequest {
   action: string;
   /** The SQL, or whatever else the user must see to decide. */
   details: string;
+  /**
+   * Each one must be seen: it is asked every time, the user may allow it once only (no "Allow for this session"),
+   * and what they allowed for the session does not count for it. A Migration file is.
+   */
+  onlyOnce?: true;
 }
 
 /** The user's answer. `session`: the same again on this Connection, until the MCP process ends. */
@@ -29,14 +34,14 @@ export const APPROVAL_MS = 60_000;
 
 /**
  * Asks the user through `approve`, and throws `denied(...)` unless they allow it in `ms`. What they allow for the
- * session is not asked again by this one (one per MCP process).
+ * session is not asked again by this one (one per MCP process), unless it is to be allowed `onlyOnce`.
  */
 export function approvals(approve: Approver, ms = APPROVAL_MS) {
   const allowed = new Set<string>();
   return async (request: ApprovalRequest): Promise<void> => {
     const { id, project } = request.connection;
     const key = JSON.stringify([request.action, id, project]);
-    if (allowed.has(key)) return;
+    if (!request.onlyOnce && allowed.has(key)) return;
     const timeout = new AbortController();
     let timer: NodeJS.Timeout | undefined;
     const late = new Promise<'late'>((resolve) => {
@@ -57,6 +62,6 @@ export function approvals(approve: Approver, ms = APPROVAL_MS) {
       throw denied(`The user was asked and did not answer within ${ms / 1000} seconds, so it was not done.`);
     }
     if (answer === 'deny') throw denied('The user denied it in Agentable.');
-    if (answer === 'session') allowed.add(key);
+    if (answer === 'session' && !request.onlyOnce) allowed.add(key);
   };
 }

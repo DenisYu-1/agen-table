@@ -174,7 +174,7 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
       <McpTools fetchJson={fetchJson} />
       <section className="flex flex-col gap-3" aria-labelledby="mcp-activity">
         <h2 id="mcp-activity" className="h m-0 text-[21px]">
-          Activity log
+          AI activity
         </h2>
         <div className="card overflow-auto">
           <table className="tbl" aria-labelledby="mcp-activity">

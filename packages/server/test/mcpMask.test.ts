@@ -164,6 +164,69 @@ describeEveryEngine((contract) => {
     expect(activity.list().entries.map(({ status }) => status)).toEqual(uses.map(() => 'blocked'));
   });
 
+  it.runIf(engine === 'postgresql')('refuses a whole row of a table with masked columns', async () => {
+    const id = await masked();
+    await sql('DROP TABLE IF EXISTS plain_notes');
+    await sql('CREATE TABLE plain_notes (id INTEGER PRIMARY KEY, body VARCHAR(100))');
+    await sql("INSERT INTO plain_notes VALUES (1, 'hi')");
+    for (const whole of [
+      'SELECT row_to_json(m) FROM members m',
+      'SELECT to_jsonb(m) FROM members AS m',
+      'SELECT json_agg(m.*) FROM members m',
+      'SELECT m FROM members m',
+      'SELECT members::text FROM members',
+      'SELECT row_to_json(t) FROM (SELECT * FROM members) t',
+      'WITH t AS (SELECT * FROM members) SELECT row_to_json(t) FROM t',
+    ]) {
+      const result = await call('query', { connection: id, sql: whole });
+      expect(result.isError, whole).toBe(true);
+      expect(result.content[0]!.text).toMatch(/used as a whole row/);
+      expect(JSON.stringify(result)).not.toMatch(/h1|t1/);
+    }
+    expect((await call('explain', { connection: id, sql: 'SELECT row_to_json(m) FROM members m' })).isError).toBe(true);
+    // A table with no masked column: as it is.
+    const plain = await call('query', { connection: id, sql: 'SELECT row_to_json(n)::text AS j FROM plain_notes n' });
+    expect(plain.structuredContent).toEqual({ columns: ['j'], rows: [['{"id":1,"body":"hi"}']] });
+    const all = await call('query', { connection: id, sql: 'SELECT m.* FROM members m WHERE id = 1' });
+    expect(all.structuredContent).toEqual({ columns: ['id', 'email', 'password_hash', 'api_token'], rows: [['1', 'ada@example.com', MASKED, MASKED]] });
+    await sql('DROP TABLE plain_notes');
+  });
+
+  it('lets a write name a masked column only as what it assigns to', async () => {
+    const id = await saved('read-write');
+    await api(API_PATHS.aiAccess, 'PUT', { id, askBeforeWrites: false });
+    await api(API_PATHS.aiMasking, 'PUT', { id, ...masking });
+    const execute = (statement: string) => call('execute', { connection: id, sql: statement });
+    const returning = engine === 'mysql' ? [] : ["DELETE FROM members WHERE id = 2 RETURNING password_hash || ''"];
+    const refused = [
+      'UPDATE members SET email = password_hash WHERE id = 1',
+      "UPDATE members SET email = 'x' WHERE password_hash = 'h1'",
+      'INSERT INTO members (id, email) SELECT id + 10, password_hash FROM members',
+      ...returning,
+    ];
+    for (const statement of refused) {
+      const result = await execute(statement);
+      expect(result.isError, statement).toBe(true);
+      expect(result.content[0]!.text).toMatch(/masked column password_hash may only be assigned to/);
+    }
+    const star = await execute('INSERT INTO members SELECT id + 10, email, password_hash, api_token FROM members');
+    expect(star.content[0]!.text).toMatch(/masked column password_hash/);
+    const copied = await execute('INSERT INTO members SELECT * FROM members');
+    expect(copied.content[0]!.text).toMatch(/members is used as a whole row/);
+    expect(Number((await sql('SELECT count(*) AS n FROM members'))[0]!.n)).toBe(2);
+    expect(await sql('SELECT email FROM members WHERE id = 1')).toEqual([{ email: 'ada@example.com' }]);
+    for (const allowed of [
+      "UPDATE members SET password_hash = 'new' WHERE id = 1",
+      "INSERT INTO members (id, email, password_hash) VALUES (3, 'c@example.com', 'h3')",
+    ]) {
+      const result = await execute(allowed);
+      expect(result.isError, allowed).toBeFalsy();
+    }
+    const activity = aiActivityIn(dataDir);
+    closing.push(async () => activity.close());
+    expect(activity.list().entries.filter(({ status }) => status === 'blocked')).toHaveLength(refused.length + 2);
+  });
+
   it('lists masked columns in describe_table and marks them', async () => {
     const result = await call('describe_table', { connection: await masked(), table: 'members' });
     const { columns } = result.structuredContent as { columns: { name: string; masked?: true }[] };

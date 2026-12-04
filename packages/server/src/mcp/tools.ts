@@ -7,25 +7,35 @@ import {
   type AiConnectionList,
   type ConnectionRef,
   type Engine,
+  type ReadOrWrite,
   type SavedQueryList,
   type SavedQueryRef,
   type StatementResult,
   type Value,
 } from '@agentable/shared';
-import { classify, quoteName, splitStatements } from '@agentable/shared/sql';
+import { classify, quoteName, statementKind } from '@agentable/shared/sql';
 import { editableIndexes, indexRowsOf, schemaSql, type IndexChange } from '@agentable/shared/indexChanges';
 import { rowsOf, type ColumnChange, type ColumnDraft } from '@agentable/shared/schemaChanges';
 import type { SchemaChange } from '@agentable/shared/schemaDown';
 import { FILE_FORMATS, type FileFormat, type SqlFileSettings } from '@agentable/shared/sqlFile';
 import { z, type ZodRawShape } from 'zod';
 import type { AiCall } from '../aiActivity.ts';
+import { aiConnectionOf } from '../aiSettings.ts';
 import type { Session } from '../drivers/driver.ts';
 import { GENERATORS, writeSqlFile } from '../schemaFile.ts';
 import type { ApprovalRequest } from './approval.ts';
 import { blocked } from './refused.ts';
-import { maskedUse, maskOf, maskRows } from './masking.ts';
+import {
+  maskedUse,
+  maskedWrite,
+  maskOf,
+  maskRows,
+  NOTHING_MASKED,
+  type Masked,
+  type WholeRow,
+} from './masking.ts';
 
-/** What a tool works with. One per MCP session; tools to come add to it (sessions). */
+/** What a tool works with. One per MCP session. */
 export interface ToolContext {
   /** The Store's Connections, each with its AI access in effect, None included. */
   connections(): AiConnectionList;
@@ -78,7 +88,7 @@ export interface Tool<Input extends ZodRawShape = ZodRawShape> {
   name: string;
   title: string;
   description: string;
-  kind: 'read' | 'write';
+  kind: ReadOrWrite;
   input: Input;
   output: ZodRawShape;
   /** The structured result. A throw is the error the AI client is shown. */
@@ -132,23 +142,63 @@ type Named = { connection: string; project?: string };
 const READS: AiAccess = 'read-only';
 
 /** Whether a column of the Connection is masked: its values are never given to AI clients. */
-export const maskedBy = ({ masking }: Pick<AiConnection, 'masking'>): ((column: string) => boolean) =>
-  masking?.on ? maskOf(masking.patterns) : () => false;
+export const maskedBy = ({ masking }: Pick<AiConnection, 'masking'>): Masked =>
+  masking?.on ? maskOf(masking.patterns) : NOTHING_MASKED;
+
+const MASKED_WHERE = "The user masks columns in Agentable's Settings.";
 
 /**
- * Of the read `sql`, which result columns to mask, by name. Refused, as `blocked`, when it uses a masked column
- * other than as a bare output column: in an expression, a function, `WHERE`, `JOIN`, `ORDER BY`, a subquery.
+ * Of the read `sql`, which result columns to mask, by name, and the whole rows it uses. Refused, as `blocked`,
+ * when it uses a masked column other than as a bare output column: in an expression, a function, `WHERE`, `JOIN`,
+ * `ORDER BY`, a subquery.
  */
-export function unmasked(engine: Engine, sql: string, masked: (column: string) => boolean) {
-  const { misused, outputs } = maskedUse(engine, sql, masked);
+export function unmasked(engine: Engine, sql: string, masked: Masked): { outputs: Masked; rows: WholeRow[] } {
+  const { misused, outputs, rows } = maskedUse(engine, sql, masked);
   if (misused !== undefined) {
     throw blocked(
       `The masked column ${misused} may only be read as a column of its own, whose values are masked; ` +
-        'it may not be used in an expression, a function, WHERE, JOIN, ORDER BY or a subquery. ' +
-        "The user masks columns in Agentable's Settings.",
+        `it may not be used in an expression, a function, WHERE, JOIN, ORDER BY or a subquery. ${MASKED_WHERE}`,
     );
   }
-  return outputs;
+  return { outputs, rows };
+}
+
+/**
+ * The whole rows a statement that may write uses. Refused, as `blocked`, when it uses a masked column other than as
+ * what it assigns to (`SET column = ...`, the column list of `INSERT`): no masked value is copied, compared or
+ * answered.
+ */
+function unmaskedWrite(engine: Engine, sql: string, masked: Masked): WholeRow[] {
+  const { misused, rows } = maskedWrite(engine, sql, masked);
+  if (misused !== undefined) {
+    throw blocked(
+      `The masked column ${misused} may only be assigned to in a write (SET ${misused} = ..., or the column ` +
+        `list of INSERT); its values may not be copied, compared or answered. ${MASKED_WHERE}`,
+    );
+  }
+  return rows;
+}
+
+/**
+ * Refuses, as `blocked`, a whole row (`row_to_json(t)`, `t.*` in a function, a copied `*`) of a table with masked
+ * columns: it would carry their values. A row of a subquery, or of a table not found, is refused too.
+ */
+async function refuseMaskedRows(session: Session, rows: readonly WholeRow[], masked: Masked) {
+  if (masked === NOTHING_MASKED || rows.length === 0) return;
+  let defaultSchema: string | undefined;
+  for (const { alias, table } of rows) {
+    if (table) {
+      const name = table.at(-1)!;
+      const schema = table.at(-2) ?? (defaultSchema ??= (await session.schemas()).find((each) => each.isDefault)?.name);
+      const { columns } = schema === undefined ? { columns: [] } : await session.table(schema, name);
+      if (columns.length > 0 && !columns.some((column) => masked(column.name))) continue;
+    }
+    throw blocked(
+      `${alias} is used as a whole row (as in row_to_json(${alias}), ${alias}.* in a function, or a * that is ` +
+        'copied or answered by a write), and its columns are masked or not known; name its columns instead. ' +
+        MASKED_WHERE,
+    );
+  }
 }
 
 /**
@@ -159,7 +209,7 @@ async function connected<T>(
   context: ToolContext,
   { connection: id, project }: Named,
   least: AiAccess,
-  use: (session: Session, engine: Engine, masked: (column: string) => boolean) => Promise<T>,
+  use: (session: Session, engine: Engine, masked: Masked) => Promise<T>,
 ): Promise<T> {
   const found = allowed(context, { connection: id, project }, least);
   const masked = maskedBy(found);
@@ -170,10 +220,8 @@ async function connected<T>(
 
 /** The Connection, if AI clients may see it and it has at least the AI access `least`; else an error. */
 function allowed(context: ToolContext, { connection: id, project }: Named, least: AiAccess): AiConnection {
-  const found = context
-    .connections()
-    .connections.find((each) => each.id === id && each.project === project && each.access !== 'none');
-  if (!found) throw new Error(`There is no connection ${id}; list_connections lists those you may use`);
+  const found = aiConnectionOf(context.connections(), { id, ...(project !== undefined && { project }) });
+  if (!found || found.access === 'none') throw new Error(`There is no connection ${id}; list_connections lists those you may use`);
   if (AI_ACCESS.indexOf(found.access) < AI_ACCESS.indexOf(least)) {
     throw blocked(
       `The connection ${id} has AI access ${found.access}, and this takes ${least} or more. ` +
@@ -188,7 +236,7 @@ function inSchema<T>(
   context: ToolContext,
   { schema, ...named }: Named & { schema?: string },
   least: AiAccess,
-  use: (session: Session, schema: string, engine: Engine, masked: (column: string) => boolean) => Promise<T>,
+  use: (session: Session, schema: string, engine: Engine, masked: Masked) => Promise<T>,
 ): Promise<T> {
   return connected(context, named, least, async (session, engine, masked) => {
     const found = schema ?? (await session.schemas()).find((each) => each.isDefault)?.name;
@@ -197,12 +245,11 @@ function inSchema<T>(
   });
 }
 
-/** The one statement of `sql` if it is a read, as `classify` tells; otherwise an error, before anything runs. */
-export function readStatement(engine: Engine, sql: string): string {
+/** Throws unless `sql` is one statement that reads, as `classify` tells: before anything runs. */
+export function assertRead(engine: Engine, sql: string): void {
   if (classify(engine, sql) !== 'read') {
     throw blocked('Only a single statement that reads is allowed here (SELECT, WITH, SHOW, VALUES, ...)');
   }
-  return sql;
 }
 
 /**
@@ -213,7 +260,7 @@ async function readRows(
   session: Session,
   sql: string,
   limits: Limits,
-  masked: (column: string) => boolean,
+  masked: Masked,
   rows = limits.rows,
 ) {
   const result = await runTimed(session, sql, limits, rows);
@@ -257,7 +304,7 @@ async function runTimed(
 function rowsWithin(
   result: Extract<StatementResult, { columns: unknown }>,
   limits: Limits,
-  masked: (column: string) => boolean,
+  masked: Masked,
 ) {
   const columns = result.columns.map(({ name }) => name);
   const kept: Value[][] = [];
@@ -389,9 +436,11 @@ const sqlInput = z
 
 /** Runs the read `sql` for `query` and `run_saved_query`: read checks, masking and limits. */
 const runRead = (context: ToolContext, args: Named & { sql: string; limit?: number | undefined }) =>
-  connected(context, args, READS, (session, engine, masked) => {
-    const sql = readStatement(engine, args.sql);
-    return readRows(session, sql, context.limits, unmasked(engine, sql, masked), args.limit);
+  connected(context, args, READS, async (session, engine, masked) => {
+    assertRead(engine, args.sql);
+    const { outputs, rows } = unmasked(engine, args.sql, masked);
+    await refuseMaskedRows(session, rows, masked);
+    return readRows(session, args.sql, context.limits, outputs, args.limit);
   });
 
 const query = tool({
@@ -436,9 +485,9 @@ const explain = tool({
   output: { plan: z.array(planNode) },
   run: (context, args) =>
     connected(context, args, READS, async (session, engine, masked) => {
-      const sql = readStatement(engine, args.sql);
-      unmasked(engine, sql, masked);
-      return { plan: await session.explain(sql) };
+      assertRead(engine, args.sql);
+      await refuseMaskedRows(session, unmasked(engine, args.sql, masked).rows, masked);
+      return { plan: await session.explain(args.sql) };
     }),
 });
 
@@ -447,40 +496,51 @@ const WRITES: AiAccess = 'read-write';
 
 /**
  * Lets a write through, or throws why not: it takes Read-write AI access, a Connection that is not a Read-only
- * connection, and the user's yes when the Connection asks before writes (or `always`). Checked in that order, so
- * the user is asked only for what may run. Answers the Connection.
+ * connection, and the user's yes when the Connection asks before writes, or always for a request allowed
+ * `onlyOnce`. Checked in that order, so the user is asked only for what may run. Answers the Connection.
  */
 export async function writeAllowed(
   context: ToolContext,
   named: Named,
   call: Call,
-  request: Pick<ApprovalRequest, 'action' | 'details'>,
-  { always = false }: { always?: boolean } = {},
+  request: Pick<ApprovalRequest, 'action' | 'details' | 'onlyOnce'>,
 ): Promise<AiConnection> {
   const found = allowed(context, named, WRITES);
   if (found.readOnly) {
     throw blocked(`The connection ${found.id} is a Read-only connection: no write is let through.`);
   }
-  if (found.askBeforeWrites || always) await context.approve({ client: call.client, connection: found, ...request });
+  if (found.askBeforeWrites || request.onlyOnce) {
+    await context.approve({ client: call.client, connection: found, ...request });
+  }
   return found;
 }
 
 /**
- * Runs `sql`, one statement that may write, for `execute` and `run_saved_query`: write checks, then the user's yes
- * to `action` when the Connection asks before writes.
+ * Runs `sql`, one statement that may write, for `execute` and `run_saved_query`: write and masking checks, then the
+ * user's yes to `action` when the Connection asks before writes.
  */
 async function runWrite(context: ToolContext, args: Named & { sql: string }, call: Call, action: string) {
-  const { engine } = allowed(context, args, WRITES);
-  if (splitStatements(engine, args.sql).length !== 1) throw blocked('One statement at a time');
-  const found = await writeAllowed(context, args, call, { action, details: args.sql });
-  const ref = { id: found.id, ...(found.project !== undefined && { project: found.project }) };
+  const connection = allowed(context, args, WRITES);
+  const { engine } = connection;
+  const kind = statementKind(engine, args.sql);
+  if (kind === 'not-one') throw blocked('One statement at a time');
+  const masked = maskedBy(connection);
+  const reads = kind === 'read';
+  // A read keeps to a read's rules; anything else may name a masked column only as what it assigns to.
+  const { outputs, rows } = reads
+    ? unmasked(engine, args.sql, masked)
+    : { outputs: masked, rows: unmaskedWrite(engine, args.sql, masked) };
+  const ref = { id: connection.id, ...(connection.project !== undefined && { project: connection.project }) };
+  if (masked !== NOTHING_MASKED && rows.length > 0) {
+    await context.session(ref, (session) => refuseMaskedRows(session, rows, masked));
+  }
+  await writeAllowed(context, args, call, { action, details: args.sql });
   return context.session(
     ref,
     async (session) => {
-      const reads = classify(engine, args.sql) === 'read';
       const result = await runTimed(session, args.sql, context.limits, reads ? context.limits.rows : undefined);
       // Rows it answers (RETURNING) are masked by column name, as a read's.
-      if ('columns' in result) return rowsWithin(result, context.limits, maskedBy(found));
+      if ('columns' in result) return rowsWithin(result, context.limits, outputs);
       return result.affected === undefined ? {} : { affected: result.affected };
     },
     { writable: true },
@@ -493,7 +553,8 @@ const execute = tool({
   description:
     'Runs one statement that may write or change the schema (INSERT, UPDATE, DELETE, CREATE, ...). Takes ' +
     'read-write access, on a connection that is not read-only. Unless the user turned it off, they are asked ' +
-    'first in a dialog and may deny it; a write not answered in time is denied. Answers how many rows it ' +
+    'first in a dialog and may deny it; a write not answered in time is denied. A masked column may only be ' +
+    'assigned to (SET, the column list of INSERT), never read, compared or returned. Answers how many rows it ' +
     'changed, or its rows, within the limits.',
   kind: 'write',
   input: {
@@ -646,7 +707,7 @@ const proposeMigration = tool({
   description:
     "Writes a change to a table's columns and indexes as a Migration file in the connection's Project, in the " +
     `Project's format (${FILE_FORMATS.map(({ label }) => label).join(', ')}: the one its last Migration was made ` +
-    'in). The user is always shown the file first and may deny it. The Migration is never run: the database is ' +
+    'in, else the only one set up for it, else plain SQL). The user is shown every file first and may deny it. The Migration is never run: the database is ' +
     'not changed. Takes read-write access, on a connection of a Project that is not read-only.',
   kind: 'write',
   input: {
@@ -691,7 +752,8 @@ const proposeMigration = tool({
     const text = generator.text({ statements, change, now });
     if (typeof text !== 'string') throw new Error(text.problem);
     const details = `${shown.relative}\n\n${text}`;
-    await writeAllowed(context, args, call, { action: 'Write this Migration', details }, { always: true });
+    // Every Migration file is seen before it is written, whatever the Connection's "Ask before writes" says.
+    await writeAllowed(context, args, call, { action: 'Write this Migration', details, onlyOnce: true });
     const written = writeSqlFile(generator, project, { ...request, create: true }, now);
     if (!written.created) throw new Error(`${written.relative} is there already; nothing was written`);
     return { file: written.relative!, format, statements };
