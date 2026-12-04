@@ -4,6 +4,8 @@ import {
   API_PATHS,
   type AiAccess,
   type AiAccessChange,
+  type AiActivityList,
+  type AiCallStatus,
   type AiConnection,
   type AiConnectionList,
   type AiTool,
@@ -23,14 +25,29 @@ const ACCESS_NAMES: Record<AiAccess, string> = {
 
 const keyOf = ({ id, project }: AiConnection) => JSON.stringify([id, project]);
 
-/** The design's "MCP server" settings: the AI access of each Connection, and the tool switches. */
+/** The `tag` look of each status. */
+const STATUS_TAGS: Record<AiCallStatus, string> = {
+  ok: '',
+  failed: 'danger',
+  blocked: 'danger',
+  denied: 'danger',
+};
+
+const timeOf = (at: string) => new Date(at).toLocaleString(undefined, { dateStyle: 'short', timeStyle: 'medium' });
+
+/** The design's "MCP server" settings: the AI access of each Connection, the tool switches and AI activity. */
 export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
   const [list, setList] = useState<AiConnectionList>();
+  const [activity, setActivity] = useState<AiActivityList>();
   const [error, setError] = useState('');
 
   useEffect(() => {
     fetchJson(API_PATHS.aiAccess).then(
       (answer) => setList(answer as AiConnectionList),
+      (reason) => setError(errorText(reason)),
+    );
+    fetchJson(API_PATHS.aiActivity).then(
+      (answer) => setActivity(answer as AiActivityList),
       (reason) => setError(errorText(reason)),
     );
   }, [fetchJson]);
@@ -118,6 +135,55 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
         ))}
       </section>
       <McpTools fetchJson={fetchJson} />
+      <section className="flex flex-col gap-3" aria-labelledby="mcp-activity">
+        <h2 id="mcp-activity" className="h m-0 text-[21px]">
+          Activity log
+        </h2>
+        <div className="card overflow-auto">
+          <table className="tbl" aria-labelledby="mcp-activity">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Client</th>
+                <th>Tool</th>
+                <th>Connection</th>
+                <th>Arguments</th>
+                <th className="text-right">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {activity?.entries.map((entry) => (
+                <tr key={entry.id} className="cursor-default">
+                  <td className="mono muted text-[11.5px] whitespace-nowrap">{timeOf(entry.at)}</td>
+                  <td className="whitespace-nowrap">{entry.client}</td>
+                  <td className="mono text-[11.5px] text-accent-800">{entry.tool}</td>
+                  <td className="whitespace-nowrap">{entry.connectionName ?? entry.connection?.id ?? '—'}</td>
+                  <td
+                    className="mono max-w-[300px] overflow-hidden text-[11.5px] text-ellipsis whitespace-nowrap"
+                    title={entry.arguments}
+                  >
+                    {entry.arguments === '{}' ? '' : entry.arguments}
+                  </td>
+                  <td className="text-right whitespace-nowrap">
+                    <span className={`tag ${STATUS_TAGS[entry.status]}`} title={entry.result}>
+                      {entry.status === 'ok' ? entry.result : entry.status}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          {activity?.entries.length === 0 && <p className="help m-0 p-3.5">No AI client has made a call yet.</p>}
+        </div>
+        <span className="help">
+          Every call AI clients made or attempted, the newest first. Passwords are left out, as in the history.
+        </span>
+        {activity?.problem && (
+          <p role="status" className="help m-0">
+            {activity.problem}
+          </p>
+        )}
+      </section>
       <McpInstall fetchJson={fetchJson} />
     </>
   );

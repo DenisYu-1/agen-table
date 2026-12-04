@@ -2,10 +2,18 @@ import { join } from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { ListToolsRequestSchema, type Tool as ToolDefinition } from '@modelcontextprotocol/sdk/types.js';
+import {
+  CallToolRequestSchema,
+  type CallToolRequest,
+  type CallToolResult,
+  type RequestId,
+  ListToolsRequestSchema,
+  type Tool as ToolDefinition,
+} from '@modelcontextprotocol/sdk/types.js';
 import { z, type ZodRawShape } from 'zod';
 import product from '../../../../package.json' with { type: 'json' };
-import type { ConnectQuestions } from '@agentable/shared';
+import type { AiCallStatus, ConnectQuestions } from '@agentable/shared';
+import { aiActivityIn, type AiCall } from '../aiActivity.ts';
 import { aiConnections, aiSettingsFile } from '../aiSettings.ts';
 import { allowedFilesIn } from '../allowedFiles.ts';
 import { connectionsFile } from '../connections.ts';
@@ -15,7 +23,7 @@ import { passwordsIn } from '../passwords.ts';
 import { projectsIn } from '../projects.ts';
 import { keychainSecrets, type SecretStore } from '../secrets.ts';
 import { KEYCHAIN_PREFIX } from '../stores.ts';
-import { TOOLS, type Tool, type ToolContext } from './tools.ts';
+import { RefusedCall, TOOLS, blocked, type Tool, type ToolContext } from './tools.ts';
 
 const annotationsOf = (tool: Tool) => ({ readOnlyHint: tool.kind === 'read', openWorldHint: false });
 
@@ -23,12 +31,18 @@ const jsonSchema = (shape: ZodRawShape, io: 'input' | 'output') =>
   z.toJSONSchema(z.object(shape), { target: 'draft-7', io }) as ToolDefinition['inputSchema'];
 
 /**
- * An MCP server offering `TOOLS`, not yet connected to a transport. A tool turned off in Settings is not listed,
- * and a call to it is refused; both are read afresh, so a switch counts at once.
+ * An MCP server offering `tools`, not yet connected to a transport. A tool turned off in Settings is not listed,
+ * and a call to it is refused; both are read afresh, so a switch counts at once. Every call goes into AI activity.
  */
-export function createMcpServer(context: ToolContext): McpServer {
+export function createMcpServer(context: ToolContext, tools: readonly Tool[] = TOOLS): McpServer {
   const server = new McpServer({ name: 'agentable', title: 'Agentable', version: product.version });
-  for (const tool of TOOLS) {
+  const refusals = new Map<RequestId, RefusedCall['status']>();
+  recordCalls(server, context, (requestId) => {
+    const refusal = refusals.get(requestId);
+    refusals.delete(requestId);
+    return refusal;
+  });
+  for (const tool of tools) {
     server.registerTool(
       tool.name,
       {
@@ -38,19 +52,23 @@ export function createMcpServer(context: ToolContext): McpServer {
         outputSchema: tool.output,
         annotations: annotationsOf(tool),
       },
-      async (args: Record<string, unknown>) => {
-        if (!context.toolOn(tool.name)) {
-          const text = `The tool ${tool.name} is turned off in Agentable's Settings (AI > MCP server > Tools).`;
-          return { isError: true, content: [{ type: 'text' as const, text }] };
+      async (args: Record<string, unknown>, extra) => {
+        try {
+          if (!context.toolOn(tool.name)) {
+            throw blocked(`The tool ${tool.name} is turned off in Agentable's Settings (AI > MCP server > Tools).`);
+          }
+          const result = await tool.run(context, args);
+          return { structuredContent: result, content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
+        } catch (error) {
+          if (error instanceof RefusedCall) refusals.set(extra.requestId, error.status);
+          throw error;
         }
-        const result = await tool.run(context, args);
-        return { structuredContent: result, content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
       },
     );
   }
   // In place of the SDK's list (the same definitions), which cannot ask Settings which tools are on.
   server.server.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: TOOLS.filter((tool) => context.toolOn(tool.name)).map(
+    tools: tools.filter((tool) => context.toolOn(tool.name)).map(
       (tool): ToolDefinition => ({
         name: tool.name,
         title: tool.title,
@@ -63,6 +81,74 @@ export function createMcpServer(context: ToolContext): McpServer {
     ),
   }));
   return server;
+}
+
+/** `3 rows`, `1 connection`: the first list of a result, counted. */
+function summaryOf(result: CallToolResult): string {
+  if (result.isError) {
+    return result.content.map((part) => (part.type === 'text' ? part.text : '')).join(' ').trim();
+  }
+  for (const [key, value] of Object.entries(result.structuredContent ?? {})) {
+    if (Array.isArray(value)) return `${value.length} ${value.length === 1 ? key.replace(/s$/, '') : key}`;
+  }
+  return 'ok';
+}
+
+/**
+ * Records every `tools/call` request, whatever becomes of it: run, refused by a tool (`refusalOf`), or turned
+ * away by the SDK (no such tool, arguments that do not fit). Wraps the handler `McpServer` installs, which it
+ * keeps to itself.
+ */
+function recordCalls(
+  server: McpServer,
+  context: ToolContext,
+  refusalOf: (requestId: RequestId) => RefusedCall['status'] | undefined,
+) {
+  const low = server.server;
+  const install = low.setRequestHandler.bind(low);
+  type Handler = (request: CallToolRequest, extra: { requestId: RequestId }) => Promise<CallToolResult>;
+  const recorded =
+    (handler: Handler): Handler =>
+    async (request, extra) => {
+      const started = performance.now();
+      const { name, arguments: args = {} } = request.params;
+      const record = (status: AiCallStatus, result: string) =>
+        context.record({
+          client: low.getClientVersion()?.name ?? 'unknown',
+          tool: name,
+          arguments: args,
+          connection: connectionIn(context, args),
+          status,
+          result,
+          ms: Math.round(performance.now() - started),
+        });
+      try {
+        const result = await handler(request, extra);
+        const refusal = refusalOf(extra.requestId);
+        record(result.isError ? (refusal ?? 'failed') : 'ok', summaryOf(result));
+        return result;
+      } catch (error) {
+        refusalOf(extra.requestId);
+        record('failed', (error as Error).message);
+        throw error;
+      }
+    };
+  low.setRequestHandler = ((schema: Parameters<typeof install>[0], handler: Handler) =>
+    install(schema, schema === CallToolRequestSchema ? recorded(handler) : handler)) as typeof low.setRequestHandler;
+}
+
+/** The Connection that arguments name as `connection` (its id) and `project`, as it is now. */
+function connectionIn(context: ToolContext, args: Record<string, unknown>): AiCall['connection'] {
+  const { connection: id, project } = args;
+  if (typeof id !== 'string') return undefined;
+  const ref = { id, ...(typeof project === 'string' && { project }) };
+  let found;
+  try {
+    found = context.connections().connections.find((each) => each.id === id && each.project === ref.project);
+  } catch {
+    // Kept without its name.
+  }
+  return { ref, ...(found && { name: found.name, engine: found.engine }) };
 }
 
 export interface McpOptions {
@@ -83,6 +169,7 @@ export function storeContext({ dataDir, homeDir, store, secrets }: McpOptions): 
   const personal = connectionsFile(join(dataDir, 'connections.json'));
   const projects = projectsIn(dataDir, homeDir, store.projectFolder);
   const settings = aiSettingsFile(dataDir);
+  const activity = aiActivityIn(dataDir);
   const sessions = sessionsFor({
     fileOf: (project) => (project === undefined ? personal : projects.file(project)),
     passwords: passwordsIn(secrets ?? keychainSecrets(`${KEYCHAIN_PREFIX}${store.id}`)),
@@ -92,6 +179,7 @@ export function storeContext({ dataDir, homeDir, store, secrets }: McpOptions): 
     signal: new AbortController().signal,
   });
   return {
+    record: activity.record,
     toolOn: (name) => settings.toolOn(name),
     async session(ref, use) {
       const opened = await sessions.open(ref);
