@@ -7,6 +7,7 @@ import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import type { SqlFileResult, SqlFileSettings } from '@agentable/shared/sqlFile';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
+import { sqlFileSettingsIn } from '../src/schemaFile.ts';
 
 describe('the plain SQL file route', () => {
   let root: string;
@@ -169,5 +170,42 @@ describe('the plain SQL file route', () => {
   it('refuses a body without statements', async () => {
     expect((await ask({ statements: [] })).body.problem).toMatch(/no changes/i);
     expect((await ask({ statements: { not: 'a list' } as never })).status).toBe(400);
+  });
+});
+
+describe("a Project's Migration format", () => {
+  let root: string;
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), 'agentable-sql-files-'));
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  const settingsOf = (data: unknown) => {
+    const path = join(root, 'sql-files.json');
+    writeFileSync(path, JSON.stringify(data));
+    return sqlFileSettingsIn(path);
+  };
+  const folder = { folder: 'database/migrations', pattern: '{timestamp}_{name}.php' };
+
+  it('is the one its last file was made in', () => {
+    const settings = settingsOf({
+      version: 1,
+      projects: { '/a': folder, '/a\0laravel': folder },
+      formats: { '/a': 'doctrine' },
+    });
+    expect(settings.format('/a')).toBe('doctrine');
+  });
+
+  it('is, before any file is made, the only format with a folder set for the Project', () => {
+    const settings = settingsOf({ version: 1, projects: { '/a\0laravel': folder, '/b': folder, '/c\0doctrine': folder } });
+    expect(settings.format('/a')).toBe('laravel');
+    expect(settings.format('/b')).toBe('sql');
+    expect(settings.format('/c')).toBe('doctrine');
+  });
+
+  it('is plain SQL with no folder set, or with folders set for several formats', () => {
+    const settings = settingsOf({ version: 1, projects: { '/a\0laravel': folder, '/a\0doctrine': folder } });
+    expect(settings.format('/a')).toBe('sql');
+    expect(settings.format('/none')).toBe('sql');
   });
 });

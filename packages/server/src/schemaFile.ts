@@ -26,9 +26,20 @@ import type { projectsIn } from './projects.ts';
 /** Every format, by its id in `FILE_FORMATS`; a format missing here does not compile. */
 export const GENERATORS: Record<FileFormat, FileGenerator> = { sql: plainSql, laravel, doctrine };
 
-/** What each Project's user chose, in the data folder: it names a place to write to, so no shared file holds it. */
+/** The file of `sqlFileSettingsIn`, in the data folder. */
+export const SQL_FILES = 'sql-files.json';
+
+/**
+ * What each Project's user chose, in the data folder: it names a place to write to, so no shared file holds it.
+ * Besides a folder and pattern for each format, the format the Project's last file was made in: the Project's
+ * generator, which an AI client's proposed Migration is written with.
+ */
 export function sqlFileSettingsIn(path: string) {
-  const file = versionedFile<{ version: number; projects: Record<string, SqlFileSettings> }>(
+  const file = versionedFile<{
+    version: number;
+    projects: Record<string, SqlFileSettings>;
+    formats?: Record<string, FileFormat>;
+  }>(
     path,
     () => ({ version: 1, projects: {} }),
     ({ projects }) =>
@@ -43,7 +54,22 @@ export function sqlFileSettingsIn(path: string) {
       file.read().projects[keyOf(project, format)] ?? GENERATORS[format].defaults,
     set(project: string, { folder, pattern }: SqlFileSettings, format: FileFormat = DEFAULT_FORMAT) {
       const data = file.read();
-      file.write({ ...data, projects: { ...data.projects, [keyOf(project, format)]: { folder, pattern } } });
+      file.write({
+        ...data,
+        projects: { ...data.projects, [keyOf(project, format)]: { folder, pattern } },
+        formats: { ...data.formats, [project]: format },
+      });
+    },
+    /**
+     * The format the Project's last file was made in; before one is made, the only format that has a folder set
+     * for the Project; else plain SQL.
+     */
+    format(project: string): FileFormat {
+      const data = file.read();
+      const last = data.formats?.[project];
+      if (last !== undefined && last in GENERATORS) return last;
+      const set = FILE_FORMATS.filter(({ id }) => keyOf(project, id) in data.projects);
+      return set.length === 1 ? set[0]!.id : DEFAULT_FORMAT;
     },
   };
 }

@@ -9,5 +9,5 @@
     "jsx": "react-jsx",
     "types": ["node", "vite/client"]
   },
-  "files": ["packages/shared/src/index.ts", "packages/server/src/index.ts", "packages/app/src/index.ts"]
+  "files": ["packages/shared/src/index.ts", "packages/shared/src/sqlFile.ts", "packages/server/src/index.ts", "packages/app/src/index.ts"]
 }

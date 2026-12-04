@@ -90,6 +90,7 @@ export function Agentable({ fetchJson, pickFile, pickFolder, onTransactions, the
           />
         ) : page === 'settings' ? (
           <SettingsPage
+            fetchJson={fetchJson}
             theme={theme}
             error={error}
             onTheme={choose}

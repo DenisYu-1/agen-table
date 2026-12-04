@@ -7,7 +7,16 @@ import {
   LAYOUTS,
   THEMES,
   TOKEN_HEADER,
+  type AiAccessChange,
+  type AiMaskingChange,
+  type AiClientInstall,
+  type AiConnection,
+  type AiConnectionList,
+  type AiTool,
+  type AiToolChange,
+  type AiToolList,
   type AppInfo,
+  type McpCommand,
   type ConnectAnswers,
   type Connection,
   type ConnectionList,
@@ -22,8 +31,11 @@ import {
 } from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
-import { allowedFilesIn } from './allowedFiles.ts';
-import { connectionsFile, inputOf } from './connections.ts';
+import { aiActivityIn, aiActivityRoutes } from './aiActivity.ts';
+import { aiConnectionOf, aiConnections, aiSettingsFile } from './aiSettings.ts';
+import { TOOLS } from './mcp/tools.ts';
+import { aiClients } from './mcp/install.ts';
+import { inputOf } from './connections.ts';
 import { consoleRoutes } from './consoles.ts';
 import { crossCheckRoutes } from './crossCheck.ts';
 import { explorerRoutes } from './explorer.ts';
@@ -36,12 +48,11 @@ import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
 import { openConsoleRoutes } from './openConsoles.ts';
 import { scanPhpStorm } from './phpstormImport.ts';
-import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
-import { projectsIn } from './projects.ts';
+import { storeFilesIn } from './storeFiles.ts';
 import { schemaRoutes } from './schemaApply.ts';
 import { migrationRunRoutes } from './migrationRun.ts';
-import { schemaFileRoutes } from './schemaFile.ts';
+import { SQL_FILES, schemaFileRoutes } from './schemaFile.ts';
 import { savedQueryRoutes } from './savedQueries.ts';
 import { sessionsFor } from './openSession.ts';
 import { openSample } from './sample.ts';
@@ -52,6 +63,7 @@ import { isFolderName, KEYCHAIN_PREFIX, realPath, storesFile } from './stores.ts
 import { testConnection } from './testConnection.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
+export { serveMcp, type Approval, type ApprovalRequest, type Approver, type McpOptions } from './mcp/server.ts';
 
 /** A new random `token` for `createHandler`; whoever starts the server makes one for each launch. */
 export const launchToken = (): string => randomBytes(32).toString('base64url');
@@ -80,6 +92,11 @@ export interface HandlerOptions {
    * the API, is the host's job.
    */
   origin?: string;
+  /**
+   * How an AI client starts this install's MCP server (`agentable --mcp`, by absolute path), which Settings add
+   * to AI clients' configs. Left out, none can be added.
+   */
+  mcpCommand?: McpCommand;
 }
 
 export interface StoreIdentity {
@@ -105,7 +122,7 @@ const API_PREFIX = '/api/';
 const isOrigin = (value: string) => URL.canParse(value) && new URL(value).origin === value;
 
 export function createHandler(options: HandlerOptions): Handler {
-  const { token, dataDir, homeDir, store, secrets, keychain = keychainSecrets, origin: allowed } = options;
+  const { token, dataDir, homeDir, store, secrets, keychain = keychainSecrets, origin: allowed, mcpCommand } = options;
   const required = {
     token,
     dataDir,
@@ -163,14 +180,12 @@ export function createHandler(options: HandlerOptions): Handler {
   app.put<{ Body: HomeChange }>(API_PATHS.home, { schema: { body: homeChange } }, async (req) =>
     home.change(req.body),
   );
-  const personal = connectionsFile(join(dataDir, 'connections.json'));
-  const projects = projectsIn(dataDir, homeDir, store.projectFolder);
+  const files = storeFilesIn(dataDir, homeDir, store.projectFolder);
+  const { personal, projects, fileOf, knownHosts, allowedFiles } = files;
   // The body is checked by the file's own schema, which the files read from disk go through as well.
   const withBody = { schema: { body: { type: 'object' } } };
   const one = `${API_PATHS.connections}/:id`;
   type One = { Params: { id: string }; Querystring: { project?: string } };
-  /** The file a request means: a Project's, or with none named the Personal one. */
-  const fileOf = (project: unknown) => (project === undefined ? personal : projects.file(project));
   /** What is wrong with one file is reported beside the rest, not instead of it. */
   const read = <T>(list: () => T[]): { found: T[]; problem?: string } => {
     try {
@@ -192,6 +207,44 @@ export function createHandler(options: HandlerOptions): Handler {
       ...(opened.problem && { projectsProblem: opened.problem }),
     };
   });
+  const ai = aiSettingsFile(dataDir);
+  const aiList = (): AiConnectionList => aiConnections(files.connections, ai);
+  app.get(API_PATHS.aiAccess, async () => aiList());
+  /** Changes what is decided for a Connection that is there (nothing made up is written), and answers it. */
+  const aiChange = <Change extends ConnectionRef>(change: Change, apply: (change: Change) => void): AiConnection => {
+    const { id, project } = change;
+    fileOf(project).entry(id);
+    apply(change);
+    const changed = aiConnectionOf(aiList(), { id, project });
+    if (!changed) throw httpError(404, 'There is no such connection; it may have been deleted');
+    return changed;
+  };
+  app.put<{ Body: AiAccessChange }>(API_PATHS.aiAccess, withBody, async (req) =>
+    aiChange(req.body, (change) => ai.change(change, aiConnectionOf(aiList(), change)?.tier)),
+  );
+  app.put<{ Body: AiMaskingChange }>(API_PATHS.aiMasking, withBody, async (req) => aiChange(req.body, ai.mask));
+  const aiTool = ({ name, title, description, kind }: (typeof TOOLS)[number]): AiTool => ({
+    name,
+    title,
+    description,
+    kind,
+    on: ai.toolOn(name),
+  });
+  app.get(API_PATHS.aiTools, async (): Promise<AiToolList> => ({ tools: TOOLS.map(aiTool) }));
+  app.put<{ Body: AiToolChange }>(API_PATHS.aiTools, withBody, async (req): Promise<AiTool> => {
+    const tool = TOOLS.find((each) => each.name === req.body.name);
+    if (!tool) throw httpError(404, 'There is no such tool');
+    ai.turnTool(tool.name, req.body.on);
+    return aiTool(tool);
+  });
+  const clients = aiClients(homeDir, store.id, mcpCommand);
+  app.get(API_PATHS.aiClients, async () => clients.list());
+  app.post<{ Body: AiClientInstall }>(
+    API_PATHS.aiClients,
+    { schema: { body: { type: 'object', required: ['client'], properties: { client: text } } } },
+    async (req) => clients.install(req.body.client),
+  );
+  aiActivityRoutes(app, aiActivityIn(dataDir));
   const service = `${KEYCHAIN_PREFIX}${store.id}`;
   const own = {
     id: store.id,
@@ -285,6 +338,7 @@ export function createHandler(options: HandlerOptions): Handler {
     const moved = fileOf(to).adopt(source.entry(id), req.body);
     source.remove(id);
     home.moved({ id, project: from }, to as string | undefined);
+    ai.moved({ id, project: from }, to as string | undefined);
     return keepSecrets(moved, to, given, before);
   });
   app.delete<One>(one, async (req) => {
@@ -301,8 +355,6 @@ export function createHandler(options: HandlerOptions): Handler {
     return { ...copy, ...outcome(await inTurn(copies)) };
   });
   savedQueryRoutes(app, { dataDir, projects, projectFolder: store.projectFolder });
-  const knownHosts = knownHostsFile(join(dataDir, 'known-hosts.json'));
-  const allowedFiles = allowedFilesIn(join(dataDir, 'allowed-files.json'));
   crossCheckRoutes(app, API_PATHS.crossCheck, {
     own,
     dataDir,
@@ -341,7 +393,7 @@ export function createHandler(options: HandlerOptions): Handler {
   exportRoutes(app, homeDir, sessionOf);
   changeRoutes(app, sessionOf);
   schemaRoutes(app, sessionOf);
-  schemaFileRoutes(app, { settingsFile: join(dataDir, 'sql-files.json'), projects });
+  schemaFileRoutes(app, { settingsFile: join(dataDir, SQL_FILES), projects });
   migrationRunRoutes(app, { commandsFile: join(dataDir, 'run-commands.json'), projects, connectionOf });
   const history = historyIn(dataDir);
   historyRoutes(app, history);

@@ -144,8 +144,9 @@ interface Deps {
   projectFolder: string;
 }
 
-export function savedQueryRoutes(app: FastifyInstance, { dataDir, projects, projectFolder }: Deps) {
-  /** The folder a request means: an opened Project's, or with none named the user's own. */
+/** The Saved queries of this install: the user's own, and each opened Project's. */
+export function savedQueriesIn({ dataDir, projects, projectFolder }: Deps) {
+  /** The folder a Saved query is in: an opened Project's, or with none named the user's own. */
   function folderOf(project: unknown) {
     if (project === undefined) return queriesFolder(dataDir, ['queries'], false);
     // Refuses a Project that is not open.
@@ -153,25 +154,34 @@ export function savedQueryRoutes(app: FastifyInstance, { dataDir, projects, proj
     return queriesFolder(project as string, [projectFolder, 'queries'], true);
   }
 
-  function list(): SavedQueryList {
-    const queries: SavedQuerySummary[] = [];
-    const problems: string[] = [];
-    const attempt = (run: () => void) => {
-      try {
-        run();
-      } catch (error) {
-        problems.push((error as Error).message);
-      }
-    };
-    const add = (project?: string) =>
-      attempt(() => {
-        const found = folderOf(project).list();
-        queries.push(...found.map(({ name, sql }) => ({ name, ...(project !== undefined && { project }), sql })));
-      });
-    add();
-    attempt(() => projects.list().forEach(add));
-    return { queries, problems };
-  }
+  return {
+    folderOf,
+    list(): SavedQueryList {
+      const queries: SavedQuerySummary[] = [];
+      const problems: string[] = [];
+      const attempt = (run: () => void) => {
+        try {
+          run();
+        } catch (error) {
+          problems.push((error as Error).message);
+        }
+      };
+      const add = (project?: string) =>
+        attempt(() => {
+          const found = folderOf(project).list();
+          queries.push(...found.map(({ name, sql }) => ({ name, ...(project !== undefined && { project }), sql })));
+        });
+      add();
+      attempt(() => projects.list().forEach(add));
+      return { queries, problems };
+    },
+    /** The query's text, or undefined when there is no such query. */
+    read: ({ name, project }: SavedQueryRef): string | undefined => folderOf(project).read(name),
+  };
+}
+
+export function savedQueryRoutes(app: FastifyInstance, deps: Deps) {
+  const { folderOf, list } = savedQueriesIn(deps);
 
   app.get<{ Querystring: Partial<SavedQueryRef> }>(
     API_PATHS.savedQueries,
