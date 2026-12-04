@@ -1,0 +1,148 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { API_PATHS, TOKEN_HEADER, type AiConnectionList } from '@agentable/shared';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
+
+const repo = join(import.meta.dirname, '../../..');
+const store = { id: 'test', label: 'Test', projectFolder: '.test' };
+
+describe('agentable --mcp', () => {
+  let root: string;
+  let dataDir: string;
+  let project: string;
+  let api: (path: string, init?: { method: string; body: unknown }) => Promise<Response>;
+  let handler: Handler;
+  let server: Server;
+  let client: Client | undefined;
+
+  beforeEach(async () => {
+    root = mkdtempSync(join(tmpdir(), 'agentable-mcp-'));
+    dataDir = join(root, 'data');
+    project = join(root, 'shop');
+    mkdirSync(project);
+    handler = createHandler({ token: 'secret', dataDir, homeDir: root, store, secrets: memorySecrets() });
+    server = createServer((req, res) => handler(req, res));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    api = (path, init) =>
+      fetch(`${base}${path}`, {
+        method: init?.method ?? 'GET',
+        headers: { [TOKEN_HEADER]: 'secret', 'content-type': 'application/json' },
+        ...(init && { body: JSON.stringify(init.body) }),
+      });
+  });
+
+  afterEach(async () => {
+    await client?.close();
+    client = undefined;
+    server.close();
+    await handler.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const create = async (body: Record<string, unknown>) => {
+    const res = await api(API_PATHS.connections, { method: 'POST', body });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as { id: string }).id;
+  };
+  const mysqlServer = { engine: 'mysql', host: '127.0.0.1', port: 3306, user: 'app' };
+
+  /** An AI client: starts the MCP server on stdio, as Claude Code would start `agentable --mcp`. */
+  async function connect() {
+    client = new Client({ name: 'test-client', version: '1.0.0' });
+    await client.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: ['--import', 'tsx', join(import.meta.dirname, 'fixtures/mcpStdio.ts'), dataDir, root],
+        cwd: repo,
+        stderr: 'pipe',
+      }),
+    );
+    return client;
+  }
+
+  const listed = async (mcp: Client) => {
+    const result = await mcp.callTool({ name: 'list_connections', arguments: {} });
+    expect(result.isError).toBeFalsy();
+    return result.structuredContent;
+  };
+
+  it('lists the Connections AI clients may see, with the default of their Tier', async () => {
+    await create({ ...mysqlServer, name: 'shop_dev', password: 'dev-password' });
+    await create({ name: 'shop_test', engine: 'sqlite', file: join(root, 'test.db'), tier: 'test' });
+    await create({ ...mysqlServer, name: 'shop_staging', tier: 'staging', password: 'staging-password' });
+    await create({ ...mysqlServer, name: 'shop_prod', tier: 'production', password: 'prod-password' });
+
+    const mcp = await connect();
+    const { tools } = await mcp.listTools();
+    expect(tools.map((tool) => tool.name)).toContain('list_connections');
+    const output = await listed(mcp);
+    expect(output).toEqual({
+      connections: [
+        { id: expect.any(String), name: 'shop_dev', engine: 'mysql', tier: 'local', access: 'read-write' },
+        { id: expect.any(String), name: 'shop_test', engine: 'sqlite', tier: 'test', access: 'read-write' },
+        { id: expect.any(String), name: 'shop_staging', engine: 'mysql', tier: 'staging', access: 'read-only' },
+      ],
+    });
+    expect(JSON.stringify(output)).not.toMatch(/password/);
+  });
+
+  it('leaves out a Connection whose AI access was set to None, and lists one set above its default', async () => {
+    const dev = await create({ ...mysqlServer, name: 'shop_dev' });
+    const opened = await api(API_PATHS.projects, { method: 'POST', body: { path: project } });
+    expect(opened.status).toBe(200);
+    const prod = await create({ ...mysqlServer, name: 'shop_prod', tier: 'production', project });
+
+    for (const change of [
+      { id: dev, access: 'none' },
+      { id: prod, project, access: 'schema-only' },
+    ]) {
+      expect((await api(API_PATHS.aiAccess, { method: 'PUT', body: change })).status).toBe(200);
+    }
+
+    expect(await listed(await connect())).toEqual({
+      connections: [
+        { id: prod, project, name: 'shop_prod', engine: 'mysql', tier: 'production', access: 'schema-only' },
+      ],
+    });
+  });
+
+  describe('AI access in Settings', () => {
+    const accessOf = async () => ((await (await api(API_PATHS.aiAccess)).json()) as AiConnectionList).connections;
+
+    it('is kept by this install, apart from the Connections file, and follows a Connection moved into a Project', async () => {
+      const id = await create({ ...mysqlServer, name: 'shop_dev' });
+      expect((await api(API_PATHS.aiAccess, { method: 'PUT', body: { id, access: 'schema-only' } })).status).toBe(200);
+      expect(readFileSync(join(dataDir, 'connections.json'), 'utf8')).not.toMatch(/schema-only|access/);
+      expect(JSON.parse(readFileSync(join(dataDir, 'ai-settings.json'), 'utf8'))).toEqual({
+        version: 1,
+        connections: [{ id, access: 'schema-only' }],
+      });
+
+      await api(API_PATHS.projects, { method: 'POST', body: { path: project } });
+      const moved = await api(`${API_PATHS.connections}/${id}`, {
+        method: 'PUT',
+        body: { ...mysqlServer, name: 'shop_dev', project },
+      });
+      expect(moved.status).toBe(200);
+      expect(await accessOf()).toEqual([
+        { id, project, name: 'shop_dev', engine: 'mysql', tier: 'local', access: 'schema-only' },
+      ]);
+    });
+
+    it('refuses an access it does not know, and a Connection that is not there', async () => {
+      const id = await create({ ...mysqlServer, name: 'shop_dev' });
+      expect((await api(API_PATHS.aiAccess, { method: 'PUT', body: { id, access: 'everything' } })).status).toBe(400);
+      expect((await api(API_PATHS.aiAccess, { method: 'PUT', body: { id: 'gone', access: 'none' } })).status).toBe(404);
+      expect(await accessOf()).toEqual([
+        { id, name: 'shop_dev', engine: 'mysql', tier: 'local', access: 'read-write' },
+      ]);
+    });
+  });
+});

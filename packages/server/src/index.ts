@@ -7,6 +7,9 @@ import {
   LAYOUTS,
   THEMES,
   TOKEN_HEADER,
+  type AiAccessChange,
+  type AiConnection,
+  type AiConnectionList,
   type AppInfo,
   type ConnectAnswers,
   type Connection,
@@ -22,6 +25,7 @@ import {
 } from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
+import { aiConnections, aiSettingsFile } from './aiSettings.ts';
 import { allowedFilesIn } from './allowedFiles.ts';
 import { connectionsFile, inputOf } from './connections.ts';
 import { consoleRoutes } from './consoles.ts';
@@ -52,6 +56,7 @@ import { isFolderName, KEYCHAIN_PREFIX, realPath, storesFile } from './stores.ts
 import { testConnection } from './testConnection.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
+export { serveMcp, type McpOptions } from './mcp/server.ts';
 
 /** A new random `token` for `createHandler`; whoever starts the server makes one for each launch. */
 export const launchToken = (): string => randomBytes(32).toString('base64url');
@@ -192,6 +197,22 @@ export function createHandler(options: HandlerOptions): Handler {
       ...(opened.problem && { projectsProblem: opened.problem }),
     };
   });
+  const ai = aiSettingsFile(dataDir);
+  const aiList = (): AiConnectionList =>
+    aiConnections(
+      { personal: personal.list, projects: projects.list, project: (path) => projects.file(path).list() },
+      ai,
+    );
+  app.get(API_PATHS.aiAccess, async () => aiList());
+  app.put<{ Body: AiAccessChange }>(API_PATHS.aiAccess, withBody, async (req): Promise<AiConnection> => {
+    const { id, project } = req.body;
+    // Only a Connection that is there: nothing made up is written.
+    fileOf(project).entry(id);
+    ai.change(req.body);
+    const changed = aiList().connections.find((each) => each.id === id && each.project === project);
+    if (!changed) throw httpError(404, 'There is no such connection; it may have been deleted');
+    return changed;
+  });
   const service = `${KEYCHAIN_PREFIX}${store.id}`;
   const own = {
     id: store.id,
@@ -285,6 +306,7 @@ export function createHandler(options: HandlerOptions): Handler {
     const moved = fileOf(to).adopt(source.entry(id), req.body);
     source.remove(id);
     home.moved({ id, project: from }, to as string | undefined);
+    ai.moved({ id, project: from }, to as string | undefined);
     return keepSecrets(moved, to, given, before);
   });
   app.delete<One>(one, async (req) => {

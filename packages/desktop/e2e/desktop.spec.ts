@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import type { AddressInfo } from 'node:net';
@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { promisify } from 'node:util';
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { API_PATHS } from '@agentable/shared';
 import { _electron, test as base, expect, type ElectronApplication, type Page } from '@playwright/test';
 
@@ -354,4 +356,40 @@ test('closing the window quits the app and stops the server', async ({ desktop, 
 
   expect((await exited)[0]).toBe(0);
   await expect(fetch(origin)).rejects.toThrow();
+});
+
+test('agentable --mcp answers an AI client on stdio with no window, and lists no Connection set to None', async ({
+  homeDir,
+}) => {
+  const dataDir = join(homeDir, '.agentable');
+  mkdirSync(dataDir, { recursive: true });
+  const updatedAt = new Date().toISOString();
+  const server = { engine: 'mysql', host: '127.0.0.1', port: 3306, updatedAt };
+  writeFileSync(
+    join(dataDir, 'connections.json'),
+    JSON.stringify({
+      version: 1,
+      connections: [
+        { id: 'dev', name: 'shop_dev', ...server },
+        { id: 'hidden', name: 'shop_hidden', ...server },
+      ],
+    }),
+  );
+  writeFileSync(
+    join(dataDir, 'ai-settings.json'),
+    JSON.stringify({ version: 1, connections: [{ id: 'hidden', access: 'none' }] }),
+  );
+  const { executablePath, args, env } = launch(homeDir);
+  const client = new Client({ name: 'desktop-e2e', version: '1.0.0' });
+  await client.connect(
+    new StdioClientTransport({ command: executablePath, args: [...args, '--mcp'], env, stderr: 'pipe' }),
+  );
+  try {
+    const result = await client.callTool({ name: 'list_connections', arguments: {} });
+    expect(result.structuredContent).toEqual({
+      connections: [{ id: 'dev', name: 'shop_dev', engine: 'mysql', tier: 'local', access: 'read-write' }],
+    });
+  } finally {
+    await client.close();
+  }
 });

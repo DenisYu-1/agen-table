@@ -1,0 +1,41 @@
+import { readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { API_PATHS } from '@agentable/shared';
+import { button, expect, post, test } from './fixtures.ts';
+
+// The worker's server, and so its files, is shared by the tests it runs.
+test.beforeEach(({ server }) => {
+  for (const file of ['connections.json', 'ai-settings.json']) rmSync(join(server.dataDir, file), { force: true });
+});
+
+test('Settings show the AI access of each Connection, from its Tier until the user sets one', async ({
+  page,
+  request,
+  server,
+}) => {
+  const mysql = { engine: 'mysql', host: '127.0.0.1', port: 3306 };
+  await post(request, server, API_PATHS.connections, { ...mysql, name: 'shop_dev' });
+  await post(request, server, API_PATHS.connections, { ...mysql, name: 'shop_staging', tier: 'staging' });
+  await post(request, server, API_PATHS.connections, { ...mysql, name: 'shop_prod', tier: 'production' });
+
+  await page.goto(server.url);
+  await button(page, 'Settings').click();
+  await page.getByRole('button', { name: 'MCP server' }).click();
+  await expect(page.getByRole('heading', { name: 'MCP server', level: 1 })).toBeVisible();
+  const access = (name: string) => page.getByRole('combobox', { name: `AI access for ${name}` });
+  await expect(access('shop_dev')).toHaveValue('read-write');
+  await expect(access('shop_staging')).toHaveValue('read-only');
+  await expect(access('shop_prod')).toHaveValue('none');
+  const table = page.getByRole('table', { name: 'Access per connection' });
+  await expect(table.getByRole('row', { name: /shop_prod/ })).toContainText('Production');
+
+  const saved = page.waitForResponse((res) => res.request().method() === 'PUT');
+  await access('shop_dev').selectOption('Schema only');
+  expect((await saved).status()).toBe(200);
+  expect(readFileSync(join(server.dataDir, 'ai-settings.json'), 'utf8')).toContain('schema-only');
+
+  await page.reload();
+  await button(page, 'Settings').click();
+  await page.getByRole('button', { name: 'MCP server' }).click();
+  await expect(access('shop_dev')).toHaveValue('schema-only');
+});

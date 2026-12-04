@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { AGENTABLE_STORE } from '@agentable/shared';
 import { app, BrowserWindow, dialog, ipcMain, session, type OpenDialogOptions, type WebContents } from 'electron';
+import { serveMcp } from '@agentable/server';
 import { startAppServer } from './appServer.ts';
 
 /** The window shows the app and nothing else: no leaving its Origin, no further windows. */
@@ -37,7 +38,28 @@ function offerPickers(window: BrowserWindow, origin: string) {
   pick('pick-folder', ['openDirectory']);
 }
 
+/** This install's data folder. */
+function dataFolder() {
+  const homeDir = homedir();
+  const dataDir = join(homeDir, '.agentable');
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  return { homeDir, dataDir };
+}
+
+/**
+ * `agentable --mcp`, started by an AI client: the MCP server on stdio, with no window, beside the app if it is
+ * open (no single-instance lock), until the client closes stdin. Nothing else may go to stdout.
+ */
+async function mcp() {
+  app.dock?.hide();
+  // Chromium's own files apart from the window's, which an open app holds.
+  app.setPath('userData', join(app.getPath('userData'), 'mcp'));
+  await serveMcp({ ...dataFolder(), store: AGENTABLE_STORE });
+  app.exit(0);
+}
+
 async function main() {
+  if (process.argv.includes('--mcp')) return mcp();
   // One app per profile: two would write the same files in the data folder. The first one comes forward.
   if (!app.requestSingleInstanceLock()) return app.quit();
   app.on('second-instance', () => {
@@ -50,9 +72,7 @@ async function main() {
   await app.whenReady();
   refusePermissions();
 
-  const homeDir = homedir();
-  const dataDir = join(homeDir, '.agentable');
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const { homeDir, dataDir } = dataFolder();
   // The build puts the page next to this bundle (CommonJS, hence __dirname).
   const server = await startAppServer({ dataDir, homeDir, store: AGENTABLE_STORE, pageDir: join(__dirname, 'page') });
   app.once('will-quit', (event) => {

@@ -1,0 +1,102 @@
+import { join } from 'node:path';
+import {
+  AI_ACCESS,
+  AI_ACCESS_DEFAULTS,
+  type AiAccess,
+  type AiAccessChange,
+  type AiConnection,
+  type AiConnectionList,
+  type Connection,
+  type ConnectionRef,
+} from '@agentable/shared';
+import { httpError, versionedFile } from './jsonFile.ts';
+
+const VERSION = 1;
+
+/**
+ * What this install decided about AI for one Connection. Later per-Connection AI settings (ask before writes,
+ * masked columns) go here too.
+ */
+export type AiConnectionSettings = ConnectionRef & { access?: AiAccess };
+
+type Data = { version: number; connections: AiConnectionSettings[] };
+
+const same = (a: ConnectionRef, b: ConnectionRef) => a.id === b.id && a.project === b.project;
+
+/**
+ * `<dataDir>/ai-settings.json`: the AI settings of this install. Never part of a Connections file, so never part
+ * of the Cross-check (ADR 0002).
+ */
+export function aiSettingsFile(dataDir: string) {
+  const file = versionedFile<Data>(
+    join(dataDir, 'ai-settings.json'),
+    () => ({ version: VERSION, connections: [] }),
+    ({ connections }) => Array.isArray(connections),
+  );
+
+  return {
+    /** What was set for a Connection; nothing when nothing was. */
+    of: (ref: ConnectionRef): AiConnectionSettings | undefined =>
+      file.read().connections.find((entry) => same(entry, ref)),
+    change({ id, project, access }: AiAccessChange) {
+      if (typeof id !== 'string' || !id) throw httpError(400, 'id must be text');
+      if (project !== undefined && typeof project !== 'string') throw httpError(400, 'project must be text');
+      if (!AI_ACCESS.includes(access)) throw httpError(400, `access must be one of ${AI_ACCESS.join(', ')}`);
+      const data = file.read();
+      const ref = { id, ...(project !== undefined && { project }) };
+      const current = data.connections.find((entry) => same(entry, ref));
+      const next = { ...current, ...ref, access };
+      file.write({
+        ...data,
+        connections: current
+          ? data.connections.map((entry) => (entry === current ? next : entry))
+          : [...data.connections, next],
+      });
+    },
+    /** A Connection moved between a Project and this machine keeps what was decided for it. */
+    moved(from: ConnectionRef, project: string | undefined) {
+      const data = file.read();
+      const entry = data.connections.find((entry) => same(entry, from));
+      if (!entry) return;
+      const next: AiConnectionSettings = { ...entry, project };
+      if (project === undefined) delete next.project;
+      file.write({ ...data, connections: data.connections.map((each) => (each === entry ? next : each)) });
+    },
+  };
+}
+
+export type AiSettings = ReturnType<typeof aiSettingsFile>;
+
+/** Where the Store's Connections are read from. */
+export interface StoreConnections {
+  personal: () => Connection[];
+  projects: () => string[];
+  project: (path: string) => Connection[];
+}
+
+/**
+ * Every Connection of the Store with its AI access in effect. What cannot be read is a problem beside the rest.
+ * Only what is safe to show an AI client is taken from a Connection: no host, user, path or secret.
+ */
+export function aiConnections(store: StoreConnections, settings: AiSettings): AiConnectionList {
+  const problems: string[] = [];
+  const read = <T>(list: () => T[]): T[] => {
+    try {
+      return list();
+    } catch (error) {
+      problems.push((error as Error).message);
+      return [];
+    }
+  };
+  const entryOf = (connection: Connection, project?: string): AiConnection => {
+    const ref = { id: connection.id, ...(project !== undefined && { project }) };
+    const tier = connection.tier ?? 'local';
+    const access = settings.of(ref)?.access ?? AI_ACCESS_DEFAULTS[tier];
+    return { ...ref, name: connection.name, engine: connection.engine, tier, access };
+  };
+  const connections = [
+    ...read(store.personal).map((connection) => entryOf(connection)),
+    ...read(store.projects).flatMap((path) => read(() => store.project(path)).map((each) => entryOf(each, path))),
+  ];
+  return { connections, ...(problems.length > 0 && { problems }) };
+}

@@ -115,6 +115,11 @@ export const API_PATHS = {
    * `HistoryEntry` with all of its statement.
    */
   history: '/api/history',
+  /**
+   * AI access, kept by this install only. `GET` answers an `AiConnectionList` of every Connection of the Store;
+   * `PUT` an `AiAccessChange`, which answers the `AiConnection` as it now is.
+   */
+  aiAccess: '/api/ai/access',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -207,6 +212,18 @@ export const TIER_DEFAULTS: Record<Tier, { color: Color; readOnly: boolean; conf
   test: { color: 'blue', readOnly: false, confirmWrites: 'never', tlsMode: 'prefer' },
   staging: { color: 'orange', readOnly: false, confirmWrites: 'always', tlsMode: 'verify-full' },
   production: { color: 'red', readOnly: true, confirmWrites: 'always', tlsMode: 'verify-full' },
+};
+
+/** What AI clients and the AI assistant may do with a Connection, from the least to the most. */
+export const AI_ACCESS = ['none', 'schema-only', 'read-only', 'read-write'] as const;
+export type AiAccess = (typeof AI_ACCESS)[number];
+
+/** The AI access a Connection has until the user sets one. */
+export const AI_ACCESS_DEFAULTS: Record<Tier, AiAccess> = {
+  local: 'read-write',
+  test: 'read-write',
+  staging: 'read-only',
+  production: 'none',
 };
 
 /** How safe a Connection is in effect: what it says, and its Tier's default for what it leaves out. */
@@ -618,6 +635,23 @@ export interface ConnectionRef {
   id: string;
   project?: string;
 }
+
+/** One Connection as AI clients see it, and as Settings show its AI access. Never a secret. */
+export type AiConnection = ConnectionRef & {
+  name: string;
+  engine: Engine;
+  tier: Tier;
+  /** In effect: the one set in Settings, or else the Tier's. */
+  access: AiAccess;
+};
+
+export interface AiConnectionList {
+  connections: AiConnection[];
+  /** What could not be read, such as a damaged Connections file; the rest is listed. */
+  problems?: string[];
+}
+
+export type AiAccessChange = ConnectionRef & { access: AiAccess };
 
 /** How the home page shows the Connections. */
 export const LAYOUTS = ['cards', 'list'] as const;
