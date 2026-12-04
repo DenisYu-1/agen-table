@@ -54,7 +54,7 @@ import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passw
 import { projectsIn } from './projects.ts';
 import { schemaRoutes } from './schemaApply.ts';
 import { migrationRunRoutes } from './migrationRun.ts';
-import { schemaFileRoutes } from './schemaFile.ts';
+import { SQL_FILES, schemaFileRoutes } from './schemaFile.ts';
 import { savedQueryRoutes } from './savedQueries.ts';
 import { sessionsFor } from './openSession.ts';
 import { openSample } from './sample.ts';
@@ -408,7 +408,7 @@ export function createHandler(options: HandlerOptions): Handler {
   exportRoutes(app, homeDir, sessionOf);
   changeRoutes(app, sessionOf);
   schemaRoutes(app, sessionOf);
-  schemaFileRoutes(app, { settingsFile: join(dataDir, 'sql-files.json'), projects });
+  schemaFileRoutes(app, { settingsFile: join(dataDir, SQL_FILES), projects });
   migrationRunRoutes(app, { commandsFile: join(dataDir, 'run-commands.json'), projects, connectionOf });
   const history = historyIn(dataDir);
   historyRoutes(app, history);

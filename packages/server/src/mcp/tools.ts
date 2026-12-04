@@ -11,9 +11,14 @@ import {
   type Value,
 } from '@agentable/shared';
 import { classify, quoteName, splitStatements } from '@agentable/shared/sql';
+import { editableIndexes, indexRowsOf, schemaSql, type IndexChange } from '@agentable/shared/indexChanges';
+import { rowsOf, type ColumnChange, type ColumnDraft } from '@agentable/shared/schemaChanges';
+import type { SchemaChange } from '@agentable/shared/schemaDown';
+import { FILE_FORMATS, type FileFormat, type SqlFileSettings } from '@agentable/shared/sqlFile';
 import { z, type ZodRawShape } from 'zod';
 import type { AiCall } from '../aiActivity.ts';
 import type { Session } from '../drivers/driver.ts';
+import { GENERATORS, writeSqlFile } from '../schemaFile.ts';
 import type { ApprovalRequest } from './approval.ts';
 import { blocked } from './refused.ts';
 import { maskedUse, maskOf, maskRows } from './masking.ts';
@@ -38,6 +43,8 @@ export interface ToolContext {
    * deny it or do not answer in time; what they allowed for the session is not asked again.
    */
   approve(request: ApprovalRequest): Promise<void>;
+  /** How each Project writes its Migrations: its format, and the folder and pattern of a format. */
+  fileSettings: { format(project: string): FileFormat; get(project: string, format: FileFormat): SqlFileSettings };
   limits: Limits;
 }
 
@@ -433,20 +440,21 @@ const WRITES: AiAccess = 'read-write';
 
 /**
  * Lets a write through, or throws why not: it takes Read-write AI access, a Connection that is not a Read-only
- * connection, and the user's yes when the Connection asks before writes. Checked in that order, so the user is
- * asked only for what may run. Answers the Connection.
+ * connection, and the user's yes when the Connection asks before writes (or `always`). Checked in that order, so
+ * the user is asked only for what may run. Answers the Connection.
  */
 export async function writeAllowed(
   context: ToolContext,
   named: Named,
   call: Call,
   request: Pick<ApprovalRequest, 'action' | 'details'>,
+  { always = false }: { always?: boolean } = {},
 ): Promise<AiConnection> {
   const found = allowed(context, named, WRITES);
   if (found.readOnly) {
     throw blocked(`The connection ${found.id} is a Read-only connection: no write is let through.`);
   }
-  if (found.askBeforeWrites) await context.approve({ client: call.client, connection: found, ...request });
+  if (found.askBeforeWrites || always) await context.approve({ client: call.client, connection: found, ...request });
   return found;
 }
 
@@ -488,5 +496,152 @@ const execute = tool({
   },
 });
 
+const columnDraftInput = {
+  type: z.string().describe('As the database writes it, such as VARCHAR(20)'),
+  nullable: z.boolean(),
+  default: z.string().optional().describe('The SQL expression of its default; left out, none'),
+};
+const columnChangeInput = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('add'), column: z.object({ name: z.string(), ...columnDraftInput }) }),
+  z.object({ kind: z.literal('rename'), from: z.string(), to: z.string() }),
+  z.object({
+    kind: z.literal('change'),
+    name: z.string().describe('The column, by its name after any rename'),
+    to: z.object(columnDraftInput).describe('What it is to be'),
+  }),
+  z.object({ kind: z.literal('drop'), name: z.string() }),
+]);
+const indexChangeInput = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('add'),
+    index: z.object({
+      name: z.string(),
+      columns: z.array(z.string()).min(1).describe('Column names, or expressions'),
+      unique: z.boolean(),
+    }),
+  }),
+  z.object({ kind: z.literal('rename'), from: z.string(), to: z.string() }),
+  z.object({ kind: z.literal('drop'), name: z.string() }),
+]);
+
+/**
+ * The column changes as `schemaSql` takes them, checked against the columns `before`: a change names a column that
+ * is there by then. In an order that works, as the form's: renames and changes, then removals, then additions.
+ */
+function columnChangesOf(table: string, before: readonly ColumnDraft[], asked: z.infer<typeof columnChangeInput>[]) {
+  // Each column there by now, by its name now, as it was read.
+  const now = new Map(before.map((column) => [column.name, column]));
+  const there = (name: string) => {
+    const found = now.get(name);
+    if (!found) throw new Error(`There is no column ${name} in ${table}`);
+    return found;
+  };
+  const changes = asked.map((change): ColumnChange => {
+    switch (change.kind) {
+      case 'add':
+        return change;
+      case 'rename':
+        now.set(change.to, there(change.from));
+        now.delete(change.from);
+        return change;
+      case 'change': {
+        const to: ColumnDraft = {
+          name: change.name,
+          type: change.to.type,
+          nullable: change.to.nullable,
+          ...(change.to.default !== undefined && { default: change.to.default }),
+        };
+        return { kind: 'change', name: change.name, from: there(change.name), to };
+      }
+      case 'drop':
+        there(change.name);
+        now.delete(change.name);
+        return change;
+    }
+  });
+  const of = (...kinds: ColumnChange['kind'][]) => changes.filter(({ kind }) => kinds.includes(kind));
+  return [...of('rename', 'change'), ...of('drop'), ...of('add')];
+}
+
+/** The index changes, checked against the indexes `before`, in the form's order: drops, renames, additions. */
+function indexChangesOf(table: string, before: readonly { name: string }[], asked: IndexChange[]) {
+  const names = new Set(before.map(({ name }) => name));
+  for (const change of asked) {
+    const name = change.kind === 'drop' ? change.name : change.kind === 'rename' ? change.from : undefined;
+    if (name !== undefined && !names.has(name)) {
+      throw new Error(`There is no index ${name} on ${table} that can be changed`);
+    }
+  }
+  const of = (kind: IndexChange['kind']) => asked.filter((change) => change.kind === kind);
+  return [...of('drop'), ...of('rename'), ...of('add')];
+}
+
+const proposeMigration = tool({
+  name: 'propose_migration',
+  title: 'Propose a Migration',
+  description:
+    "Writes a change to a table's columns and indexes as a Migration file in the connection's Project, in the " +
+    `Project's format (${FILE_FORMATS.map(({ label }) => label).join(', ')}: the one its last Migration was made ` +
+    'in). The user is always shown the file first and may deny it. The Migration is never run: the database is ' +
+    'not changed. Takes read-write access, on a connection of a Project that is not read-only.',
+  kind: 'write',
+  input: {
+    ...connectionInput,
+    schema: schemaInput,
+    table: z.string().describe('The table, as list_tables gives it'),
+    columns: z.array(columnChangeInput).optional().describe('In the order they are made'),
+    indexes: z.array(indexChangeInput).optional().describe("Indexes that are not a key's"),
+  },
+  output: {
+    file: z.string().describe("Where the Migration was written, from the Project's folder"),
+    format: z.enum(FILE_FORMATS.map(({ id }) => id) as [FileFormat, ...FileFormat[]]),
+    statements: z.array(z.string()).describe('The SQL it runs, when it is run'),
+  },
+  run: async (context, args, call) => {
+    const { project } = allowed(context, args, WRITES);
+    if (project === undefined) {
+      throw new Error(`The connection ${args.connection} belongs to no Project: a Migration is written in a Project`);
+    }
+    const { schema, engine, structure } = await inSchema(context, args, WRITES, async (session, schema, engine) => ({
+      schema,
+      engine,
+      structure: await session.table(schema, args.table),
+    }));
+    if (structure.columns.length === 0) throw new Error(`There is no table ${args.table} in ${schema}`);
+    const before = {
+      columns: rowsOf(structure.columns).map(({ draft }) => draft),
+      indexes: indexRowsOf(editableIndexes(engine, structure)).map(({ draft }) => draft),
+    };
+    const columns = columnChangesOf(args.table, before.columns, args.columns ?? []);
+    const indexes = indexChangesOf(args.table, before.indexes, args.indexes ?? []);
+    const statements = schemaSql(engine, { schema, table: args.table }, columns, indexes, structure);
+    const change: SchemaChange = { engine, schema, table: args.table, columns, indexes, before };
+
+    const format = context.fileSettings.format(project);
+    const generator = GENERATORS[format];
+    const request = { table: args.table, statements, change, ...context.fileSettings.get(project, format) };
+    // One moment for the file shown and the file written: the same name, the same text.
+    const now = new Date();
+    const shown = writeSqlFile(generator, project, request, now);
+    if (shown.problem !== undefined) throw new Error(shown.problem);
+    const text = generator.text({ statements, change, now });
+    if (typeof text !== 'string') throw new Error(text.problem);
+    const details = `${shown.relative}\n\n${text}`;
+    await writeAllowed(context, args, call, { action: 'Write this Migration', details }, { always: true });
+    const written = writeSqlFile(generator, project, { ...request, create: true }, now);
+    if (!written.created) throw new Error(`${written.relative} is there already; nothing was written`);
+    return { file: written.relative!, format, statements };
+  },
+});
+
 /** Every tool, in the order AI clients and Settings list them. A new tool is added here. */
-export const TOOLS: readonly Tool[] = [listConnections, listTables, describeTable, sampleRows, query, explain, execute];
+export const TOOLS: readonly Tool[] = [
+  listConnections,
+  listTables,
+  describeTable,
+  sampleRows,
+  query,
+  explain,
+  execute,
+  proposeMigration,
+];

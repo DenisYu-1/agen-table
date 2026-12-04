@@ -15,6 +15,7 @@ import product from '../../../../package.json' with { type: 'json' };
 import type { AiCallStatus, ConnectQuestions } from '@agentable/shared';
 import { aiActivityIn, type AiCall } from '../aiActivity.ts';
 import { aiConnections, aiSettingsFile } from '../aiSettings.ts';
+import { SQL_FILES, sqlFileSettingsIn } from '../schemaFile.ts';
 import { allowedFilesIn } from '../allowedFiles.ts';
 import { connectionsFile } from '../connections.ts';
 import { knownHostsFile } from '../knownHosts.ts';
@@ -91,6 +92,9 @@ function summaryOf(result: CallToolResult): string {
   if (result.isError) {
     return result.content.map((part) => (part.type === 'text' ? part.text : '')).join(' ').trim();
   }
+  // A file written: where.
+  const { file } = result.structuredContent ?? {};
+  if (typeof file === 'string') return `Wrote ${file}`;
   for (const [key, value] of Object.entries(result.structuredContent ?? {})) {
     if (Array.isArray(value)) return `${value.length} ${value.length === 1 ? key.replace(/s$/, '') : key}`;
   }
@@ -201,6 +205,7 @@ export function storeContext({
     toolOn: (name) => settings.toolOn(name),
     // Allowed for the session: for as long as this context, one per MCP process.
     approve: approvals(approve, approvalMs),
+    fileSettings: sqlFileSettingsIn(join(dataDir, SQL_FILES)),
     async session(ref, use, { writable = false } = {}) {
       // Read only on the Engine too, whatever the Connection and its AI access say, unless it is to write.
       const opened = await sessions.open(ref, {}, { readOnly: !writable });
