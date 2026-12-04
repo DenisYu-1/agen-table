@@ -10,12 +10,15 @@ import {
 } from '@agentable/shared';
 import { classify, quoteName } from '@agentable/shared/sql';
 import { z, type ZodRawShape } from 'zod';
+import type { AiCall } from '../aiActivity.ts';
 import type { Session } from '../drivers/driver.ts';
 
-/** What a tool works with. One per MCP session; tools to come add to it (sessions, AI activity). */
+/** What a tool works with. One per MCP session; tools to come add to it (sessions). */
 export interface ToolContext {
   /** The Store's Connections, each with its AI access in effect, None included. */
   connections(): AiConnectionList;
+  /** Keeps a call in AI activity. The MCP server does it for every call: no tool needs to. */
+  record(call: AiCall): void;
   /** Whether the tool of that name is turned on in Settings. */
   toolOn(name: string): boolean;
   /**
@@ -36,6 +39,21 @@ export interface Limits {
 }
 
 export const LIMITS: Limits = { rows: 200, bytes: 256 * 1024, ms: 30_000 };
+
+/**
+ * A call that was not let through: `blocked` by AI access or a switch in Settings, `denied` by the user. Thrown
+ * by a tool, the AI client is shown the message and AI activity says which it was.
+ */
+export class RefusedCall extends Error {
+  readonly status: 'blocked' | 'denied';
+  constructor(status: 'blocked' | 'denied', message: string) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const blocked = (message: string) => new RefusedCall('blocked', message);
+export const denied = (message: string) => new RefusedCall('denied', message);
 
 /**
  * One MCP tool. `kind` says whether it may change a database: Settings show it, and AI access is checked
@@ -110,7 +128,7 @@ async function connected<T>(
     .connections.find((each) => each.id === id && each.project === project && each.access !== 'none');
   if (!found) throw new Error(`There is no connection ${id}; list_connections lists those you may use`);
   if (AI_ACCESS.indexOf(found.access) < AI_ACCESS.indexOf(least)) {
-    throw new Error(
+    throw blocked(
       `The connection ${id} has AI access ${found.access}, and this takes ${least} or more. ` +
         'The user can change that in Agentable\'s Settings.',
     );
@@ -135,7 +153,7 @@ function inSchema<T>(
 /** The one statement of `sql` if it is a read, as `classify` tells; otherwise an error, before anything runs. */
 export function readStatement(engine: Engine, sql: string): string {
   if (classify(engine, sql) !== 'read') {
-    throw new Error('Only a single statement that reads is allowed here (SELECT, WITH, SHOW, VALUES, ...)');
+    throw blocked('Only a single statement that reads is allowed here (SELECT, WITH, SHOW, VALUES, ...)');
   }
   return sql;
 }

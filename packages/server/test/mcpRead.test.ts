@@ -9,6 +9,7 @@ import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { createMcpServer, storeContext } from '../src/mcp/server.ts';
 import { createHandler, memorySecrets, type Handler, type SecretStore } from '../src/index.ts';
+import { aiActivityIn } from '../src/aiActivity.ts';
 import { describeEveryEngine } from './contract.ts';
 
 const store = { id: 'test', label: 'Test', projectFolder: '.test' };
@@ -224,5 +225,21 @@ describeEveryEngine((contract) => {
       expect(result.content[0]!.text).toMatch(/read.?only/i);
     }
     expect(Number((await sql('SELECT count(*) AS n FROM customers'))[0]!.n)).toBe(7);
+  });
+
+  it('records refusals for too little access and for statements that are not single reads as blocked', async () => {
+    await call('query', { connection: await saved('schema-only'), sql: 'SELECT 1' });
+    const id = await saved('read-only');
+    await call('query', { connection: id, sql: 'SELECT 1; SELECT 2' });
+    await call('explain', { connection: id, sql: 'DELETE FROM customers' });
+    await call('query', { connection: id, sql: 'SELECT * FROM nowhere' });
+    const activity = aiActivityIn(dataDir);
+    closing.push(async () => activity.close());
+    expect(activity.list().entries.map(({ tool, status }) => [tool, status])).toEqual([
+      ['query', 'failed'],
+      ['explain', 'blocked'],
+      ['query', 'blocked'],
+      ['query', 'blocked'],
+    ]);
   });
 });

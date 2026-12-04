@@ -30,6 +30,7 @@ import {
 } from '@agentable/shared';
 import Fastify from 'fastify';
 import product from '../../../package.json' with { type: 'json' };
+import { aiActivityIn, aiActivityRoutes } from './aiActivity.ts';
 import { aiConnections, aiSettingsFile } from './aiSettings.ts';
 import { allowedFilesIn } from './allowedFiles.ts';
 import { TOOLS } from './mcp/tools.ts';
@@ -246,6 +247,7 @@ export function createHandler(options: HandlerOptions): Handler {
     { schema: { body: { type: 'object', required: ['client'], properties: { client: text } } } },
     async (req) => clients.install(req.body.client),
   );
+  aiActivityRoutes(app, aiActivityIn(dataDir));
   const service = `${KEYCHAIN_PREFIX}${store.id}`;
   const own = {
     id: store.id,
