@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { AGENTABLE_STORE } from '@agentable/shared';
 import { app, BrowserWindow, dialog, ipcMain, session, type OpenDialogOptions, type WebContents } from 'electron';
-import { serveMcp } from '@agentable/server';
+import { serveMcp, type Approval, type Approver } from '@agentable/server';
 import { startAppServer } from './appServer.ts';
 
 /** The window shows the app and nothing else: no leaving its Origin, no further windows. */
@@ -46,6 +46,30 @@ function dataFolder() {
   return { homeDir, dataDir };
 }
 
+const APPROVALS: readonly Approval[] = ['deny', 'once', 'session'];
+
+/**
+ * The approval dialog of the MCP process: native, so it shows with the window closed. Deny is the default, and
+ * what Escape or closing it answers; it closes when the answer is not wanted anymore.
+ */
+const askInDialog: Approver = async ({ client, connection, action, details }, signal) => {
+  await app.whenReady();
+  // No dock icon: brought forward all the same.
+  app.focus({ steal: true });
+  const { response } = await dialog.showMessageBox({
+    type: 'warning',
+    title: 'Agentable',
+    message: `${client} asks for your approval on ${connection.name} (${connection.tier})`,
+    detail: `${action}:\n\n${details}`,
+    buttons: ['Deny', 'Allow once', 'Allow for this session'],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    signal,
+  });
+  return APPROVALS[response] ?? 'deny';
+};
+
 /**
  * `agentable --mcp`, started by an AI client: the MCP server on stdio, with no window, beside the app if it is
  * open (no single-instance lock), until the client closes stdin. Nothing else may go to stdout.
@@ -54,7 +78,7 @@ async function mcp() {
   app.dock?.hide();
   // Chromium's own files apart from the window's, which an open app holds.
   app.setPath('userData', join(app.getPath('userData'), 'mcp'));
-  await serveMcp({ ...dataFolder(), store: AGENTABLE_STORE });
+  await serveMcp({ ...dataFolder(), store: AGENTABLE_STORE, approve: askInDialog });
   app.exit(0);
 }
 

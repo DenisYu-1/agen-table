@@ -52,11 +52,11 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
     );
   }, [fetchJson]);
 
-  const change = async (connection: AiConnection, access: AiAccess) => {
+  const change = async (connection: AiConnection, settings: Pick<AiAccessChange, 'access' | 'askBeforeWrites'>) => {
     const body: AiAccessChange = {
       id: connection.id,
       project: connection.project,
-      access,
+      ...settings,
     };
     setError('');
     try {
@@ -99,6 +99,7 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
                 <th>Connection</th>
                 <th>Tier</th>
                 <th>AI access</th>
+                <th>Ask before writes</th>
               </tr>
             </thead>
             <tbody>
@@ -113,7 +114,7 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
                       className="input w-auto"
                       aria-label={`AI access for ${connection.name}`}
                       value={connection.access}
-                      onChange={(event) => void change(connection, event.target.value as AiAccess)}
+                      onChange={(event) => void change(connection, { access: event.target.value as AiAccess })}
                     >
                       {AI_ACCESS.map((access) => (
                         <option key={access} value={access}>
@@ -121,6 +122,22 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
                         </option>
                       ))}
                     </select>
+                  </td>
+                  <td>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      className="toggle"
+                      aria-label={`Ask before writes on ${connection.name}`}
+                      title={
+                        connection.tier === 'production'
+                          ? 'A production connection always asks before writes'
+                          : 'An AI client\'s write waits for your yes in a dialog'
+                      }
+                      checked={connection.askBeforeWrites}
+                      disabled={connection.tier === 'production'}
+                      onChange={(event) => void change(connection, { askBeforeWrites: event.target.checked })}
+                    />
                   </td>
                 </tr>
               ))}
@@ -132,6 +149,11 @@ export function McpSettings({ fetchJson }: { fetchJson: FetchJson }) {
           Use a database user with read-only grants for connections AI clients may read but not change. Read-only
           and Schema only are enforced twice, by allowing single statements that read and by running them in a
           read-only session, but a database user that cannot write is the surest guard.
+        </p>
+        <p role="note" aria-label="Writes" className="help m-0 max-w-[640px]">
+          AI clients write on Read-write only, never on a Read-only connection. Asking before writes shows each write
+          in a dialog, with this window closed too: Deny is the default, and the answer when there is none within a
+          minute. Allow for this session lasts until the AI client stops Agentable's MCP server.
         </p>
         {[...(list?.problems ?? []), ...(error ? [error] : [])].map((problem) => (
           <p key={problem} role="status" className="help m-0">

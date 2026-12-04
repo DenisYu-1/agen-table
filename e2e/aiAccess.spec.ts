@@ -68,3 +68,34 @@ test('Settings turn each MCP tool on or off for every Connection; all start on',
   await open();
   await expect(tool).not.toBeChecked();
 });
+
+test('Settings ask before writes for each Connection until turned off, and always on production', async ({
+  page,
+  request,
+  server,
+}) => {
+  const mysql = { engine: 'mysql', host: '127.0.0.1', port: 3306 };
+  await post(request, server, API_PATHS.connections, { ...mysql, name: 'shop_dev' });
+  await post(request, server, API_PATHS.connections, { ...mysql, name: 'shop_prod', tier: 'production' });
+  const open = async () => {
+    await button(page, 'Settings').click();
+    await page.getByRole('button', { name: 'MCP server' }).click();
+  };
+  const table = page.getByRole('table', { name: 'Access per connection' });
+  const ask = (name: string) => table.getByRole('switch', { name: `Ask before writes on ${name}` });
+
+  await page.goto(server.url);
+  await open();
+  await expect(ask('shop_dev')).toBeChecked();
+  await expect(ask('shop_prod')).toBeChecked();
+  await expect(ask('shop_prod')).toBeDisabled();
+
+  const saved = page.waitForResponse((res) => res.request().method() === 'PUT');
+  await ask('shop_dev').click();
+  expect((await saved).status()).toBe(200);
+  await expect(ask('shop_dev')).not.toBeChecked();
+
+  await page.reload();
+  await open();
+  await expect(ask('shop_dev')).not.toBeChecked();
+});

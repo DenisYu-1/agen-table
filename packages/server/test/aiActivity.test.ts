@@ -15,6 +15,8 @@ const connection = {
   engine: 'mysql',
   tier: 'local',
   access: 'read-only',
+  readOnly: false,
+  askBeforeWrites: true,
 } as const;
 
 /** A tool that runs its statement as `outcome` says. */
@@ -49,6 +51,7 @@ describe('AI activity', () => {
         connections: () => ({ connections: [connection] }),
         record: activity.record,
         session: () => Promise.reject(new Error('no sessions here')),
+        approve: () => Promise.reject(denied('nobody to ask here')),
         limits: LIMITS,
         toolOn: (name) => !off.includes(name),
       },

@@ -394,6 +394,62 @@ test('agentable --mcp answers an AI client on stdio with no window, and lists no
   }
 });
 
+test('agentable --mcp asks in a native dialog before a write, Deny first, with the window closed', async ({
+  homeDir,
+}) => {
+  const dataDir = join(homeDir, '.agentable');
+  mkdirSync(dataDir, { recursive: true });
+  const file = join(homeDir, 'shop.sqlite');
+  new DatabaseSync(file).exec('CREATE TABLE customers (id INTEGER)');
+  writeFileSync(
+    join(dataDir, 'connections.json'),
+    JSON.stringify({
+      version: 1,
+      connections: [{ id: 'dev', name: 'shop_dev', engine: 'sqlite', file, updatedAt: new Date().toISOString() }],
+    }),
+  );
+  const { executablePath, args, env } = launch(homeDir);
+  const asked = join(homeDir, 'asked.jsonl');
+  // The user denies, then allows once.
+  const answering = {
+    NODE_OPTIONS: `--require ${join(import.meta.dirname, 'answerDialogs.cjs')}`,
+    AGENTABLE_E2E_ANSWERS: '0,1',
+    AGENTABLE_E2E_ASKED: asked,
+  };
+  const client = new Client({ name: 'desktop-e2e', version: '1.0.0' });
+  await client.connect(
+    new StdioClientTransport({
+      command: executablePath,
+      args: [...args, '--mcp'],
+      env: { ...env, ...answering },
+      stderr: 'pipe',
+    }),
+  );
+  try {
+    const execute = async (sql: string) =>
+      (await client.callTool({ name: 'execute', arguments: { connection: 'dev', sql } })) as {
+        isError?: boolean;
+        content: { text: string }[];
+      };
+    const denied = await execute('INSERT INTO customers VALUES (1)');
+    expect(denied.isError).toBe(true);
+    expect(denied.content[0]!.text).toMatch(/denied/);
+    expect((await execute('INSERT INTO customers VALUES (2)')).isError).toBeFalsy();
+    expect(new DatabaseSync(file).prepare('SELECT id FROM customers').all()).toEqual([{ id: 2 }]);
+    const boxes = readFileSync(asked, 'utf8').trim().split('\n').map((line) => JSON.parse(line) as unknown);
+    expect(boxes).toHaveLength(2);
+    expect(boxes[0]).toMatchObject({
+      message: 'desktop-e2e asks for your approval on shop_dev (local)',
+      detail: 'Run this SQL:\n\nINSERT INTO customers VALUES (1)',
+      buttons: ['Deny', 'Allow once', 'Allow for this session'],
+      defaultId: 0,
+      cancelId: 0,
+    });
+  } finally {
+    await client.close();
+  }
+});
+
 test('Settings add this binary to an AI client, which then starts it as the MCP server', async ({
   desktop,
   page,

@@ -23,7 +23,10 @@ import { passwordsIn } from '../passwords.ts';
 import { projectsIn } from '../projects.ts';
 import { keychainSecrets, type SecretStore } from '../secrets.ts';
 import { KEYCHAIN_PREFIX } from '../stores.ts';
+import { approvals, nobodyToAsk, type Approver } from './approval.ts';
 import { LIMITS, RefusedCall, TOOLS, blocked, type Limits, type Tool, type ToolContext } from './tools.ts';
+
+export type { Approval, ApprovalRequest, Approver } from './approval.ts';
 
 const annotationsOf = (tool: Tool) => ({ readOnlyHint: tool.kind === 'read', openWorldHint: false });
 
@@ -57,7 +60,7 @@ export function createMcpServer(context: ToolContext, tools: readonly Tool[] = T
           if (!context.toolOn(tool.name)) {
             throw blocked(`The tool ${tool.name} is turned off in Agentable's Settings (AI > MCP server > Tools).`);
           }
-          const result = await tool.run(context, args);
+          const result = await tool.run(context, args, { client: server.server.getClientVersion()?.name ?? 'unknown' });
           return { structuredContent: result, content: [{ type: 'text' as const, text: JSON.stringify(result) }] };
         } catch (error) {
           if (error instanceof RefusedCall) refusals.set(extra.requestId, error.status);
@@ -161,13 +164,25 @@ export interface McpOptions {
   secrets?: SecretStore;
   /** What a result may hold and a statement may take. Left out, `LIMITS`. */
   limits?: Limits;
+  /** Asks the user to allow a write: the Desktop app's native dialog. Left out, every write that asks is denied. */
+  approve?: Approver;
+  /** How long the user has to answer. Left out, `APPROVAL_MS`. */
+  approvalMs?: number;
   /** Left out, this process's stdin and stdout. */
   input?: Readable;
   output?: Writable;
 }
 
 /** The context of this install's Store: read afresh on each call, so a change in Settings counts at once. */
-export function storeContext({ dataDir, homeDir, store, secrets, limits = LIMITS }: McpOptions): ToolContext {
+export function storeContext({
+  dataDir,
+  homeDir,
+  store,
+  secrets,
+  limits = LIMITS,
+  approve = nobodyToAsk,
+  approvalMs,
+}: McpOptions): ToolContext {
   const personal = connectionsFile(join(dataDir, 'connections.json'));
   const projects = projectsIn(dataDir, homeDir, store.projectFolder);
   const settings = aiSettingsFile(dataDir);
@@ -184,9 +199,11 @@ export function storeContext({ dataDir, homeDir, store, secrets, limits = LIMITS
     limits,
     record: activity.record,
     toolOn: (name) => settings.toolOn(name),
-    async session(ref, use) {
-      // Read only on the Engine too, whatever the Connection and its AI access say.
-      const opened = await sessions.open(ref, {}, { readOnly: true });
+    // Allowed for the session: for as long as this context, one per MCP process.
+    approve: approvals(approve, approvalMs),
+    async session(ref, use, { writable = false } = {}) {
+      // Read only on the Engine too, whatever the Connection and its AI access say, unless it is to write.
+      const opened = await sessions.open(ref, {}, { readOnly: !writable });
       if (!opened.session) throw new Error(unanswered(opened.asked));
       try {
         return await use(opened.session);

@@ -15,4 +15,10 @@ export default tseslint.config(
     files: ['packages/server/**/*.ts', 'scripts/**/*.ts', 'test/**/*.ts', 'e2e/**/*.ts', '**/*.config.{js,ts}', '.dependency-cruiser.cjs'],
     languageOptions: { globals: globals.node },
   },
+  {
+    // Loaded into the Electron main process of a test with NODE_OPTIONS=--require, which takes CommonJS.
+    files: ['packages/desktop/e2e/*.cjs'],
+    languageOptions: { globals: globals.node, sourceType: 'commonjs' },
+    rules: { '@typescript-eslint/no-require-imports': 'off' },
+  },
 );

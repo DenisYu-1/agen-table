@@ -200,7 +200,16 @@ describe('agentable --mcp', () => {
       });
       expect(moved.status).toBe(200);
       expect(await accessOf()).toEqual([
-        { id, project, name: 'shop_dev', engine: 'mysql', tier: 'local', access: 'schema-only' },
+        {
+          id,
+          project,
+          name: 'shop_dev',
+          engine: 'mysql',
+          tier: 'local',
+          access: 'schema-only',
+          readOnly: false,
+          askBeforeWrites: true,
+        },
       ]);
     });
 
@@ -209,8 +218,25 @@ describe('agentable --mcp', () => {
       expect((await api(API_PATHS.aiAccess, { method: 'PUT', body: { id, access: 'everything' } })).status).toBe(400);
       expect((await api(API_PATHS.aiAccess, { method: 'PUT', body: { id: 'gone', access: 'none' } })).status).toBe(404);
       expect(await accessOf()).toEqual([
-        { id, name: 'shop_dev', engine: 'mysql', tier: 'local', access: 'read-write' },
+        { id, name: 'shop_dev', engine: 'mysql', tier: 'local', access: 'read-write', readOnly: false, askBeforeWrites: true },
       ]);
+    });
+
+    it('asks before writes until turned off, and always on production', async () => {
+      const dev = await create({ ...mysqlServer, name: 'shop_dev' });
+      const prod = await create({ ...mysqlServer, name: 'shop_prod', tier: 'production' });
+      expect((await accessOf()).map(({ askBeforeWrites, readOnly }) => [askBeforeWrites, readOnly])).toEqual([
+        [true, false],
+        [true, true],
+      ]);
+      const off = await api(API_PATHS.aiAccess, { method: 'PUT', body: { id: dev, askBeforeWrites: false } });
+      expect(off.status).toBe(200);
+      expect(await off.json()).toMatchObject({ id: dev, access: 'read-write', askBeforeWrites: false });
+      expect((await api(API_PATHS.aiAccess, { method: 'PUT', body: { id: dev, askBeforeWrites: 'no' } })).status).toBe(400);
+      const refused = await api(API_PATHS.aiAccess, { method: 'PUT', body: { id: prod, askBeforeWrites: false } });
+      expect(refused.status).toBe(400);
+      expect(await refused.text()).toMatch(/always asks before writes/);
+      expect((await accessOf()).map(({ askBeforeWrites }) => askBeforeWrites)).toEqual([false, true]);
     });
   });
 });

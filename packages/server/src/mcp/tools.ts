@@ -3,15 +3,19 @@ import {
   ENGINES,
   TIERS,
   type AiAccess,
+  type AiConnection,
   type AiConnectionList,
   type ConnectionRef,
   type Engine,
+  type StatementResult,
   type Value,
 } from '@agentable/shared';
-import { classify, quoteName } from '@agentable/shared/sql';
+import { classify, quoteName, splitStatements } from '@agentable/shared/sql';
 import { z, type ZodRawShape } from 'zod';
 import type { AiCall } from '../aiActivity.ts';
 import type { Session } from '../drivers/driver.ts';
+import type { ApprovalRequest } from './approval.ts';
+import { blocked } from './refused.ts';
 
 /** What a tool works with. One per MCP session; tools to come add to it (sessions). */
 export interface ToolContext {
@@ -23,11 +27,23 @@ export interface ToolContext {
   toolOn(name: string): boolean;
   /**
    * Runs `use` on a new session of the saved Connection, closed afterwards. The session is read only, on the
-   * Engine too. Fails when the Connection needs the user (a password not saved, files not allowed, a host key
-   * not trusted). AI access is not checked here.
+   * Engine too, unless `writable`: then it is as the Connection says (a Read-only connection stays read only).
+   * Fails when the Connection needs the user (a password not saved, files not allowed, a host key not trusted).
+   * AI access is not checked here.
    */
-  session<T>(ref: ConnectionRef, use: (session: Session) => Promise<T>): Promise<T>;
+  session<T>(ref: ConnectionRef, use: (session: Session) => Promise<T>, options?: { writable?: boolean }): Promise<T>;
+  /**
+   * Asks the user to allow what an AI client wants to do, in the native dialog. Throws `denied(...)` when they
+   * deny it or do not answer in time; what they allowed for the session is not asked again.
+   */
+  approve(request: ApprovalRequest): Promise<void>;
   limits: Limits;
+}
+
+/** About the call a tool is running. */
+export interface Call {
+  /** The AI client, as it named itself. */
+  client: string;
 }
 
 /** What a result given to an AI client may hold, and how long its statement may take. */
@@ -40,20 +56,7 @@ export interface Limits {
 
 export const LIMITS: Limits = { rows: 200, bytes: 256 * 1024, ms: 30_000 };
 
-/**
- * A call that was not let through: `blocked` by AI access or a switch in Settings, `denied` by the user. Thrown
- * by a tool, the AI client is shown the message and AI activity says which it was.
- */
-export class RefusedCall extends Error {
-  readonly status: 'blocked' | 'denied';
-  constructor(status: 'blocked' | 'denied', message: string) {
-    super(message);
-    this.status = status;
-  }
-}
-
-export const blocked = (message: string) => new RefusedCall('blocked', message);
-export const denied = (message: string) => new RefusedCall('denied', message);
+export { RefusedCall, blocked, denied } from './refused.ts';
 
 /**
  * One MCP tool. `kind` says whether it may change a database: Settings show it, and AI access is checked
@@ -67,7 +70,7 @@ export interface Tool<Input extends ZodRawShape = ZodRawShape> {
   input: Input;
   output: ZodRawShape;
   /** The structured result. A throw is the error the AI client is shown. */
-  run(context: ToolContext, args: z.infer<z.ZodObject<Input>>): Promise<Record<string, unknown>>;
+  run(context: ToolContext, args: z.infer<z.ZodObject<Input>>, call: Call): Promise<Record<string, unknown>>;
 }
 
 /** Infers the arguments' type from `input`. */
@@ -94,7 +97,17 @@ const listConnections = tool({
     ),
   },
   run: async (context) => ({
-    connections: context.connections().connections.filter((connection) => connection.access !== 'none'),
+    connections: context
+      .connections()
+      .connections.filter((connection) => connection.access !== 'none')
+      .map(({ id, project, name, engine, tier, access }) => ({
+        id,
+        ...(project !== undefined && { project }),
+        name,
+        engine,
+        tier,
+        access,
+      })),
   }),
 });
 
@@ -123,6 +136,12 @@ async function connected<T>(
   least: AiAccess,
   use: (session: Session, engine: Engine) => Promise<T>,
 ): Promise<T> {
+  const found = allowed(context, { connection: id, project }, least);
+  return context.session({ id, ...(project !== undefined && { project }) }, (session) => use(session, found.engine));
+}
+
+/** The Connection, if AI clients may see it and it has at least the AI access `least`; else an error. */
+function allowed(context: ToolContext, { connection: id, project }: Named, least: AiAccess): AiConnection {
   const found = context
     .connections()
     .connections.find((each) => each.id === id && each.project === project && each.access !== 'none');
@@ -133,7 +152,7 @@ async function connected<T>(
         'The user can change that in Agentable\'s Settings.',
     );
   }
-  return context.session({ id, ...(project !== undefined && { project }) }, (session) => use(session, found.engine));
+  return found;
 }
 
 /** As `connected`, in `schema` or else the Connection's default one. */
@@ -160,7 +179,21 @@ export function readStatement(engine: Engine, sql: string): string {
 
 /** Up to `rows` rows of the read `sql`, within `limits`; `cut` says what was left out, and why. */
 async function readRows(session: Session, sql: string, limits: Limits, rows = limits.rows) {
-  const wanted = Math.min(rows, limits.rows);
+  const result = await runTimed(session, sql, limits, rows);
+  return 'columns' in result ? rowsWithin(result, limits) : { columns: [], rows: [] };
+}
+
+/**
+ * Runs `sql`, answering up to `rows` rows, and stops it at the time limit. `rows` undefined: all of its rows, as
+ * a statement that may write must be read to its end to be done.
+ */
+async function runTimed(
+  session: Session,
+  sql: string,
+  limits: Limits,
+  rows: number | undefined,
+): Promise<StatementResult> {
+  const wanted = rows === undefined ? undefined : Math.min(rows, limits.rows);
   let late = false;
   const timer = setTimeout(() => {
     late = true;
@@ -177,7 +210,11 @@ async function readRows(session: Session, sql: string, limits: Limits, rows = li
   }
   // Stopped, some answer all the same: MySQL's SLEEP does.
   if (late) throw stopped();
-  if (!('columns' in result)) return { columns: [], rows: [] };
+  return result;
+}
+
+/** The rows of `result` that fit in `limits`; `cut` says what was left out, and why. */
+function rowsWithin(result: Extract<StatementResult, { columns: unknown }>, limits: Limits) {
   const kept: Value[][] = [];
   let size = 2;
   for (const row of result.rows) {
@@ -348,5 +385,64 @@ const explain = tool({
     })),
 });
 
+/** What writing takes. */
+const WRITES: AiAccess = 'read-write';
+
+/**
+ * Lets a write through, or throws why not: it takes Read-write AI access, a Connection that is not a Read-only
+ * connection, and the user's yes when the Connection asks before writes. Checked in that order, so the user is
+ * asked only for what may run. Answers the Connection.
+ */
+export async function writeAllowed(
+  context: ToolContext,
+  named: Named,
+  call: Call,
+  request: Pick<ApprovalRequest, 'action' | 'details'>,
+): Promise<AiConnection> {
+  const found = allowed(context, named, WRITES);
+  if (found.readOnly) {
+    throw blocked(`The connection ${found.id} is a Read-only connection: no write is let through.`);
+  }
+  if (found.askBeforeWrites) await context.approve({ client: call.client, connection: found, ...request });
+  return found;
+}
+
+const execute = tool({
+  name: 'execute',
+  title: 'Run a write',
+  description:
+    'Runs one statement that may write or change the schema (INSERT, UPDATE, DELETE, CREATE, ...). Takes ' +
+    'read-write access, on a connection that is not read-only. Unless the user turned it off, they are asked ' +
+    'first in a dialog and may deny it; a write not answered in time is denied. Answers how many rows it ' +
+    'changed, or its rows, within the limits.',
+  kind: 'write',
+  input: {
+    ...connectionInput,
+    sql: z.string().describe("One statement, in the connection's SQL; it runs in the connection's default schema"),
+  },
+  output: {
+    affected: z.number().optional().describe('How many rows it changed, when the database says'),
+    columns: rowsOutput.columns.optional(),
+    rows: rowsOutput.rows.optional(),
+    cut: rowsOutput.cut,
+  },
+  run: async (context, args, call) => {
+    const { engine } = allowed(context, args, WRITES);
+    if (splitStatements(engine, args.sql).length !== 1) throw blocked('One statement at a time');
+    const { id, project } = await writeAllowed(context, args, call, { action: 'Run this SQL', details: args.sql });
+    const ref = { id, ...(project !== undefined && { project }) };
+    return context.session(
+      ref,
+      async (session) => {
+        const reads = classify(engine, args.sql) === 'read';
+        const result = await runTimed(session, args.sql, context.limits, reads ? context.limits.rows : undefined);
+        if ('columns' in result) return rowsWithin(result, context.limits);
+        return result.affected === undefined ? {} : { affected: result.affected };
+      },
+      { writable: true },
+    );
+  },
+});
+
 /** Every tool, in the order AI clients and Settings list them. A new tool is added here. */
-export const TOOLS: readonly Tool[] = [listConnections, listTables, describeTable, sampleRows, query, explain];
+export const TOOLS: readonly Tool[] = [listConnections, listTables, describeTable, sampleRows, query, explain, execute];

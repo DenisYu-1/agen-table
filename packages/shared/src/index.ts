@@ -655,6 +655,10 @@ export type AiConnection = ConnectionRef & {
   tier: Tier;
   /** In effect: the one set in Settings, or else the Tier's. */
   access: AiAccess;
+  /** It is a Read-only connection: no write is let through, whatever its AI access. */
+  readOnly: boolean;
+  /** An AI client's write waits for the user to allow it. On by default; always on `production`. */
+  askBeforeWrites: boolean;
 };
 
 export interface AiConnectionList {
@@ -663,7 +667,8 @@ export interface AiConnectionList {
   problems?: string[];
 }
 
-export type AiAccessChange = ConnectionRef & { access: AiAccess };
+/** What to change of a Connection's AI settings; what is left out stays. */
+export type AiAccessChange = ConnectionRef & { access?: AiAccess; askBeforeWrites?: boolean };
 
 /**
  * How an AI call ended: `blocked` by AI access or a switch in Settings, `denied` by the user when asked, `failed`

@@ -8,16 +8,21 @@ import {
   type AiConnectionList,
   type Connection,
   type ConnectionRef,
+  type Tier,
+  safetyOf,
 } from '@agentable/shared';
 import { httpError, versionedFile } from './jsonFile.ts';
 
 const VERSION = 1;
 
 /**
- * What this install decided about AI for one Connection. Later per-Connection AI settings (ask before writes,
- * masked columns) go here too.
+ * What this install decided about AI for one Connection. Later per-Connection AI settings (masked columns) go
+ * here too.
  */
-export type AiConnectionSettings = ConnectionRef & { access?: AiAccess };
+export type AiConnectionSettings = ConnectionRef & { access?: AiAccess; askBeforeWrites?: boolean };
+
+/** Whether an AI client's write waits for the user: as set, on until set, and always on `production`. */
+export const asksBeforeWrites = (tier: Tier, set: boolean | undefined) => tier === 'production' || set !== false;
 
 /** `toolsOff`: the MCP tools turned off, by name. A tool not in it is on, so a tool added later starts on. */
 type Data = { version: number; connections: AiConnectionSettings[]; toolsOff?: string[] };
@@ -39,14 +44,25 @@ export function aiSettingsFile(dataDir: string) {
     /** What was set for a Connection; nothing when nothing was. */
     of: (ref: ConnectionRef): AiConnectionSettings | undefined =>
       file.read().connections.find((entry) => same(entry, ref)),
-    change({ id, project, access }: AiAccessChange) {
+    /** The caller checks the Connection is there, and that `production` keeps asking before writes. */
+    change({ id, project, access, askBeforeWrites }: AiAccessChange) {
       if (typeof id !== 'string' || !id) throw httpError(400, 'id must be text');
       if (project !== undefined && typeof project !== 'string') throw httpError(400, 'project must be text');
-      if (!AI_ACCESS.includes(access)) throw httpError(400, `access must be one of ${AI_ACCESS.join(', ')}`);
+      if (access !== undefined && !AI_ACCESS.includes(access)) {
+        throw httpError(400, `access must be one of ${AI_ACCESS.join(', ')}`);
+      }
+      if (askBeforeWrites !== undefined && typeof askBeforeWrites !== 'boolean') {
+        throw httpError(400, 'askBeforeWrites must be true or false');
+      }
       const data = file.read();
       const ref = { id, ...(project !== undefined && { project }) };
       const current = data.connections.find((entry) => same(entry, ref));
-      const next = { ...current, ...ref, access };
+      const next = {
+        ...current,
+        ...ref,
+        ...(access !== undefined && { access }),
+        ...(askBeforeWrites !== undefined && { askBeforeWrites }),
+      };
       file.write({
         ...data,
         connections: current
@@ -100,9 +116,11 @@ export function aiConnections(store: StoreConnections, settings: AiSettings): Ai
   };
   const entryOf = (connection: Connection, project?: string): AiConnection => {
     const ref = { id: connection.id, ...(project !== undefined && { project }) };
-    const tier = connection.tier ?? 'local';
-    const access = settings.of(ref)?.access ?? AI_ACCESS_DEFAULTS[tier];
-    return { ...ref, name: connection.name, engine: connection.engine, tier, access };
+    const { tier, readOnly } = safetyOf(connection);
+    const set = settings.of(ref);
+    const access = set?.access ?? AI_ACCESS_DEFAULTS[tier];
+    const askBeforeWrites = asksBeforeWrites(tier, set?.askBeforeWrites);
+    return { ...ref, name: connection.name, engine: connection.engine, tier, access, readOnly, askBeforeWrites };
   };
   const connections = [
     ...read(store.personal).map((connection) => entryOf(connection)),

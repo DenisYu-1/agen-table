@@ -64,7 +64,7 @@ import { isFolderName, KEYCHAIN_PREFIX, realPath, storesFile } from './stores.ts
 import { testConnection } from './testConnection.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
-export { serveMcp, type McpOptions } from './mcp/server.ts';
+export { serveMcp, type Approval, type ApprovalRequest, type Approver, type McpOptions } from './mcp/server.ts';
 
 /** A new random `token` for `createHandler`; whoever starts the server makes one for each launch. */
 export const launchToken = (): string => randomBytes(32).toString('base64url');
@@ -221,6 +221,10 @@ export function createHandler(options: HandlerOptions): Handler {
     const { id, project } = req.body;
     // Only a Connection that is there: nothing made up is written.
     fileOf(project).entry(id);
+    const tier = aiList().connections.find((each) => each.id === id && each.project === project)?.tier;
+    if (tier === 'production' && req.body.askBeforeWrites === false) {
+      throw httpError(400, 'A production connection always asks before writes');
+    }
     ai.change(req.body);
     const changed = aiList().connections.find((each) => each.id === id && each.project === project);
     if (!changed) throw httpError(404, 'There is no such connection; it may have been deleted');
