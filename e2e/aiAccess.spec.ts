@@ -68,3 +68,44 @@ test('Settings turn each MCP tool on or off for every Connection; all start on',
   await open();
   await expect(tool).not.toBeChecked();
 });
+
+test('Settings mask columns per Connection, with patterns, and state the limit of masking', async ({
+  page,
+  request,
+  server,
+}) => {
+  await post(request, server, API_PATHS.connections, { engine: 'mysql', host: '127.0.0.1', port: 3306, name: 'shop_dev' });
+  const open = async () => {
+    await button(page, 'Settings').click();
+    await page.getByRole('button', { name: 'MCP server' }).click();
+  };
+  const mask = page.getByRole('switch', { name: 'Mask columns on shop_dev' });
+  const patterns = page.getByRole('textbox', { name: 'Masked column patterns for shop_dev' });
+
+  await page.goto(server.url);
+  await open();
+  await expect(mask).not.toBeChecked();
+  await expect(patterns).toHaveValue('*password*, *secret*, *token*');
+  await expect(page.getByRole('note', { name: 'Masking limit' })).toContainText(
+    'protects against accidents, not against an AI client set on getting round it',
+  );
+
+  let saved = page.waitForResponse((res) => res.request().method() === 'PUT');
+  await mask.click();
+  expect((await saved).status()).toBe(200);
+  await expect(mask).toBeChecked();
+
+  saved = page.waitForResponse((res) => res.request().method() === 'PUT');
+  await patterns.fill('*password*, ssn');
+  await patterns.press('Enter');
+  expect((await saved).status()).toBe(200);
+  expect(JSON.parse(readFileSync(join(server.dataDir, 'ai-settings.json'), 'utf8'))).toEqual({
+    version: 1,
+    connections: [{ id: expect.any(String), masking: { on: true, patterns: ['*password*', 'ssn'] } }],
+  });
+
+  await page.reload();
+  await open();
+  await expect(mask).toBeChecked();
+  await expect(patterns).toHaveValue('*password*, ssn');
+});

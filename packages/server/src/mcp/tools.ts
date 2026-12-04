@@ -3,6 +3,7 @@ import {
   ENGINES,
   TIERS,
   type AiAccess,
+  type AiConnection,
   type AiConnectionList,
   type ConnectionRef,
   type Engine,
@@ -12,6 +13,7 @@ import { classify, quoteName } from '@agentable/shared/sql';
 import { z, type ZodRawShape } from 'zod';
 import type { AiCall } from '../aiActivity.ts';
 import type { Session } from '../drivers/driver.ts';
+import { maskedUse, maskOf, maskRows } from './masking.ts';
 
 /** What a tool works with. One per MCP session; tools to come add to it (sessions). */
 export interface ToolContext {
@@ -94,7 +96,10 @@ const listConnections = tool({
     ),
   },
   run: async (context) => ({
-    connections: context.connections().connections.filter((connection) => connection.access !== 'none'),
+    connections: context
+      .connections()
+      .connections.filter((connection) => connection.access !== 'none')
+      .map(({ id, project, name, engine, tier, access }) => ({ id, project, name, engine, tier, access })),
   }),
 });
 
@@ -113,15 +118,35 @@ type Named = { connection: string; project?: string };
 /** What reading rows takes. */
 const READS: AiAccess = 'read-only';
 
+/** Whether a column of the Connection is masked: its values are never given to AI clients. */
+export const maskedBy = ({ masking }: Pick<AiConnection, 'masking'>): ((column: string) => boolean) =>
+  masking?.on ? maskOf(masking.patterns) : () => false;
+
+/**
+ * Of the read `sql`, which result columns to mask, by name. Refused, as `blocked`, when it uses a masked column
+ * other than as a bare output column: in an expression, a function, `WHERE`, `JOIN`, `ORDER BY`, a subquery.
+ */
+export function unmasked(engine: Engine, sql: string, masked: (column: string) => boolean) {
+  const { misused, outputs } = maskedUse(engine, sql, masked);
+  if (misused !== undefined) {
+    throw blocked(
+      `The masked column ${misused} may only be read as a column of its own, whose values are masked; ` +
+        'it may not be used in an expression, a function, WHERE, JOIN, ORDER BY or a subquery. ' +
+        "The user masks columns in Agentable's Settings.",
+    );
+  }
+  return outputs;
+}
+
 /**
  * Runs `use` on a session of a Connection that AI clients may see, with at least the AI access `least`. One
- * with AI access None is refused as if it were not there.
+ * with AI access None is refused as if it were not there. `masked` tells its masked columns.
  */
 async function connected<T>(
   context: ToolContext,
   { connection: id, project }: Named,
   least: AiAccess,
-  use: (session: Session, engine: Engine) => Promise<T>,
+  use: (session: Session, engine: Engine, masked: (column: string) => boolean) => Promise<T>,
 ): Promise<T> {
   const found = context
     .connections()
@@ -133,7 +158,10 @@ async function connected<T>(
         'The user can change that in Agentable\'s Settings.',
     );
   }
-  return context.session({ id, ...(project !== undefined && { project }) }, (session) => use(session, found.engine));
+  const masked = maskedBy(found);
+  return context.session({ id, ...(project !== undefined && { project }) }, (session) =>
+    use(session, found.engine, masked),
+  );
 }
 
 /** As `connected`, in `schema` or else the Connection's default one. */
@@ -141,12 +169,12 @@ function inSchema<T>(
   context: ToolContext,
   { schema, ...named }: Named & { schema?: string },
   least: AiAccess,
-  use: (session: Session, schema: string, engine: Engine) => Promise<T>,
+  use: (session: Session, schema: string, engine: Engine, masked: (column: string) => boolean) => Promise<T>,
 ): Promise<T> {
-  return connected(context, named, least, async (session, engine) => {
+  return connected(context, named, least, async (session, engine, masked) => {
     const found = schema ?? (await session.schemas()).find((each) => each.isDefault)?.name;
     if (found === undefined) throw new Error('The connection has no default schema; name one');
-    return use(session, found, engine);
+    return use(session, found, engine, masked);
   });
 }
 
@@ -158,8 +186,17 @@ export function readStatement(engine: Engine, sql: string): string {
   return sql;
 }
 
-/** Up to `rows` rows of the read `sql`, within `limits`; `cut` says what was left out, and why. */
-async function readRows(session: Session, sql: string, limits: Limits, rows = limits.rows) {
+/**
+ * Up to `rows` rows of the read `sql`, within `limits`, the values of the columns `masked` tells masked; `cut`
+ * says what was left out, and why.
+ */
+async function readRows(
+  session: Session,
+  sql: string,
+  limits: Limits,
+  masked: (column: string) => boolean,
+  rows = limits.rows,
+) {
   const wanted = Math.min(rows, limits.rows);
   let late = false;
   const timer = setTimeout(() => {
@@ -178,13 +215,14 @@ async function readRows(session: Session, sql: string, limits: Limits, rows = li
   // Stopped, some answer all the same: MySQL's SLEEP does.
   if (late) throw stopped();
   if (!('columns' in result)) return { columns: [], rows: [] };
+  const columns = result.columns.map(({ name }) => name);
   const kept: Value[][] = [];
   let size = 2;
-  for (const row of result.rows) {
+  for (const row of maskRows(columns, result.rows, masked)) {
     size += JSON.stringify(row).length + 1;
     if (size > limits.bytes) {
       return {
-        columns: result.columns.map(({ name }) => name),
+        columns,
         rows: kept,
         cut: `Only the first ${kept.length} rows: the result is limited to ${limits.bytes} bytes.`,
       };
@@ -192,7 +230,7 @@ async function readRows(session: Session, sql: string, limits: Limits, rows = li
     kept.push(row);
   }
   return {
-    columns: result.columns.map(({ name }) => name),
+    columns,
     rows: kept,
     ...(result.more && { cut: `Only the first ${kept.length} rows; there are more.` }),
   };
@@ -239,6 +277,10 @@ const describeTable = tool({
         type: z.string().describe('As the database writes it'),
         nullable: z.boolean(),
         default: z.string().optional().describe('The SQL expression of its default'),
+        masked: z
+          .literal(true)
+          .optional()
+          .describe('Its values are masked: read it only as a column of its own, never in an expression or WHERE'),
       }),
     ),
     keys: z
@@ -267,10 +309,11 @@ const describeTable = tool({
     triggers: z.array(z.object({ name: z.string(), timing: z.string() })),
   },
   run: (context, args) =>
-    inSchema(context, args, 'schema-only', async (session, schema) => {
+    inSchema(context, args, 'schema-only', async (session, schema, _engine, masked) => {
       const structure = await session.table(schema, args.table);
       if (structure.columns.length === 0) throw new Error(`There is no table ${args.table} in ${schema}`);
-      return { schema, table: args.table, ...structure };
+      const columns = structure.columns.map((column) => ({ ...column, ...(masked(column.name) && { masked: true }) }));
+      return { schema, table: args.table, ...structure, columns };
     }),
 });
 
@@ -278,8 +321,8 @@ const sampleRows = tool({
   name: 'sample_rows',
   title: 'Sample rows',
   description:
-    'Reads the first rows of a table, as they come. Takes read-only access or more. Results are limited in ' +
-    'rows, size and time.',
+    'Reads the first rows of a table, as they come; the values of masked columns are masked. Takes read-only ' +
+    'access or more. Results are limited in rows, size and time.',
   kind: 'read',
   input: {
     ...connectionInput,
@@ -289,9 +332,9 @@ const sampleRows = tool({
   },
   output: { schema: z.string(), table: z.string(), ...rowsOutput },
   run: (context, args) =>
-    inSchema(context, args, READS, async (session, schema, engine) => {
+    inSchema(context, args, READS, async (session, schema, engine, masked) => {
       const from = `${quoteName(engine, schema)}.${quoteName(engine, args.table)}`;
-      const read = await readRows(session, `SELECT * FROM ${from}`, context.limits, args.limit ?? 20);
+      const read = await readRows(session, `SELECT * FROM ${from}`, context.limits, masked, args.limit ?? 20);
       return { schema, table: args.table, ...read };
     }),
 });
@@ -305,15 +348,17 @@ const query = tool({
   title: 'Run a read query',
   description:
     'Runs one statement that reads (SELECT, WITH, SHOW, VALUES, ...) and answers its rows. Several statements, ' +
-    'or one that may write, are refused; it runs in a read-only session. Takes read-only access or more. ' +
-    'Results are limited in rows, size and time.',
+    'or one that may write, are refused; it runs in a read-only session. A masked column (describe_table ' +
+    'marks them) may only be read as a column of its own, and its values are masked. Takes read-only access ' +
+    'or more. Results are limited in rows, size and time.',
   kind: 'read',
   input: { ...connectionInput, sql: sqlInput, limit: limitInput },
   output: rowsOutput,
   run: (context, args) =>
-    connected(context, args, READS, (session, engine) =>
-      readRows(session, readStatement(engine, args.sql), context.limits, args.limit),
-    ),
+    connected(context, args, READS, (session, engine, masked) => {
+      const sql = readStatement(engine, args.sql);
+      return readRows(session, sql, context.limits, unmasked(engine, sql, masked), args.limit);
+    }),
 });
 
 interface PlanOutput {
@@ -343,9 +388,11 @@ const explain = tool({
   input: { ...connectionInput, sql: sqlInput },
   output: { plan: z.array(planNode) },
   run: (context, args) =>
-    connected(context, args, READS, async (session, engine) => ({
-      plan: await session.explain(readStatement(engine, args.sql)),
-    })),
+    connected(context, args, READS, async (session, engine, masked) => {
+      const sql = readStatement(engine, args.sql);
+      unmasked(engine, sql, masked);
+      return { plan: await session.explain(sql) };
+    }),
 });
 
 /** Every tool, in the order AI clients and Settings list them. A new tool is added here. */

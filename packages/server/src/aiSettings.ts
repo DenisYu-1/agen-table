@@ -6,6 +6,8 @@ import {
   type AiAccessChange,
   type AiConnection,
   type AiConnectionList,
+  type AiMasking,
+  type AiMaskingChange,
   type Connection,
   type ConnectionRef,
 } from '@agentable/shared';
@@ -14,10 +16,10 @@ import { httpError, versionedFile } from './jsonFile.ts';
 const VERSION = 1;
 
 /**
- * What this install decided about AI for one Connection. Later per-Connection AI settings (ask before writes,
- * masked columns) go here too.
+ * What this install decided about AI for one Connection. Later per-Connection AI settings (ask before writes)
+ * go here too.
  */
-export type AiConnectionSettings = ConnectionRef & { access?: AiAccess };
+export type AiConnectionSettings = ConnectionRef & { access?: AiAccess; masking?: AiMasking };
 
 /** `toolsOff`: the MCP tools turned off, by name. A tool not in it is on, so a tool added later starts on. */
 type Data = { version: number; connections: AiConnectionSettings[]; toolsOff?: string[] };
@@ -35,24 +37,36 @@ export function aiSettingsFile(dataDir: string) {
     ({ connections, toolsOff }) => Array.isArray(connections) && (toolsOff === undefined || Array.isArray(toolsOff)),
   );
 
+  /** Sets some of what is decided for a Connection. */
+  function set({ id, project }: ConnectionRef, change: Omit<AiConnectionSettings, 'id' | 'project'>) {
+    if (typeof id !== 'string' || !id) throw httpError(400, 'id must be text');
+    if (project !== undefined && typeof project !== 'string') throw httpError(400, 'project must be text');
+    const data = file.read();
+    const ref = { id, ...(project !== undefined && { project }) };
+    const current = data.connections.find((entry) => same(entry, ref));
+    const next = { ...current, ...ref, ...change };
+    file.write({
+      ...data,
+      connections: current
+        ? data.connections.map((entry) => (entry === current ? next : entry))
+        : [...data.connections, next],
+    });
+  }
+
   return {
     /** What was set for a Connection; nothing when nothing was. */
     of: (ref: ConnectionRef): AiConnectionSettings | undefined =>
       file.read().connections.find((entry) => same(entry, ref)),
     change({ id, project, access }: AiAccessChange) {
-      if (typeof id !== 'string' || !id) throw httpError(400, 'id must be text');
-      if (project !== undefined && typeof project !== 'string') throw httpError(400, 'project must be text');
       if (!AI_ACCESS.includes(access)) throw httpError(400, `access must be one of ${AI_ACCESS.join(', ')}`);
-      const data = file.read();
-      const ref = { id, ...(project !== undefined && { project }) };
-      const current = data.connections.find((entry) => same(entry, ref));
-      const next = { ...current, ...ref, access };
-      file.write({
-        ...data,
-        connections: current
-          ? data.connections.map((entry) => (entry === current ? next : entry))
-          : [...data.connections, next],
-      });
+      set({ id, project }, { access });
+    },
+    mask({ id, project, on, patterns }: AiMaskingChange) {
+      if (typeof on !== 'boolean') throw httpError(400, 'on must be true or false');
+      if (!Array.isArray(patterns) || !patterns.every((each) => typeof each === 'string')) {
+        throw httpError(400, 'patterns must be a list of text');
+      }
+      set({ id, project }, { masking: { on, patterns: patterns.map((each) => each.trim()).filter(Boolean) } });
     },
     /** Whether the MCP tool of that name is on. */
     toolOn: (name: string): boolean => !(file.read().toolsOff ?? []).includes(name),
@@ -101,8 +115,10 @@ export function aiConnections(store: StoreConnections, settings: AiSettings): Ai
   const entryOf = (connection: Connection, project?: string): AiConnection => {
     const ref = { id: connection.id, ...(project !== undefined && { project }) };
     const tier = connection.tier ?? 'local';
-    const access = settings.of(ref)?.access ?? AI_ACCESS_DEFAULTS[tier];
-    return { ...ref, name: connection.name, engine: connection.engine, tier, access };
+    const set = settings.of(ref);
+    const access = set?.access ?? AI_ACCESS_DEFAULTS[tier];
+    const masking = set?.masking;
+    return { ...ref, name: connection.name, engine: connection.engine, tier, access, ...(masking && { masking }) };
   };
   const connections = [
     ...read(store.personal).map((connection) => entryOf(connection)),
