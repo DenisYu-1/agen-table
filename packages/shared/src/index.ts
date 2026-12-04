@@ -120,6 +120,11 @@ export const API_PATHS = {
    * `PUT` an `AiAccessChange`, which answers the `AiConnection` as it now is.
    */
   aiAccess: '/api/ai/access',
+  /**
+   * The AI clients this install's MCP server can be added to. `GET` answers an `AiClientList`; `POST` an
+   * `AiClientInstall` adds it to that client's config, which answers the `AiClient` as it now is.
+   */
+  aiClients: '/api/ai/clients',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -652,6 +657,41 @@ export interface AiConnectionList {
 }
 
 export type AiAccessChange = ConnectionRef & { access: AiAccess };
+
+/** The AI clients whose config Agentable can add its MCP server to, with one click. */
+export const AI_CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor'] as const;
+export type AiClientId = (typeof AI_CLIENTS)[number];
+
+/** How an AI client starts this install's MCP server: `agentable --mcp`, as an absolute path. */
+export interface McpCommand {
+  command: string;
+  args: string[];
+}
+
+export interface AiClient {
+  id: AiClientId;
+  name: string;
+  /** The client's own config file, where its MCP servers are. */
+  configPath: string;
+  /** It has this install's server, with this install's command. */
+  installed: boolean;
+  /** What to add to `configPath` by hand; empty when there is no command. */
+  snippet: string;
+}
+
+export interface AiClientList {
+  /** The server's name in the clients' configs. */
+  name: string;
+  /** Left out when this install cannot be started by an AI client, as the browser app in development. */
+  command?: McpCommand;
+  /** For any other AI client: the `mcpServers` entry most of them read. Left out with `command`. */
+  snippet?: string;
+  clients: AiClient[];
+}
+
+export interface AiClientInstall {
+  client: AiClientId;
+}
 
 /** How the home page shows the Connections. */
 export const LAYOUTS = ['cards', 'list'] as const;
