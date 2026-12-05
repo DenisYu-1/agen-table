@@ -85,6 +85,26 @@ describe('Embedding host options', () => {
     },
   );
 
+  it('opens only the Project folders the host allows', async () => {
+    const asked: string[] = [];
+    const { project, send } = await start({
+      allowProject: async (folder) => {
+        asked.push(folder);
+        return folder === project;
+      },
+    });
+    const other = join(root, 'other');
+    mkdirSync(other);
+
+    const refused = await send('POST', API_PATHS.projects, { path: other });
+    expect(refused.status).toBe(403);
+    expect(existsSync(join(other, '.host'))).toBe(false);
+    expect((await send('GET', API_PATHS.connections)).body.projects).toEqual([]);
+
+    expect((await send('POST', API_PATHS.projects, { path: project })).status).toBe(200);
+    expect(asked).toEqual([other, project]);
+  });
+
   it('offers the Cross-check at launch unless told not to', async () => {
     expect((await (await start()).send('GET', API_PATHS.info)).body.launchCrossCheck).toBeUndefined();
     await Promise.all(opened.splice(0).map((one) => one.close()));

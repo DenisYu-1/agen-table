@@ -43,13 +43,17 @@ export function projectsIn(dataDir: string, homeDir: string, projectFolder: stri
   return {
     list: () => file.read().projects,
     fileOf,
-    /** Remembers the folder, and answers the path it is known by from now on. */
-    open(typed: unknown): string {
+    /**
+     * Remembers the folder, and answers the path it is known by from now on. `allowed`: whether the host lets
+     * this folder be opened (403 when not); asked with the path as it will be known.
+     */
+    async open(typed: unknown, allowed?: (folder: string) => boolean | Promise<boolean>): Promise<string> {
       const full = typeof typed === 'string' && typed.startsWith('~/') ? join(homeDir, typed.slice(2)) : typed;
       if (typeof full !== 'string' || !isAbsolute(full)) {
         throw httpError(400, 'A Project is opened by the full path of its folder');
       }
       const path = resolve(full);
+      if (allowed && !(await allowed(path))) throw httpError(403, `${path} is not a Project this app may open`);
       if (!isFolder(path)) throw httpError(400, `There is no folder ${path}`);
       const data = file.read();
       if (!data.projects.includes(path)) file.write({ ...data, projects: [...data.projects, path] });

@@ -35,6 +35,24 @@ export interface AccessTarget {
   engine: Engine;
   /** The Project folder it is saved in, as the server knows it; left out, it is a Personal connection. */
   project?: string;
+  /** What the section last set with `setDraft` for this Connection: kept while another Connection is shown. */
+  draft?: AccessDraft;
+  /**
+   * The section's own unsaved change of this Connection, or `undefined` for none. It counts as an unsaved change
+   * of the Connection: Apply and OK save it with `apply`, Cancel drops it with the dialog's other drafts.
+   */
+  setDraft: (draft: AccessDraft | undefined) => void;
+}
+
+/** What a host's access section changed for one Connection and has not saved. */
+export interface AccessDraft {
+  /** The host's own: the dialog only hands it back as `AccessTarget.draft`. */
+  value: unknown;
+  /**
+   * Saves it, on Apply or OK, once the Connection itself is saved: a new one has its id by then. A rejection is
+   * shown, and the draft stays.
+   */
+  apply: (connection: { id: string; project?: string }) => Promise<void>;
 }
 
 /** What the dialog shows first. */
@@ -89,6 +107,8 @@ interface Draft {
   storedIn: string;
   /** What it was when last saved; left out for a new one, which is unsaved. */
   pristine?: string;
+  /** The host's access section's unsaved change. */
+  access?: AccessDraft;
 }
 
 const text = (value: unknown) => (value === undefined ? '' : String(value));
@@ -97,7 +117,10 @@ const text = (value: unknown) => (value === undefined ? '' : String(value));
 const snapshotOf = ({ engine, values, password, askPassword, tunnel, sshSecret, sshAskSecret, safety, storedIn }: Draft) =>
   JSON.stringify({ engine, values, password, askPassword, tunnel, sshSecret, sshAskSecret, safety, storedIn });
 
-const isDirty = (draft: Draft) => draft.pristine === undefined || snapshotOf(draft) !== draft.pristine;
+/** Whether the Connection itself differs from what is saved. */
+const connectionDirty = (draft: Draft) => draft.pristine === undefined || snapshotOf(draft) !== draft.pristine;
+
+const isDirty = (draft: Draft) => connectionDirty(draft) || draft.access !== undefined;
 
 let counter = 0;
 const newKey = () => `draft-${++counter}`;
@@ -340,9 +363,10 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
           sshSecret: typedSshSecret(one),
           project: one.storedIn || undefined,
         };
-        let made: SavedConnection;
+        let made: SavedConnection | undefined;
         try {
-          if (one.saved) {
+          if (!connectionDirty(one)) made = undefined;
+          else if (one.saved) {
             const path = connectionPath(one.saved.connection.id, one.saved.project);
             made = (await fetchJson(path, { method: 'PUT', body })) as SavedConnection;
           } else if (one.copyOf) {
@@ -357,14 +381,31 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
           select(one.key);
           throw new Error(`${one.values.name || 'A connection'} was not saved: ${errorText(reason)}`, { cause: reason });
         }
-        changed = true;
-        const { passwordProblem, ...connection } = made;
-        if (passwordProblem) notices.push(passwordProblem);
-        const steps = test.tried?.steps;
-        if (steps && one.key === selected && !one.saved) {
-          await recordTest(fetchJson, { id: connection.id, project: one.storedIn || undefined }, steps);
+        let connection: Connection;
+        if (made) {
+          changed = true;
+          const { passwordProblem, ...rest } = made;
+          connection = rest;
+          if (passwordProblem) notices.push(passwordProblem);
+          const steps = test.tried?.steps;
+          if (steps && one.key === selected && !one.saved) {
+            await recordTest(fetchJson, { id: connection.id, project: one.storedIn || undefined }, steps);
+          }
+        } else connection = one.saved!.connection;
+        const project = made ? one.storedIn || undefined : one.saved!.project;
+        // Saved as it is now: what is left to save is the access section's change.
+        const fresh = savedDraft(connection, project, one.key);
+        if (one.access) {
+          setDrafts((all) => all.map((other) => (other.key === one.key ? { ...fresh, access: one.access } : other)));
+          try {
+            await one.access.apply({ id: connection.id, ...(project !== undefined && { project }) });
+          } catch (reason) {
+            select(one.key);
+            throw new Error(`What Agents may do on ${one.values.name || 'a connection'} was not saved: ${errorText(reason)}`, {
+              cause: reason,
+            });
+          }
         }
-        const fresh = savedDraft(connection, one.storedIn || undefined, one.key);
         setDrafts((all) => all.map((other) => (other.key === one.key ? fresh : other)));
       }
       setNotice(notices.join(' ') || undefined);
@@ -627,6 +668,8 @@ function Sections({ draft, section, list, inView, bind, change, accessSection, t
     name: draft.values.name,
     engine,
     ...(draft.saved?.project !== undefined && { project: draft.saved.project }),
+    ...(draft.access && { draft: draft.access }),
+    setDraft: (access) => change((one) => ({ ...one, access }), false),
   };
   return (
     <>

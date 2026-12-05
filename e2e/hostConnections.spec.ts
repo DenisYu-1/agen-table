@@ -272,3 +272,38 @@ test('prefills a new Connection from the .env the host names, and offers none wi
   await dialog(page).getByRole('button', { name: 'Cancel' }).click();
   await expect(node(page, 'dialog-shop')).toHaveCount(0);
 });
+
+test("keeps the host's access section's change as a draft: saved on Apply or OK, dropped on Cancel", async ({ page, host }) => {
+  const heard = page.locator('output');
+  const hostAccess = dialog(page).getByRole('checkbox', { name: 'Host access' });
+  await open(page, host.url, { access: '1' });
+  await properties(page, 'Shop A');
+  const id = (await saved(page, host)).find(({ name }) => name === 'Shop A')!.id;
+
+  await hostAccess.check();
+  await expect(footer(page)).toContainText('Unsaved changes in 1 connection');
+  await entry(page, 'Sample shop').click();
+  await expect(hostAccess).not.toBeChecked();
+  await entry(page, 'Shop A').click();
+  await expect(hostAccess).toBeChecked();
+  await dialog(page).getByRole('button', { name: 'Cancel' }).click();
+  await expect(heard).not.toContainText('access of');
+
+  await properties(page, 'Shop A');
+  await expect(hostAccess).not.toBeChecked();
+  await hostAccess.check();
+  await dialog(page).getByRole('button', { name: 'Apply' }).click();
+  await expect(heard).toContainText(`access of ${id} saved`);
+  await expect(footer(page)).not.toContainText('Unsaved');
+  await expect(hostAccess).not.toBeChecked();
+
+  // A new Connection gets it once it has an id.
+  await dialog(page).getByRole('button', { name: 'Add connection' }).click();
+  await field(page, 'Name').fill('Host access shop');
+  await hostAccess.check();
+  await dialog(page).getByRole('button', { name: 'OK' }).click();
+  await expect(dialog(page)).toBeHidden();
+  const made = (await saved(page, host)).find(({ name }) => name === 'Host access shop');
+  expect(made).toBeDefined();
+  await expect(heard).toContainText(`access of ${made!.id} saved`);
+});

@@ -86,6 +86,11 @@ export interface HandlerOptions {
    * leaves the Cross-check to when the user asks for it.
    */
   launchCrossCheck?: boolean;
+  /**
+   * Whether a folder may be opened as a Project, asked with its absolute path each time one is opened (opening
+   * writes this Store's folder into it later). Refused, the request is a 403. Left out, any folder may be.
+   */
+  allowProject?: (folder: string) => boolean | Promise<boolean>;
 }
 
 export interface StoreIdentity {
@@ -114,7 +119,7 @@ const API_PREFIX = '/api/';
 const isOrigin = (value: string) => URL.canParse(value) && new URL(value).origin === value;
 
 export function createHandler(options: HandlerOptions): Handler {
-  const { token, dataDir, homeDir, store, secrets, keychain = keychainSecrets, origin: allowed, launchCrossCheck } = options;
+  const { token, dataDir, homeDir, store, secrets, keychain = keychainSecrets, origin: allowed, launchCrossCheck, allowProject } = options;
   const required = {
     token,
     dataDir,
@@ -227,7 +232,9 @@ export function createHandler(options: HandlerOptions): Handler {
   }
   const outcome = (problem: string | undefined): PasswordOutcome => (problem ? { passwordProblem: problem } : {});
   type Body = { Body: Record<string, unknown> };
-  app.post<Body>(API_PATHS.projects, withBody, async (req) => ({ path: projects.open(req.body.path) }));
+  app.post<Body>(API_PATHS.projects, withBody, async (req) => ({
+    path: await projects.open(req.body.path, allowProject),
+  }));
   app.delete<{ Querystring: { path?: string } }>(API_PATHS.projects, async (req) => {
     projects.close(req.query.path);
     return {};

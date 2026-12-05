@@ -38,7 +38,7 @@ import type { ConsoleTab } from './consoles.ts';
 import { ENGINE_INFO } from './engines.ts';
 import { useExplorer } from './explorer.ts';
 import type { Item } from './home.ts';
-import type { AgentableStore } from './store.ts';
+import { pendingWords, type AgentableStore } from './store.ts';
 import { useTheme } from './theme.ts';
 
 /** What every part is told by its host. */
@@ -523,8 +523,6 @@ export interface TableTabProps extends TabProps {
   onShowInExplorer?: (connectionId: string, schema: string, table: string) => void;
 }
 
-const pendingWords = (count: number) => `${count} pending ${count === 1 ? 'change' : 'changes'}`;
-
 /** One table's rows: the Grid, its filter and sort, Pending changes and their Review. */
 export function TableTab(props: TableTabProps) {
   const { store, project, sessionKey, tabId, connectionId, schema, table, where, theme } = props;
@@ -591,6 +589,8 @@ export type ConsoleProps = TabProps;
 interface ConsoleState {
   text: string;
   manual?: boolean;
+  /** The text as it was last saved as a Saved query: SQL other than that is unsaved work. */
+  saved?: string;
 }
 
 /** A query console on one Connection: run, explain, format, the transaction mode, Result, Plan and Messages. */
@@ -612,30 +612,43 @@ export function Console(props: ConsoleProps) {
       manual: manual ?? kept?.manual,
     };
   }, [ready, session.id, connectionId, item, kept, manual]);
-  const save = (change: Partial<ConsoleState>) => {
-    const now = { text: text.current ?? kept?.text ?? '', manual: manual ?? kept?.manual, ...change };
-    store.keep(sessionKey, tabId, { text: now.text, ...(now.manual && { manual: true }) });
-  };
   const tell = useUnsaved(onUnsavedChange);
+  const save = (change: Partial<ConsoleState>) => {
+    const before = store.stateOf(sessionKey, tabId) as ConsoleState | undefined;
+    const now = { text: text.current ?? before?.text ?? '', manual: manual ?? before?.manual, saved: before?.saved, ...change };
+    store.keep(sessionKey, tabId, {
+      text: now.text,
+      ...(now.manual && { manual: true }),
+      ...(now.saved !== undefined && { saved: now.saved }),
+    });
+    tell(store.unsavedNow(sessionKey, tabId) !== undefined);
+  };
   const onTransaction = (state?: TransactionState) => {
     session.transaction = state;
     store.setUnsaved(sessionKey, tabId, state ? 'the open transaction' : undefined);
-    tell(!!state);
+    tell(store.unsavedNow(sessionKey, tabId) !== undefined);
   };
-  /** The host asked to close the tab, and waits for the answer. */
-  const [closing, setClosing] = useState<(agreed: boolean) => void>();
+  // SQL kept from before a reload may be unsaved already.
+  useEffect(() => {
+    if (ready) tell(store.unsavedNow(sessionKey, tabId) !== undefined);
+  }, [ready, store, sessionKey, tabId, tell]);
+  /** The host asked to close the tab, and waits for the answer; `transaction`: what would go is an open one. */
+  const [closing, setClosing] = useState<{ answer: (agreed: boolean) => void; transaction: boolean }>();
   useEffect(
     () =>
       store.guard(sessionKey, tabId, {
         confirm: () =>
           new Promise<boolean>((resolve) =>
-            setClosing(() => (agreed: boolean) => {
-              setClosing(undefined);
-              resolve(agreed);
+            setClosing({
+              transaction: !!session.transaction,
+              answer: (agreed: boolean) => {
+                setClosing(undefined);
+                resolve(agreed);
+              },
             }),
           ),
       }),
-    [store, sessionKey, tabId],
+    [store, sessionKey, tabId, session],
   );
   return (
     <Part store={store} theme={theme}>
@@ -659,7 +672,7 @@ export function Console(props: ConsoleProps) {
           }}
           onConnected={() => {}}
           projects={path ? [path] : []}
-          onSaved={() => {}}
+          onSaved={() => save({ saved: text.current ?? (store.stateOf(sessionKey, tabId) as ConsoleState | undefined)?.text ?? '' })}
           onManual={(next) => {
             setManual(next);
             save({ manual: next });
@@ -668,16 +681,20 @@ export function Console(props: ConsoleProps) {
         />
       )}
       {closing && (
-        <Dialog aria-label={`Close ${tab?.title ?? 'console'}?`} onClose={() => closing(false)}>
+        <Dialog aria-label={`Close ${tab?.title ?? 'console'}?`} onClose={() => closing.answer(false)}>
           <div className="flex flex-col gap-3">
             <h2 className="h m-0 text-[20px] wrap-anywhere">Close {tab?.title ?? 'console'}?</h2>
-            <p className="m-0">It has a transaction open. Closing rolls it back: what was not committed is gone.</p>
+            <p className="m-0">
+              {closing.transaction
+                ? 'It has a transaction open. Closing rolls it back: what was not committed is gone.'
+                : 'Its SQL is not saved as a query. Closing loses it.'}
+            </p>
             <div className="flex flex-wrap justify-end gap-2">
-              <button type="button" className="btn" onClick={() => closing(false)}>
+              <button type="button" className="btn" onClick={() => closing.answer(false)}>
                 Keep open
               </button>
-              <button type="button" className="btn btn-primary" onClick={() => closing(true)}>
-                Roll back and close
+              <button type="button" className="btn btn-primary" onClick={() => closing.answer(true)}>
+                {closing.transaction ? 'Roll back and close' : 'Close without saving'}
               </button>
             </div>
           </div>

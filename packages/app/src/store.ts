@@ -6,6 +6,7 @@
 import { API_PATHS, type ConnectionList, type TabStates, type TransactionState } from '@agentable/shared';
 import { errorText, type FetchJson } from './api.ts';
 import { newId } from './consoles.ts';
+import { pendingCount, pendingFromJson, type PendingJson } from './gridEdits.ts';
 import type { Item } from './home.ts';
 import { keyOf } from './home.ts';
 
@@ -26,6 +27,21 @@ export interface Reveal {
 
 /** Saved this long after the last change. */
 const SAVE_AFTER_MS = 300;
+
+/** The words for a Table tab's Pending changes. */
+export const pendingWords = (count: number) => `${count} pending ${count === 1 ? 'change' : 'changes'}`;
+
+/** What a tab's kept state would lose: a Table tab's Pending changes, a Console's SQL not saved as a query. */
+function unsavedIn(state: Record<string, unknown> | undefined): string | undefined {
+  if (!state) return undefined;
+  const { pending, text, saved } = state;
+  if (pending) {
+    const count = pendingCount(pendingFromJson(pending as PendingJson));
+    return count > 0 ? pendingWords(count) : undefined;
+  }
+  if (typeof text === 'string' && text.trim() !== '' && text !== saved) return 'the SQL that is not saved as a query';
+  return undefined;
+}
 
 const tabKey = (sessionKey: string, tabId: string) => JSON.stringify([sessionKey, tabId]);
 
@@ -66,9 +82,12 @@ export class AgentableStore {
 
   // ----- The host's part -----
 
-  /** Whether the tab holds what closing it would lose: Pending changes, or a Console's open transaction. */
-  hasUnsavedWork(sessionKey: string, tabId: string): boolean {
-    return this.unsaved.has(tabKey(sessionKey, tabId));
+  /**
+   * Whether the tab holds what closing it would lose: Pending changes, a Console's SQL not saved as a Saved query, or
+   * its open transaction. A tab not mounted since the page loaded is answered from what the server kept of it.
+   */
+  async hasUnsavedWork(sessionKey: string, tabId: string): Promise<boolean> {
+    return (await this.unsavedWork(sessionKey, tabId)) !== undefined;
   }
 
   /**
@@ -77,7 +96,7 @@ export class AgentableStore {
    */
   async confirmDiscard(sessionKey: string, tabId: string): Promise<boolean> {
     const key = tabKey(sessionKey, tabId);
-    const what = this.unsaved.get(key);
+    const what = await this.unsavedWork(sessionKey, tabId);
     if (what === undefined) return true;
     const guard = this.guards.get(key);
     if (guard) return guard.confirm();
@@ -227,6 +246,22 @@ export class AgentableStore {
       const [sessionKey, tabId] = JSON.parse(key) as [string, string];
       this.send(sessionKey, tabId);
     }
+  }
+
+  /** What closing the tab would lose, in words, once what the server kept of its session was read. */
+  private async unsavedWork(sessionKey: string, tabId: string): Promise<string | undefined> {
+    // Unread, what is in this page is all there is to go by.
+    await this.loadSession(sessionKey).catch(() => {});
+    return this.unsavedNow(sessionKey, tabId);
+  }
+
+  /**
+   * @internal What closing the tab would lose, in words; `undefined`, nothing. What a mounted tab told (its
+   * Pending changes, a Console's transaction), else what its kept state holds.
+   */
+  unsavedNow(sessionKey: string, tabId: string): string | undefined {
+    const key = tabKey(sessionKey, tabId);
+    return this.unsaved.get(key) ?? unsavedIn(this.states.get(key));
   }
 
   /** @internal What closing the tab would lose, in words; `undefined`, nothing. */

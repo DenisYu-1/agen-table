@@ -23,6 +23,12 @@ const PATH_FIELDS = ['file', ...KEY_FILE_FIELDS] as const;
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
 const SSH_FIELDS = ['sshHost', 'sshPort', 'sshUser', 'sshAuth', 'sshKey', 'sshAskSecret'];
 const SAFETY_FIELDS = ['tier', 'color', 'readOnly', 'confirmWrites'];
+/**
+ * Only what a time zone's name or offset is made of, and no quote: the name is written into the SQL that sets it
+ * (`startSession`), which checks it again there.
+ */
+export const isTimeZoneName = (text: string) => /^[\w+\-:/]{1,64}$/.test(text);
+
 const SESSION_FIELDS = ['comment', 'timeZone', 'rowsPerPage', 'statementTimeout', 'runOnConnect'];
 const SERVER_FIELDS = ['host', 'port', 'user', 'database', 'askPassword', 'tlsMode', ...TLS_FILE_FIELDS, ...SSH_FIELDS];
 const INPUT_FIELDS = ['name', 'engine', 'file', ...SERVER_FIELDS, ...SAFETY_FIELDS, ...SESSION_FIELDS];
@@ -74,8 +80,7 @@ export function inputOf(value: unknown): ConnectionInput {
     return number;
   };
   const timeZone = optional('timeZone');
-  // Written into the SQL that sets it: only what a time zone's name is made of.
-  if (timeZone !== undefined && !/^[\w+\-:/]{1,64}$/.test(timeZone)) {
+  if (timeZone !== undefined && !isTimeZoneName(timeZone)) {
     throw new Error('timeZone must be the name or offset of a time zone, such as UTC or Europe/Berlin');
   }
   const settings = {

@@ -202,3 +202,27 @@ test('a Console with a transaction open reports it, and asks before the host clo
   await page.getByRole('dialog', { name: /^Close / }).getByRole('button', { name: 'Roll back and close' }).click();
   await expect(heard(page)).toContainText('closed console');
 });
+
+test('a Console with SQL not saved as a query asks before the host closes it; once saved, it closes', async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'Sample shop').click();
+  await explorer(page).getByRole('button', { name: 'Open query console' }).click();
+  await tabBox(page).getByRole('textbox', { name: 'SQL' }).click();
+  await page.keyboard.type('SELECT name FROM products');
+  await expect(heard(page)).toContainText('unsaved console');
+
+  await page.getByRole('button', { name: 'Close console' }).click();
+  const ask = page.getByRole('dialog', { name: /^Close / });
+  await expect(ask).toContainText('Its SQL is not saved as a query.');
+  await ask.getByRole('button', { name: 'Keep open' }).click();
+  await expect(heard(page)).toContainText('kept console');
+
+  await tabBox(page).getByRole('button', { name: 'Save…' }).click();
+  const save = page.getByRole('dialog', { name: 'Save query' });
+  await save.getByLabel('Name').fill('names');
+  await save.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(heard(page)).toContainText('saved console');
+  await page.getByRole('button', { name: 'Close console' }).click();
+  await expect(heard(page)).toContainText('closed console');
+});

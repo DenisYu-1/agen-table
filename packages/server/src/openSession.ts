@@ -1,7 +1,7 @@
 import type { Duplex } from 'node:stream';
 import type { ConnectAnswers, ConnectionInput, ConnectionRef, ConnectQuestions } from '@agentable/shared';
 import type { allowedFilesIn } from './allowedFiles.ts';
-import { inputOf, type connectionsFile } from './connections.ts';
+import { inputOf, isTimeZoneName, type connectionsFile } from './connections.ts';
 import type { Session } from './drivers/driver.ts';
 import { DRIVERS } from './drivers/index.ts';
 import { httpError } from './jsonFile.ts';
@@ -34,8 +34,10 @@ const statementTimeoutOf = ({ statementTimeout }: ConnectionInput) =>
 
 /** What each session on the Connection starts with: its time zone, then what the user wants run on connect. */
 async function startSession(target: ConnectionInput, session: Session) {
-  // The name was checked to hold no quote; SQLite has no time zone of a session.
+  // SQLite has no time zone of a session.
   const { timeZone, runOnConnect } = target;
+  // Written into the SQL below: what is not a time zone's name, such as a quote, never gets there.
+  if (timeZone && !isTimeZoneName(timeZone)) throw httpError(400, 'timeZone must be the name or offset of a time zone');
   if (timeZone && target.engine === 'postgresql') await session.query(`SET TIME ZONE '${timeZone}'`);
   else if (timeZone && target.engine !== 'sqlite') await session.query(`SET time_zone = '${timeZone}'`);
   if (runOnConnect) await session.run(runOnConnect);

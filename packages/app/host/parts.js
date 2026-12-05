@@ -84,8 +84,29 @@ function Host() {
           ...common,
           // The host's switches: the `.env` to import from, and its own access section in the Connections dialog.
           envFile: params.get('env') ?? undefined,
+          // Its one setting is a draft of the dialog's, saved on Apply or OK and dropped on Cancel.
           accessSection: params.get('access')
-            ? (connection) => h('p', null, `Access of ${connection.name}`)
+            ? (connection) =>
+                h(
+                  Fragment,
+                  null,
+                  h('p', null, `Access of ${connection.name}`),
+                  h(
+                    'label',
+                    null,
+                    h('input', {
+                      type: 'checkbox',
+                      checked: connection.draft?.value === true,
+                      onChange: (event) =>
+                        connection.setDraft(
+                          event.target.checked
+                            ? { value: true, apply: async (saved) => hear(`access of ${saved.id} saved`) }
+                            : undefined,
+                        ),
+                    }),
+                    'Host access',
+                  ),
+                )
             : undefined,
           onOpenTable: openTable,
           onOpenConsole: (connectionId) => {
