@@ -48,6 +48,11 @@ interface Props {
    * transaction for sure. Also told when the Console goes.
    */
   onTransaction: (transaction?: TransactionState) => void;
+  /**
+   * The session outlives the component: whoever mounted it closes it. A host may unmount a Console while
+   * another tab shows. `used`: it has run something; `transaction`: what it has open.
+   */
+  session?: { used: boolean; transaction?: TransactionState };
 }
 
 /** What was sent, and the editor's whole text then. `explain`: for its plan, not to be run. */
@@ -91,9 +96,9 @@ const databaseOf = ({ connection }: Item) =>
 
 /** One Console: its toolbar, its editor and what the last run answered. */
 export function ConsoleView(props: Props) {
-  const { fetchJson, tab, item, shown, onChange, onConnected, projects, onSaved, onManual, onTransaction } = props;
+  const { fetchJson, tab, item, shown, onChange, onConnected, projects, onSaved, onManual, onTransaction, session } = props;
   const [run, setRun] = useState<Run>({});
-  const [transaction, setTransaction] = useState<TransactionState>();
+  const [transaction, setTransaction] = useState<TransactionState | undefined>(session?.transaction);
   /** Commit or Rollback is on its way. */
   const [ending, setEnding] = useState(false);
   const safety = item && safetyOf(item.connection);
@@ -108,7 +113,7 @@ export function ConsoleView(props: Props) {
   /** What showed before what is being sent, to show again if the user does not confirm it. */
   const before = useRef<Run>({});
   /** The server may have a session of this Console. */
-  const used = useRef(false);
+  const used = useRef(session?.used ?? false);
   const busy = useRef(false);
   // The dialect stays as it was if the Connection goes.
   const [engine, setEngine] = useState<Engine>(item?.connection.engine ?? 'sqlite');
@@ -117,12 +122,12 @@ export function ConsoleView(props: Props) {
   // The session goes with the Console.
   useEffect(
     () => () => {
-      if (!used.current) return;
+      if (!used.current || session) return;
       const path = `${API_PATHS.consoles}?${new URLSearchParams({ console: tab.id })}`;
       // Nobody is left to tell.
       fetchJson(path, { method: 'DELETE' }).catch(() => {});
     },
-    [fetchJson, tab.id],
+    [fetchJson, tab.id, session],
   );
 
   const open = transaction ?? (manual && (run.running || ending) ? 'open' : undefined);
@@ -131,7 +136,7 @@ export function ConsoleView(props: Props) {
     report.current = onTransaction;
   });
   useEffect(() => report.current(open), [open]);
-  useEffect(() => () => report.current(undefined), []);
+  useEffect(() => () => void (!session && report.current(undefined)), [session]);
 
   const say = (text: string, failed?: boolean) => {
     const time = new Date().toLocaleTimeString('en-GB');
@@ -192,6 +197,7 @@ export function ConsoleView(props: Props) {
     if (busy.current || !item) return;
     busy.current = true;
     used.current = true;
+    if (session) session.used = true;
     answers.current = { ...answers.current, ...more };
     // Not what only asked something about it.
     if (!run.questions && !run.confirm) before.current = run;

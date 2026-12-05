@@ -13,6 +13,25 @@ export interface Pending {
 
 export const NO_CHANGES: Pending = { updates: new Map(), deletes: new Map(), inserts: [] };
 
+/** Pending changes as JSON can carry them, to be kept while the page is reloaded. */
+export interface PendingJson {
+  updates: [number, { original: Value[]; set: [number, CellValue][] }][];
+  deletes: [number, Value[]][];
+  inserts: [number, CellValue][][];
+}
+
+export const pendingToJson = ({ updates, deletes, inserts }: Pending): PendingJson => ({
+  updates: [...updates].map(([target, { original, set }]) => [target, { original, set: [...set] }]),
+  deletes: [...deletes],
+  inserts: inserts.map((cells) => [...cells]),
+});
+
+export const pendingFromJson = ({ updates, deletes, inserts }: PendingJson): Pending => ({
+  updates: new Map(updates.map(([target, { original, set }]) => [target, { original, set: new Map(set) }])),
+  deletes: new Map(deletes),
+  inserts: inserts.map((cells) => new Map(cells)),
+});
+
 /** The target of the `at`th new row: below zero, where rows read are not. */
 export const newRow = (at: number) => -1 - at;
 const insertOf = (target: number) => -1 - target;

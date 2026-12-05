@@ -35,6 +35,7 @@ import { historyIn, historyRoutes } from './history.ts';
 import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
 import { openConsoleRoutes } from './openConsoles.ts';
+import { tabStateRoutes } from './tabStates.ts';
 import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
 import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
@@ -48,7 +49,7 @@ import { openSample } from './sample.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
 import { httpError } from './jsonFile.ts';
 import { settingsFile } from './settings.ts';
-import { isFolderName, KEYCHAIN_PREFIX, realPath, storesFile } from './stores.ts';
+import { isFolderPath, KEYCHAIN_PREFIX, realPath, storesFile } from './stores.ts';
 import { testConnection } from './testConnection.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
@@ -80,13 +81,21 @@ export interface HandlerOptions {
    * the API, is the host's job.
    */
   origin?: string;
+  /**
+   * Whether the app compares this Store with the others when it starts (ADR 0002). Default `true`; `false`
+   * leaves the Cross-check to when the user asks for it.
+   */
+  launchCrossCheck?: boolean;
 }
 
 export interface StoreIdentity {
   id: string;
   /** What the user is shown. */
   label: string;
-  /** The folder name this install uses inside a Project, such as `.agentable`. */
+  /**
+   * The folder this install uses inside a Project, such as `.agentable`, or a relative path of plain folder
+   * names such as `.host/modules/database`.
+   */
   projectFolder: string;
 }
 
@@ -105,7 +114,7 @@ const API_PREFIX = '/api/';
 const isOrigin = (value: string) => URL.canParse(value) && new URL(value).origin === value;
 
 export function createHandler(options: HandlerOptions): Handler {
-  const { token, dataDir, homeDir, store, secrets, keychain = keychainSecrets, origin: allowed } = options;
+  const { token, dataDir, homeDir, store, secrets, keychain = keychainSecrets, origin: allowed, launchCrossCheck } = options;
   const required = {
     token,
     dataDir,
@@ -118,8 +127,8 @@ export function createHandler(options: HandlerOptions): Handler {
   for (const [name, value] of Object.entries(required)) {
     if (!value) throw new Error(`createHandler needs a ${name}`);
   }
-  if (!isFolderName(store.projectFolder)) {
-    throw new Error('createHandler needs store.projectFolder to be one folder name');
+  if (!isFolderPath(store.projectFolder)) {
+    throw new Error('createHandler needs store.projectFolder to be a relative path of plain folder names');
   }
   if (allowed !== undefined && !isOrigin(allowed)) {
     throw new Error(`createHandler needs an origin such as https://host.example, not ${JSON.stringify(allowed)}`);
@@ -139,7 +148,14 @@ export function createHandler(options: HandlerOptions): Handler {
       return reply.code(403).send({ error: 'forbidden origin' });
     }
   });
-  app.get(API_PATHS.info, async (): Promise<AppInfo> => ({ name: 'Agentable', version: product.version }));
+  app.get(
+    API_PATHS.info,
+    async (): Promise<AppInfo> => ({
+      name: 'Agentable',
+      version: product.version,
+      ...(launchCrossCheck === false && { launchCrossCheck }),
+    }),
+  );
   const settings = settingsFile(dataDir);
   app.get(API_PATHS.settings, async () => settings.read());
   app.put<{ Body: Settings }>(
@@ -347,6 +363,7 @@ export function createHandler(options: HandlerOptions): Handler {
   historyRoutes(app, history);
   consoleRoutes(app, { sessions, connectionOf, answersIn }, history);
   openConsoleRoutes(app, API_PATHS.consoleTabs, dataDir);
+  tabStateRoutes(app, API_PATHS.tabStates, dataDir);
   // Fastify has no logger here, and must not get one that records bodies: these carry passwords.
   app.post<Body>(API_PATHS.testConnection, withBody, async (req): Promise<TestConnectionResult> => {
     const { connection, id, project } = req.body;

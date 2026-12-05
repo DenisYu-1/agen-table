@@ -40,6 +40,8 @@ interface Props {
   fetchJson: FetchJson;
   /** The one being edited. Left out, a new one is made. */
   connection?: Connection;
+  /** For a new one: its Engine, picked already, so that the details show first. */
+  engine?: Engine;
   /** The Project it is in; left out, it is a Personal connection. */
   project?: string;
   /** The opened Projects, any of which it can be stored in. */
@@ -54,7 +56,7 @@ interface Props {
 /** The design's New connection flow: paste a URL or pick the Engine, then its details. Editing starts at the details. */
 export function ConnectionPage(props: Props) {
   const { fetchJson, pickFile, connection, project, projects, onToggleTheme, onClose, onSaved } = props;
-  const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
+  const [engine, setEngine] = useState<Engine | undefined>(connection?.engine ?? props.engine);
   /** What a pasted URL said, to start the details with. */
   const [pasted, setPasted] = useState<ParsedConnectionUrl>();
   const title = connection?.name ?? (engine ? `New ${ENGINE_INFO[engine].name} connection` : 'New connection');

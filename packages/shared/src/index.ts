@@ -92,6 +92,11 @@ export const API_PATHS = {
   /** The open Console tabs, to be there again after a restart. `GET` and `PUT` carry `OpenConsoles`. */
   consoleTabs: '/api/consoles/tabs',
   /**
+   * What an Embedding host's Table tabs and Consoles hold, by session key and tab id. `GET <this>?session=`
+   * answers `TabStates`; `PUT <this>?session=&tab=` with any JSON object keeps it; `DELETE` the same forgets it.
+   */
+  tabStates: '/api/tab-states',
+  /**
    * `POST` a `ConsoleRunRequest` of one statement, which answers a `ConsoleExplainResult`: its plan, in the
    * Console's session. The statement is not run.
    */
@@ -123,9 +128,16 @@ export const TOKEN_HEADER = 'x-agentable-token';
 /** The browser receives the token once, as this query parameter of the page URL. */
 export const TOKEN_QUERY_PARAM = 'token';
 
+/** What the tabs of one session hold, by tab id. */
+export interface TabStates {
+  tabs: Record<string, Record<string, unknown>>;
+}
+
 export interface AppInfo {
   name: string;
   version: string;
+  /** `false`: the host turned off the Cross-check when the app starts. */
+  launchCrossCheck?: false;
 }
 
 export const THEMES = ['system', 'light', 'dark'] as const;

@@ -1,0 +1,204 @@
+import { mkdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
+import { expect, type Page } from '@playwright/test';
+import { test } from './hostFixture.ts';
+
+/**
+ * The Explorer, Table tab and Console as a host lays them out (packages/app/host/parts.js): each in a box of its
+ * own, sharing one store; the host keeps the tab list and tells each part its Project and session key.
+ */
+
+const heard = (page: Page) => page.locator('output');
+const explorer = (page: Page) => page.locator('#explorer');
+const tabBox = (page: Page) => page.locator('#tab');
+const tree = (page: Page) => explorer(page).getByRole('tree', { name: 'Database objects' });
+const node = (page: Page, name: string) => tree(page).getByRole('treeitem', { name, exact: true });
+const grid = (page: Page, table: string) => tabBox(page).getByRole('table', { name: `Rows of ${table}` });
+const cell = (page: Page, table: string, row: number, column: number) =>
+  grid(page, table).locator('tbody tr:not([aria-hidden]):not(.new)').nth(row).locator('td:not(.rn)').nth(column);
+
+test.describe.configure({ mode: 'serial' });
+
+let projects: { a: string; b: string };
+
+test.beforeAll(async ({ host, request }) => {
+  for (const file of ['connections.json', 'projects.json', 'tab-states.json']) {
+    rmSync(join(host.dataDir, file), { force: true });
+  }
+  projects = { a: join(host.root, 'shop-a'), b: join(host.root, 'shop-b') };
+  const headers = { [TOKEN_HEADER]: host.token };
+  // The Personal sample, and one Project connection in each Project, to the same file.
+  const sample = await request.post(host.api + API_PATHS.sample, { headers });
+  expect(sample.ok()).toBe(true);
+  const { file } = (await sample.json()) as { file: string };
+  for (const [name, path] of Object.entries(projects)) {
+    mkdirSync(path, { recursive: true });
+    expect((await request.post(host.api + API_PATHS.projects, { headers, data: { path } })).ok()).toBe(true);
+    const data = { name: `Shop ${name.toUpperCase()}`, engine: 'sqlite', file, project: path };
+    expect((await request.post(host.api + API_PATHS.connections, { headers, data })).ok()).toBe(true);
+  }
+});
+
+/** Opens the host's page as after a start: no session from an earlier test, nothing the host remembered. */
+async function open(page: Page, url: string, { api, token, dataDir }: { api: string; token: string; dataDir: string }) {
+  rmSync(join(dataDir, 'tab-states.json'), { force: true });
+  const headers = { [TOKEN_HEADER]: token };
+  const { connected } = (await (await page.request.get(api + API_PATHS.explorer, { headers })).json()) as {
+    connected: { id: string; project?: string }[];
+  };
+  for (const { id, project } of connected) {
+    const query = new URLSearchParams({ id, ...(project !== undefined && { project }) });
+    await page.request.delete(`${api}${API_PATHS.explorer}?${query}`, { headers });
+  }
+  await page.goto(`${url.replace('/?', '/parts.html?')}&a=${encodeURIComponent(projects.a)}&b=${encodeURIComponent(projects.b)}`);
+  await page.evaluate(() => sessionStorage.clear());
+  await page.reload();
+  await expect(node(page, 'Sample shop')).toBeVisible();
+}
+
+async function connectSample(page: Page) {
+  await explorer(page).getByRole('button', { name: 'Connect Sample shop', exact: true }).click();
+  await expect(node(page, 'customers')).toBeVisible();
+}
+
+test('lists the Project connections of the Project the host gives, and the Personal ones', async ({ page, host }) => {
+  await open(page, host.url, host);
+  await expect(node(page, 'Shop A')).toBeVisible();
+  await expect(node(page, 'Shop B')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'Project B' }).click();
+  await expect(node(page, 'Shop B')).toBeVisible();
+  await expect(node(page, 'Shop A')).toHaveCount(0);
+
+  await page.getByRole('button', { name: 'No project' }).click();
+  await expect(node(page, 'Shop B')).toHaveCount(0);
+  await expect(node(page, 'Sample shop')).toBeVisible();
+});
+
+test('says when the filter finds no table', async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await explorer(page).getByRole('searchbox', { name: 'Filter' }).fill('nothing like it');
+  await expect(explorer(page).getByText('No tables match.')).toBeVisible();
+});
+
+test("opening a table in the Explorer asks the host, whose Table tab shows the table's rows", async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'customers').dblclick();
+  await expect(heard(page)).toContainText('table main.customers');
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Ada Park');
+
+  // F4, and the toolbar, on a selected table.
+  await node(page, 'products').click();
+  await node(page, 'products').press('F4');
+  await expect(cell(page, 'products', 0, 1)).toHaveText('Notebook');
+  await node(page, 'orders').click();
+  await explorer(page).getByRole('button', { name: 'Edit data' }).click();
+  await expect(heard(page)).toContainText('table main.orders');
+
+  await explorer(page).getByRole('button', { name: 'Open query console' }).click();
+  await expect(heard(page)).toContainText('console');
+  await expect(tabBox(page).getByRole('textbox', { name: 'SQL' })).toBeVisible();
+});
+
+test("a Table tab's filter is back after a reload", async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'customers').dblclick();
+  await tabBox(page).getByRole('textbox', { name: 'WHERE' }).fill("city = 'Zagreb'");
+  await tabBox(page).getByRole('textbox', { name: 'WHERE' }).press('Enter');
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Boris Novak');
+
+  await page.reload();
+  await expect(tabBox(page).getByRole('textbox', { name: 'WHERE' })).toHaveValue("city = 'Zagreb'");
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Boris Novak');
+});
+
+test('a Table tab with pending changes reports them and asks before the host closes it', async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'products').dblclick();
+  await cell(page, 'products', 0, 1).dblclick();
+  await tabBox(page).getByRole('textbox', { name: 'Edit cell' }).fill('Sketchbook');
+  await tabBox(page).getByRole('textbox', { name: 'Edit cell' }).press('Enter');
+  await expect(heard(page)).toContainText('unsaved products');
+
+  await page.getByRole('button', { name: 'Close products' }).click();
+  const ask = page.getByRole('dialog', { name: 'Discard 1 pending change?' });
+  await ask.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(heard(page)).toContainText('kept products');
+  await expect(cell(page, 'products', 0, 1)).toHaveText('Sketchbook');
+
+  await page.getByRole('button', { name: 'Close products' }).click();
+  await page.getByRole('dialog', { name: 'Discard 1 pending change?' }).getByRole('button', { name: 'Discard' }).click();
+  await expect(heard(page)).toContainText('closed products');
+  await expect(grid(page, 'products')).toHaveCount(0);
+});
+
+test("a Console's SQL is back after a reload, and it runs", async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'Sample shop').click();
+  await explorer(page).getByRole('button', { name: 'Open query console' }).click();
+  const sql = tabBox(page).getByRole('textbox', { name: 'SQL' });
+  await sql.click();
+  await page.keyboard.type('SELECT name FROM products WHERE id = 2');
+  await page.waitForTimeout(600);
+  await page.reload();
+  await expect(tabBox(page).getByRole('textbox', { name: 'SQL' })).toHaveText('SELECT name FROM products WHERE id = 2');
+  await tabBox(page).getByRole('button', { name: 'Run' }).click();
+  await expect(tabBox(page).getByRole('table', { name: 'Result' })).toContainText('Fountain pen');
+});
+
+test("a Table tab's DDL selects its table in the Explorer, and Ask agent hands the host what is looked at", async ({
+  page,
+  host,
+}) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'orders').dblclick();
+  await tabBox(page).getByRole('textbox', { name: 'WHERE' }).fill("status = 'paid'");
+  await tabBox(page).getByRole('textbox', { name: 'WHERE' }).press('Enter');
+  await tabBox(page).getByRole('button', { name: 'Ask agent' }).click();
+  await expect(heard(page)).toContainText(
+    `ask Table main.orders on the database connection "Sample shop" (sqlite), filtered by WHERE status = 'paid'`,
+  );
+
+  await node(page, 'Sample shop').click();
+  await tabBox(page).getByRole('button', { name: 'DDL' }).click();
+  await expect(heard(page)).toContainText('explorer main.orders');
+  await expect(node(page, 'orders')).toHaveAttribute('aria-selected', 'true');
+  await expect(explorer(page).getByRole('region', { name: 'DDL' })).toContainText('CREATE TABLE');
+});
+
+test("the context menu paints a Connection with its color", async ({ page, host }) => {
+  await open(page, host.url, host);
+  await node(page, 'Shop A').click({ button: 'right' });
+  await page.getByRole('menu', { name: 'Actions of Shop A' }).getByRole('menuitemradio', { name: 'red' }).click();
+  await expect(node(page, 'Shop A')).toHaveAttribute('data-color', 'red');
+  const res = await page.request.get(host.api + API_PATHS.connections, { headers: { [TOKEN_HEADER]: host.token } });
+  const list = (await res.json()) as { projects: { connections: { name: string; color?: string }[] }[] };
+  expect(list.projects.flatMap(({ connections }) => connections).find(({ name }) => name === 'Shop A')?.color).toBe('red');
+});
+
+test('a Console with a transaction open reports it, and asks before the host closes it', async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'Sample shop').click();
+  await explorer(page).getByRole('button', { name: 'Open query console' }).click();
+  await tabBox(page).getByRole('button', { name: 'Manual' }).click();
+  await tabBox(page).getByRole('textbox', { name: 'SQL' }).click();
+  await page.keyboard.type("UPDATE products SET name = 'Pencil' WHERE id = 4");
+  await tabBox(page).getByRole('button', { name: 'Run' }).click();
+  await expect(tabBox(page).getByRole('status', { name: 'Transaction' })).toHaveText('Transaction open');
+  await expect(heard(page)).toContainText('unsaved console');
+
+  await page.getByRole('button', { name: 'Close console' }).click();
+  await page.getByRole('dialog', { name: /^Close / }).getByRole('button', { name: 'Keep open' }).click();
+  await expect(heard(page)).toContainText('kept console');
+  await page.getByRole('button', { name: 'Close console' }).click();
+  await page.getByRole('dialog', { name: /^Close / }).getByRole('button', { name: 'Roll back and close' }).click();
+  await expect(heard(page)).toContainText('closed console');
+});
