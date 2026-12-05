@@ -5,10 +5,13 @@ export type { Theme } from '@agentable/shared';
 export { Agentable, type AgentableProps } from './Agentable.tsx';
 export { createFetchJson, type FetchJson } from './api.ts';
 export { AgentableStore, createAgentableStore } from './store.ts';
+export type { AccessTarget, DialogStart } from './components/ConnectionsDialog.tsx';
 export {
+  ConnectionsDialog,
   Console,
   Explorer,
   TableTab,
+  type ConnectionsDialogProps,
   type ConsoleProps,
   type ExplorerProps,
   type OpenTableCallback,

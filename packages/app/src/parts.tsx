@@ -3,7 +3,7 @@
  * all sharing one `AgentableStore`. Each fills the box it is given, keeps to its own styles and never reads or
  * changes the page's URL. There is no home page, Project picker or tab strip: the host has its own.
  */
-import { API_PATHS, COLORS, ENGINES, type Engine, type Theme, type TransactionState } from '@agentable/shared';
+import { API_PATHS, COLORS, ENGINES, type Theme, type TransactionState } from '@agentable/shared';
 import {
   ChevronsDownUp,
   Plug,
@@ -25,6 +25,11 @@ import {
 } from 'react';
 import { connectionPath, errorText, explorerPath } from './api.ts';
 import { ConnectQuestionDialogs } from './components/ConnectQuestionDialogs.tsx';
+import {
+  ConnectionsDialog as DialogView,
+  type AccessTarget,
+  type DialogStart,
+} from './components/ConnectionsDialog.tsx';
 import { ConsoleView } from './components/ConsoleView.tsx';
 import { Dialog } from './components/Dialog.tsx';
 import { ExplorerTree, isRow, rowsOf, type Row } from './components/ExplorerTree.tsx';
@@ -33,7 +38,6 @@ import type { ConsoleTab } from './consoles.ts';
 import { ENGINE_INFO } from './engines.ts';
 import { useExplorer } from './explorer.ts';
 import type { Item } from './home.ts';
-import { ConnectionPage } from './pages/ConnectionPage.tsx';
 import type { AgentableStore } from './store.ts';
 import { useTheme } from './theme.ts';
 
@@ -90,6 +94,10 @@ export interface ExplorerProps extends PartProps {
   onOpenTable: OpenTableCallback;
   /** A query console is to be opened on a Connection: the host shows a new Console. */
   onOpenConsole: (connectionId: string) => void;
+  /** The absolute path of the `.env` a new Connection can be imported from. Left out, there is no such import. */
+  envFile?: string;
+  /** Shown in the Connections dialog in place of the library's own controls of what Agents may do. */
+  accessSection?: (connection: AccessTarget) => ReactNode;
 }
 
 /** Where a menu is, and for what. */
@@ -104,7 +112,8 @@ interface Menu {
  * pane under it, and a context menu on its rows.
  */
 export function Explorer(props: ExplorerProps) {
-  const { store, project, theme, onOpenTable, onOpenConsole } = props;
+  const { store, project, theme, onOpenTable, onOpenConsole, envFile, accessSection } = props;
+  const shared = useShared(store);
   const opened = useProject(store, project);
   const scope = useMemo(() => ({ project: opened.path ?? project }), [opened.path, project]);
   const explorer = useExplorer(store.fetchJson, true, false, project === undefined ? {} : scope);
@@ -116,6 +125,10 @@ export function Explorer(props: ExplorerProps) {
     if (opened.path) reload();
   }, [opened.path, reload]);
   useEffect(() => store.putConnections(read), [store, read]);
+  // The Connections dialog, here or the host's own, saved some.
+  useEffect(() => {
+    if (shared.connectionsVersion) reload();
+  }, [shared.connectionsVersion, reload]);
 
   const openTable = (item: Item, schema: string, table: string) => onOpenTable(item.connection.id, schema, table);
   const rows = rowsOf(explorer, openTable).filter(isRow);
@@ -136,7 +149,8 @@ export function Explorer(props: ExplorerProps) {
   );
 
   const [adding, setAdding] = useState(false);
-  const [editing, setEditing] = useState<{ item?: Item; engine?: Engine }>();
+  const [editing, setEditing] = useState<DialogStart>();
+  const edit = (on: Item) => setEditing({ connectionId: on.connection.id, project: on.project?.path });
   const [menu, setMenu] = useState<Menu>();
   const [modify, setModify] = useState<string>();
   const asking = items.find(({ key }) => attempts[key]?.questions);
@@ -200,7 +214,7 @@ export function Explorer(props: ExplorerProps) {
           aria-label="Properties"
           title="Properties"
           disabled={!item}
-          onClick={() => item && setEditing({ item })}
+          onClick={() => item && edit(item)}
         >
           <Settings2 size={14} strokeWidth={1.5} aria-hidden />
         </button>
@@ -247,6 +261,20 @@ export function Explorer(props: ExplorerProps) {
               </button>
             ))}
             <span className="msep" />
+            {envFile && (
+              <button
+                type="button"
+                role="menuitem"
+                className="mi"
+                onClick={() => {
+                  setAdding(false);
+                  setEditing({ envFile });
+                }}
+              >
+                <span className="min-w-0 flex-1">Import from .env</span>
+                <span className="help">{envFile.split(/[/\\]/).slice(-2).join('/')}</span>
+              </button>
+            )}
             <button
               type="button"
               role="menuitem"
@@ -334,7 +362,7 @@ export function Explorer(props: ExplorerProps) {
                   onClick={close(() => connectOrNot(menu.row.item))}
                 />
                 <span className="msep" />
-                <MenuItem label="Properties…" onClick={close(() => setEditing({ item: menu.row.item }))} />
+                <MenuItem label="Properties…" onClick={close(() => edit(menu.row.item))} />
                 <div role="group" aria-label="Color" className="flex items-center gap-1.5 px-2 py-1">
                   <span className="help flex-1">Color</span>
                   {[undefined, ...COLORS].map((color) => (
@@ -357,24 +385,16 @@ export function Explorer(props: ExplorerProps) {
           </div>
         </div>
       )}
-      {editing && (
-        <Dialog wide aria-label="Connection" onClose={() => setEditing(undefined)}>
-          <div className="flex h-[80vh] min-h-0 flex-col">
-            <ConnectionPage
-              fetchJson={store.fetchJson}
-              connection={editing.item?.connection}
-              engine={editing.engine}
-              project={editing.item ? editing.item.project?.path : (opened.path ?? undefined)}
-              projects={explorer.list?.projects ?? []}
-              onToggleTheme={() => {}}
-              onClose={() => setEditing(undefined)}
-              onSaved={() => {
-                setEditing(undefined);
-                reload();
-              }}
-            />
-          </div>
-        </Dialog>
+      {editing && explorer.list && (
+        <DialogView
+          fetchJson={store.fetchJson}
+          list={explorer.list}
+          project={opened.path ?? undefined}
+          start={editing}
+          accessSection={accessSection}
+          onSaved={() => store.connectionsChanged()}
+          onClose={() => setEditing(undefined)}
+        />
       )}
       {asking && (
         <ConnectQuestionDialogs
@@ -384,6 +404,51 @@ export function Explorer(props: ExplorerProps) {
           onAnswer={(more) => explorer.connect(asking, { ...attempts[asking.key]!.answers, ...more })}
           onCancel={() => explorer.abandon(asking.key)}
           onDismissHostKey={() => explorer.abandon(asking.key)}
+        />
+      )}
+    </Part>
+  );
+}
+
+export interface ConnectionsDialogProps extends Omit<PartProps, 'sessionKey'> {
+  /** What is shown first: a saved Connection, a new one of an Engine, or a new one from a `.env` file. */
+  start?: DialogStart;
+  /** Shown in place of the library's own controls of what Agents may do. */
+  accessSection?: (connection: AccessTarget) => ReactNode;
+  /** Closed: by OK, Cancel, Esc or a click beside it. */
+  onClose: () => void;
+}
+
+/**
+ * The Connections dialog, a modal over the host's window: the Connections in view listed on the left, one edited at
+ * a time in General, SSH tunnel, SSL / TLS and Advanced, a draft of each kept until Apply or OK. The Explorer
+ * opens it by itself; a host may open it too.
+ */
+export function ConnectionsDialog(props: ConnectionsDialogProps) {
+  const { store, project, theme, start, accessSection, onClose } = props;
+  const shared = useShared(store);
+  const opened = useProject(store, project);
+  useEffect(() => store.wantConnections(), [store]);
+  // A Project the Connections were read without.
+  const asked = useRef<string>(undefined);
+  useEffect(() => {
+    const { path } = opened;
+    if (!path || !shared.list || shared.list.projects.some((one) => one.path === path) || asked.current === path) return;
+    asked.current = path;
+    store.refreshConnections();
+  }, [store, opened, shared.list]);
+  const ready = shared.list && opened.path !== undefined && (!opened.path || shared.list.projects.some((one) => one.path === opened.path));
+  return (
+    <Part store={store} theme={theme}>
+      {ready && (
+        <DialogView
+          fetchJson={store.fetchJson}
+          list={shared.list!}
+          project={opened.path ?? undefined}
+          start={start}
+          accessSection={accessSection}
+          onSaved={() => store.connectionsChanged()}
+          onClose={onClose}
         />
       )}
     </Part>

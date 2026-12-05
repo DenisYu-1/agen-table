@@ -15,6 +15,11 @@ export const API_PATHS = {
    * saves nothing; `POST` an `ImportRequest` saves what was accepted and answers a `PasswordOutcome`.
    */
   importEnv: '/api/import/env',
+  /**
+   * `GET <this>?file=<absolute path>` answers an `EnvFileScan`: the Connections that one `.env` file describes,
+   * with their passwords, for a new Connection to start from. Nothing is saved.
+   */
+  importEnvFile: '/api/import/env-file',
   /** The same for that Project's PhpStorm data sources. */
   importPhpStorm: '/api/import/phpstorm',
   /** `POST` a `TestConnectionRequest`. */
@@ -232,8 +237,21 @@ export function safetyOf({ tier = 'local', readOnly, confirmWrites, tlsMode }: S
   };
 }
 
+/** A note, and what each session on the Connection starts with. */
+export interface SessionSettings {
+  comment?: string;
+  /** The session's time zone, as the Engine names it (`UTC`, `Europe/Berlin`, `+02:00`). SQLite has none. */
+  timeZone?: string;
+  /** How many rows a Table tab reads at a time. Left out, the app's own number. */
+  rowsPerPage?: number;
+  /** How many seconds one statement may take before it is given up. Left out, there is no limit. */
+  statementTimeout?: number;
+  /** SQL run once each session has signed in, before anything else. */
+  runOnConnect?: string;
+}
+
 /** What the user decides about a Connection. It never carries a password. */
-export type ConnectionInput = SafetySettings & { name: string } & (
+export type ConnectionInput = SafetySettings & SessionSettings & { name: string } & (
   | (TlsSettings & SshSettings & {
       engine: (typeof SERVER_ENGINES)[number];
       host: string;
@@ -341,6 +359,24 @@ export interface ImportScan {
   candidates: ImportCandidate[];
   skipped: ImportSkipped[];
   /** Files that could not be read. */
+  problems: string[];
+}
+
+/** A Connection one `.env` file describes, to start a new one from. */
+export interface EnvDraft {
+  /** The file it was read from. */
+  source: string;
+  connection: ConnectionInput;
+  /** What the file says the password is. */
+  password?: string;
+  /** What was found but is not taken over. */
+  note?: string;
+}
+
+export interface EnvFileScan {
+  drafts: EnvDraft[];
+  skipped: ImportSkipped[];
+  /** The file could not be read. */
   problems: string[];
 }
 

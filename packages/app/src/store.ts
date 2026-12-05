@@ -47,6 +47,8 @@ export class AgentableStore {
   private revealListeners = new Set<(reveal: Reveal) => void>();
   /** Counts the schema changes made through any part: open tables read their structure and rows again. */
   schemaVersion = 0;
+  /** Counts the times the Connections were changed through the Connections dialog: the Explorer reads them again. */
+  connectionsVersion = 0;
 
   constructor(fetchJson: FetchJson) {
     this.fetchJson = fetchJson;
@@ -108,11 +110,15 @@ export class AgentableStore {
 
   private notify() {
     // A new object each time, for `useSyncExternalStore` to see a change.
-    this.snapshot = { list: this.list, problem: this.listProblem, schemaVersion: this.schemaVersion };
+    const { list, listProblem: problem, schemaVersion, connectionsVersion } = this;
+    this.snapshot = { list, problem, schemaVersion, connectionsVersion };
     for (const listener of this.listeners) listener();
   }
 
-  private snapshot: { list?: ConnectionList; problem?: string; schemaVersion: number } = { schemaVersion: 0 };
+  private snapshot: { list?: ConnectionList; problem?: string; schemaVersion: number; connectionsVersion: number } = {
+    schemaVersion: 0,
+    connectionsVersion: 0,
+  };
   /** @internal */
   getSnapshot = () => this.snapshot;
 
@@ -268,6 +274,17 @@ export class AgentableStore {
   onReveal(listener: (reveal: Reveal) => void) {
     this.revealListeners.add(listener);
     return () => void this.revealListeners.delete(listener);
+  }
+
+  /** @internal Connections were saved or removed: every part reads them again. */
+  connectionsChanged() {
+    this.connectionsVersion++;
+    this.notify();
+    // Read in the background: what the tabs show stays meanwhile.
+    this.fetchJson(API_PATHS.connections).then(
+      (found) => this.putConnections(found as ConnectionList),
+      () => {},
+    );
   }
 
   /** @internal A table's structure was changed. */

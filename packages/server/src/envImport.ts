@@ -3,10 +3,11 @@
  * are read as data, nothing in them is run, and nothing is taken from this process's environment.
  */
 import { existsSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
-import type { ConnectionInput, ImportSkipped, Tier } from '@agentable/shared';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import type { ConnectionInput, EnvFileScan, ImportSkipped, Tier } from '@agentable/shared';
 import { DEFAULT_PORTS, parseConnectionUrl } from '@agentable/shared/connectionUrl';
 import { inputOf, mapPaths } from './connections.ts';
+import { httpError } from './jsonFile.ts';
 import { projectReader, sameDatabase, type Found, type Scan } from './importing.ts';
 
 /** Each file overrides those before it. */
@@ -163,7 +164,16 @@ function fromParts(project: string, variables: Variables, besideUrl: boolean): D
   };
 }
 
-export function scanEnv(project: string): Scan {
+/** The Connections one `.env` file describes by itself, each with its password: for a new one to start from. */
+export function scanEnvFile(file: unknown): EnvFileScan {
+  if (typeof file !== 'string' || !isAbsolute(file)) throw httpError(400, 'file must be an absolute path');
+  if (!existsSync(file)) return { drafts: [], skipped: [], problems: [`${file} is not there.`] };
+  const { found, skipped, problems } = scanEnv(dirname(file), basename(file));
+  return { drafts: found, skipped, problems };
+}
+
+/** With `only`, that one file in the folder, and no test configuration. */
+export function scanEnv(project: string, only?: string): Scan {
   const scan: Scan = { found: [], skipped: [], problems: [] };
   const read = projectReader(project, scan.problems);
 
@@ -173,9 +183,9 @@ export function scanEnv(project: string): Scan {
       return assignments ? [{ name, assignments }] : [];
     });
 
-  const app = files(APP_FILES);
-  const tests = files(TEST_FILES);
-  for (const name of PHPUNIT_FILES) {
+  const app = files(only ? [only] : APP_FILES);
+  const tests = only ? [] : files(TEST_FILES);
+  for (const name of only ? [] : PHPUNIT_FILES) {
     const assignments = read(name, phpunit);
     if (assignments) {
       tests.push({ name, assignments });

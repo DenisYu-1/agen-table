@@ -464,7 +464,7 @@ function StoredIn({
   );
 }
 
-type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
+export type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
   label: string;
   mono?: boolean;
   help?: string;
@@ -474,7 +474,7 @@ type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
 const SSH_AUTH_NAMES: Record<SshAuth, string> = { key: 'Key file', agent: 'Agent', password: 'Password' };
 
 /** The design's SSH tunnel section. */
-function SshSection({
+export function SshSection({
   bind,
   bindFile,
   on,
@@ -557,7 +557,7 @@ function SshSection({
 }
 
 /** The design's SSL / TLS section. */
-function TlsSection({
+export function TlsSection({
   mode,
   onMode,
   bindFile,
@@ -601,7 +601,7 @@ function TlsSection({
 }
 
 /** A label and its input: two cells of a `.frow`. With `onBrowse`, a button beside the input. */
-function Field({ label, mono, help, onBrowse, ...input }: FieldProps) {
+export function Field({ label, mono, help, onBrowse, ...input }: FieldProps) {
   const id = useId();
   const box = (
     <input

@@ -23,8 +23,9 @@ const PATH_FIELDS = ['file', ...KEY_FILE_FIELDS] as const;
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
 const SSH_FIELDS = ['sshHost', 'sshPort', 'sshUser', 'sshAuth', 'sshKey', 'sshAskSecret'];
 const SAFETY_FIELDS = ['tier', 'color', 'readOnly', 'confirmWrites'];
+const SESSION_FIELDS = ['comment', 'timeZone', 'rowsPerPage', 'statementTimeout', 'runOnConnect'];
 const SERVER_FIELDS = ['host', 'port', 'user', 'database', 'askPassword', 'tlsMode', ...TLS_FILE_FIELDS, ...SSH_FIELDS];
-const INPUT_FIELDS = ['name', 'engine', 'file', ...SERVER_FIELDS, ...SAFETY_FIELDS];
+const INPUT_FIELDS = ['name', 'engine', 'file', ...SERVER_FIELDS, ...SAFETY_FIELDS, ...SESSION_FIELDS];
 
 type Fields = Record<string, unknown>;
 type Data = { version?: number; connections: Connection[] };
@@ -63,11 +64,33 @@ export function inputOf(value: unknown): ConnectionInput {
   const confirmWrites = choice('confirmWrites', CONFIRM_WRITES);
   const { readOnly } = value;
   if (readOnly !== undefined && typeof readOnly !== 'boolean') throw new Error('readOnly must be true or false');
+  /** A whole number from 1 up, or nothing when left out. */
+  const count = (field: string): number | undefined => {
+    const number = value[field];
+    if (number === undefined) return undefined;
+    if (typeof number !== 'number' || !Number.isInteger(number) || number < 1) {
+      throw new Error(`${field} must be a whole number from 1 up`);
+    }
+    return number;
+  };
+  const timeZone = optional('timeZone');
+  // Written into the SQL that sets it: only what a time zone's name is made of.
+  if (timeZone !== undefined && !/^[\w+\-:/]{1,64}$/.test(timeZone)) {
+    throw new Error('timeZone must be the name or offset of a time zone, such as UTC or Europe/Berlin');
+  }
+  const settings = {
+    comment: optional('comment'),
+    timeZone,
+    rowsPerPage: count('rowsPerPage'),
+    statementTimeout: count('statementTimeout'),
+    runOnConnect: optional('runOnConnect'),
+  };
   const safety = {
     ...(tier && { tier }),
     ...(color && { color }),
     ...(readOnly !== undefined && { readOnly }),
     ...(confirmWrites && { confirmWrites }),
+    ...Object.fromEntries(Object.entries(settings).filter(([, set]) => set !== undefined)),
   };
   if (!SERVER_ENGINES.some((server) => server === engine)) {
     return { name, engine: 'sqlite', file: required('file'), ...safety };

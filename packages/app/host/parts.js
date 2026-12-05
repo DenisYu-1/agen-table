@@ -82,6 +82,11 @@ function Host() {
         { id: 'explorer', style: { width: 340, height: 560 } },
         h(Explorer, {
           ...common,
+          // The host's switches: the `.env` to import from, and its own access section in the Connections dialog.
+          envFile: params.get('env') ?? undefined,
+          accessSection: params.get('access')
+            ? (connection) => h('p', null, `Access of ${connection.name}`)
+            : undefined,
           onOpenTable: openTable,
           onOpenConsole: (connectionId) => {
             hear(`console ${connectionId}`);

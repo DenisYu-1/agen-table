@@ -29,6 +29,18 @@ export function reason(error: unknown): string {
   return message || code || String(error);
 }
 
+const statementTimeoutOf = ({ statementTimeout }: ConnectionInput) =>
+  statementTimeout === undefined ? undefined : statementTimeout * 1000;
+
+/** What each session on the Connection starts with: its time zone, then what the user wants run on connect. */
+async function startSession(target: ConnectionInput, session: Session) {
+  // The name was checked to hold no quote; SQLite has no time zone of a session.
+  const { timeZone, runOnConnect } = target;
+  if (timeZone && target.engine === 'postgresql') await session.query(`SET TIME ZONE '${timeZone}'`);
+  else if (timeZone && target.engine !== 'sqlite') await session.query(`SET time_zone = '${timeZone}'`);
+  if (runOnConnect) await session.run(runOnConnect);
+}
+
 /** A way to one database, with all that the user had to give for it. Nothing is open until it is asked to be. */
 export interface Link {
   /** With an SSH tunnel: signs in to the SSH server. Needed before `through` and `signIn`. */
@@ -112,9 +124,10 @@ export function sessionsFor(dependencies: SessionDependencies) {
         },
       }),
       through,
-      async signIn(queryTimeoutMs) {
+      async signIn(queryTimeoutMs = statementTimeoutOf(target)) {
         const options = { password, timeoutMs: signInTimeoutMs, queryTimeoutMs, stream: through };
         session = unlessClosed(await DRIVERS[target.engine].connect(target, options));
+        await startSession(target, session);
         return session;
       },
       close,

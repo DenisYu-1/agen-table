@@ -41,8 +41,8 @@ export interface TableTabRef {
   where?: string;
 }
 
-/** How many rows are read at a time. */
-const PAGE = 200;
+/** How many rows are read at a time, unless the Connection says. */
+const ROWS_PER_PAGE = 200;
 
 /** What narrows and orders the rows. */
 interface Query {
@@ -112,6 +112,8 @@ export function TableTab(props: Props) {
   const { connection: ref, schema, table } = tab;
   const engine = item?.connection.engine;
   const kept = useRef(initial).current;
+  // Fixed for the tab's life: the rows read so far are kept by page.
+  const PAGE = useRef(item?.connection.rowsPerPage ?? ROWS_PER_PAGE).current;
   const first = useMemo<Query>(
     () => ({ where: kept?.where ?? tab.where ?? '', orderBy: kept?.orderBy ?? '' }),
     [kept, tab.where],

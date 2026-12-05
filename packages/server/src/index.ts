@@ -30,7 +30,7 @@ import { explorerRoutes } from './explorer.ts';
 import { exportRoutes } from './export.ts';
 import { gridRoutes } from './grid.ts';
 import { changeRoutes } from './gridChanges.ts';
-import { scanEnv } from './envImport.ts';
+import { scanEnv, scanEnvFile } from './envImport.ts';
 import { historyIn, historyRoutes } from './history.ts';
 import { homeFile } from './home.ts';
 import { importRoutes } from './importing.ts';
@@ -282,6 +282,7 @@ export function createHandler(options: HandlerOptions): Handler {
   };
   const places = { personal, projectFile: projects.file, keepSecrets };
   importRoutes(app, API_PATHS.importEnv, scanEnv, places);
+  app.get<{ Querystring: { file?: string } }>(API_PATHS.importEnvFile, async (req) => scanEnvFile(req.query.file));
   importRoutes(app, API_PATHS.importPhpStorm, (project) => scanPhpStorm(project, homeDir), places);
   app.post(API_PATHS.sample, async (): Promise<SavedConnection> => openSample(dataDir, personal));
   app.post<Body>(API_PATHS.connections, withBody, async (req) => {
