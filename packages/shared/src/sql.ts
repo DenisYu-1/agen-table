@@ -2,7 +2,7 @@
  * Reading SQL as far as Agentable needs to: where one statement ends and the next begins, in each Engine's
  * dialect. The app, the server and the Read-only check all go by this one reading.
  */
-import type { ConfirmWrites, Engine } from './index.ts';
+import type { ConfirmWrites, Engine, ReadOrWrite } from './index.ts';
 
 export interface Token {
   /**
@@ -226,10 +226,16 @@ const WRITES = ['insert', 'update', 'delete', 'merge', 'create', 'execute', 'ref
  * `read` for a single statement known to read; what cannot be told apart is a `write`. It is not the whole
  * truth: a function that is read from may write, which only the Engine's session stops.
  */
-export function classify(engine: Engine, sql: string): 'read' | 'write' {
+export function classify(engine: Engine, sql: string): ReadOrWrite {
+  const kind = statementKind(engine, sql);
+  return kind === 'not-one' ? 'write' : kind;
+}
+
+/** As `classify`, but `not-one` for none or several statements (a `DELIMITER` line counts as one), no read either. */
+export function statementKind(engine: Engine, sql: string): ReadOrWrite | 'not-one' {
   const { statements, directive } = scan(engine, sql, ';');
   // The server would be sent the `DELIMITER` line too.
-  if (directive || statements.length !== 1) return 'write';
+  if (directive || statements.length !== 1) return 'not-one';
   // MySQL and MariaDB run what these comments hold. Looked for everywhere: how the server reads quotes can be set.
   if (mysqlLike(engine) && /\/\*M?!/i.test(sql)) return 'write';
   const { text } = statements[0]!;
@@ -410,6 +416,13 @@ export function toConfirm(
     else if (ends || commits) inside = false;
     return asks ? [{ index, ...(noWhere && { noWhere: true as const }) }] : [];
   });
+}
+
+/** A name as it is meant, without the quotes it may be written in (`"`, `'`, `` ` `` or `[]`); one not closed too. */
+export function unquotedName(name: string): string {
+  const close = ({ '"': '"', "'": "'", '`': '`', '[': ']' } as Record<string, string>)[name[0]!];
+  if (!close) return name;
+  return name.slice(1, name.length > 1 && name.endsWith(close) ? -1 : undefined).replaceAll(close + close, close);
 }
 
 /** A table or column name as the Engine reads it in a statement, whatever it is made of. */

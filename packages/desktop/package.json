@@ -22,6 +22,7 @@
   "devDependencies": {
     "@agentable/server": "workspace:*",
     "@agentable/shared": "workspace:*",
+    "@modelcontextprotocol/sdk": "^1.32.2",
     "@playwright/test": "^1.65.1",
     "@types/node": "^24.19.4",
     "electron": "^45.5.0",

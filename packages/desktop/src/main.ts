@@ -3,6 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { AGENTABLE_STORE } from '@agentable/shared';
 import { app, BrowserWindow, dialog, ipcMain, session, type OpenDialogOptions, type WebContents } from 'electron';
+import { serveMcp, type Approval, type Approver } from '@agentable/server';
 import { startAppServer } from './appServer.ts';
 
 /** The window shows the app and nothing else: no leaving its Origin, no further windows. */
@@ -37,7 +38,59 @@ function offerPickers(window: BrowserWindow, origin: string) {
   pick('pick-folder', ['openDirectory']);
 }
 
+/** This install's data folder. */
+function dataFolder() {
+  const homeDir = homedir();
+  const dataDir = join(homeDir, '.agentable');
+  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  return { homeDir, dataDir };
+}
+
+const APPROVALS: readonly Approval[] = ['deny', 'once', 'session'];
+
+/**
+ * The approval dialog of the MCP process: native, so it shows with the window closed. Deny is the default, and
+ * what Escape or closing it answers; it closes when the answer is not wanted anymore. What is to be allowed
+ * `onlyOnce` has no "Allow for this session".
+ */
+const askInDialog: Approver = async ({ client, connection, action, details, onlyOnce }, signal) => {
+  await app.whenReady();
+  // No dock icon: brought forward all the same.
+  app.focus({ steal: true });
+  const { response } = await dialog.showMessageBox({
+    type: 'warning',
+    title: 'Agentable',
+    message: `${client} asks for your approval on ${connection.name} (${connection.tier})`,
+    detail: `${action}:\n\n${details}`,
+    buttons: ['Deny', 'Allow once', ...(onlyOnce ? [] : ['Allow for this session'])],
+    defaultId: 0,
+    cancelId: 0,
+    noLink: true,
+    signal,
+  });
+  return APPROVALS[response] ?? 'deny';
+};
+
+/**
+ * `agentable --mcp`, started by an AI client: the MCP server on stdio, with no window, beside the app if it is
+ * open (no single-instance lock), until the client closes stdin. Nothing else may go to stdout.
+ */
+async function mcp() {
+  app.dock?.hide();
+  // Chromium's own files apart from the window's, which an open app holds.
+  app.setPath('userData', join(app.getPath('userData'), 'mcp'));
+  await serveMcp({ ...dataFolder(), store: AGENTABLE_STORE, approve: askInDialog });
+  app.exit(0);
+}
+
+/** How an AI client starts this install as an MCP server: this binary, and the app's folder unless packaged. */
+const mcpCommand = () => ({
+  command: process.execPath,
+  args: [...(app.isPackaged ? [] : [app.getAppPath()]), '--mcp'],
+});
+
 async function main() {
+  if (process.argv.includes('--mcp')) return mcp();
   // One app per profile: two would write the same files in the data folder. The first one comes forward.
   if (!app.requestSingleInstanceLock()) return app.quit();
   app.on('second-instance', () => {
@@ -50,11 +103,15 @@ async function main() {
   await app.whenReady();
   refusePermissions();
 
-  const homeDir = homedir();
-  const dataDir = join(homeDir, '.agentable');
-  mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const { homeDir, dataDir } = dataFolder();
   // The build puts the page next to this bundle (CommonJS, hence __dirname).
-  const server = await startAppServer({ dataDir, homeDir, store: AGENTABLE_STORE, pageDir: join(__dirname, 'page') });
+  const server = await startAppServer({
+    dataDir,
+    homeDir,
+    store: AGENTABLE_STORE,
+    pageDir: join(__dirname, 'page'),
+    mcpCommand: mcpCommand(),
+  });
   app.once('will-quit', (event) => {
     event.preventDefault();
     // What the page sent as its window closed (the open consoles' text) may still be on its way.

@@ -115,6 +115,25 @@ export const API_PATHS = {
    * `HistoryEntry` with all of its statement.
    */
   history: '/api/history',
+  /**
+   * AI access, kept by this install only. `GET` answers an `AiConnectionList` of every Connection of the Store;
+   * `PUT` an `AiAccessChange`, which answers the `AiConnection` as it now is.
+   */
+  aiAccess: '/api/ai/access',
+  /** Masked columns of a Connection, kept by this install only: `PUT` an `AiMaskingChange`, which answers the `AiConnection`. */
+  aiMasking: '/api/ai/masking',
+  /** `GET` answers an `AiActivityList`: the calls AI clients made or attempted. */
+  aiActivity: '/api/ai/activity',
+  /**
+   * The MCP tools, each on or off for every Connection; kept by this install only. `GET` answers an `AiToolList`;
+   * `PUT` an `AiToolChange`, which answers the `AiTool` as it now is.
+   */
+  aiTools: '/api/ai/tools',
+  /**
+   * The AI clients this install's MCP server can be added to. `GET` answers an `AiClientList`; `POST` an
+   * `AiClientInstall` adds it to that client's config, which answers the `AiClient` as it now is.
+   */
+  aiClients: '/api/ai/clients',
 } as const;
 
 /** Every API request carries the launch token in this header. */
@@ -207,6 +226,18 @@ export const TIER_DEFAULTS: Record<Tier, { color: Color; readOnly: boolean; conf
   test: { color: 'blue', readOnly: false, confirmWrites: 'never', tlsMode: 'prefer' },
   staging: { color: 'orange', readOnly: false, confirmWrites: 'always', tlsMode: 'verify-full' },
   production: { color: 'red', readOnly: true, confirmWrites: 'always', tlsMode: 'verify-full' },
+};
+
+/** What AI clients and the AI assistant may do with a Connection, from the least to the most. */
+export const AI_ACCESS = ['none', 'schema-only', 'read-only', 'read-write'] as const;
+export type AiAccess = (typeof AI_ACCESS)[number];
+
+/** The AI access a Connection has until the user sets one. */
+export const AI_ACCESS_DEFAULTS: Record<Tier, AiAccess> = {
+  local: 'read-write',
+  test: 'read-write',
+  staging: 'read-only',
+  production: 'none',
 };
 
 /** How safe a Connection is in effect: what it says, and its Tier's default for what it leaves out. */
@@ -617,6 +648,138 @@ export interface TestConnectionResult extends ConnectQuestions {
 export interface ConnectionRef {
   id: string;
   project?: string;
+}
+
+/** One Connection as AI clients see it, and as Settings show its AI access. Never a secret. */
+export type AiConnection = ConnectionRef & {
+  name: string;
+  engine: Engine;
+  tier: Tier;
+  /** In effect: the one set in Settings, or else the Tier's. */
+  access: AiAccess;
+  /** It is a Read-only connection: no write is let through, whatever its AI access. */
+  readOnly: boolean;
+  /** An AI client's write waits for the user to allow it. On by default; always on `production`. */
+  askBeforeWrites: boolean;
+  /** As set in Settings; none until set, which is off, with `MASK_PATTERNS`. Not shown to AI clients. */
+  masking?: AiMasking;
+};
+
+/**
+ * Masked columns: with it on, AI clients never get the values of columns whose names match a pattern (`*` any
+ * text, `?` one character, case ignored).
+ */
+export interface AiMasking {
+  on: boolean;
+  patterns: string[];
+}
+
+/** The patterns a Connection starts with. */
+export const MASK_PATTERNS = ['*password*', '*secret*', '*token*'];
+
+export type AiMaskingChange = ConnectionRef & AiMasking;
+
+export interface AiConnectionList {
+  connections: AiConnection[];
+  /** What could not be read, such as a damaged Connections file; the rest is listed. */
+  problems?: string[];
+}
+
+/** What to change of a Connection's AI settings; what is left out stays. */
+export type AiAccessChange = ConnectionRef & { access?: AiAccess; askBeforeWrites?: boolean };
+
+/**
+ * How an AI call ended: `blocked` by AI access or a switch in Settings, `denied` by the user when asked, `failed`
+ * for any other error.
+ */
+export const AI_CALL_STATUSES = ['ok', 'failed', 'blocked', 'denied'] as const;
+export type AiCallStatus = (typeof AI_CALL_STATUSES)[number];
+
+/** One call an AI client made or attempted, in AI activity. */
+export interface AiActivityEntry {
+  id: number;
+  /** When it was made, as an ISO 8601 time. */
+  at: string;
+  /** The AI client, as it named itself in the MCP handshake. */
+  client: string;
+  tool: string;
+  /** The Connection it named, and what that was called then. */
+  connection?: ConnectionRef;
+  connectionName?: string;
+  /** As JSON, with passwords cut out as in the history. In a list, only how it begins. */
+  arguments: string;
+  status: AiCallStatus;
+  /** What came back, in short (`3 rows`), or why it did not. */
+  result: string;
+  ms: number;
+  /** An argument set or held a password, and stops before it. */
+  redacted?: true;
+}
+
+export interface AiActivityList {
+  /** The newest first. */
+  entries: AiActivityEntry[];
+  /** There are older ones. */
+  more?: true;
+  /** Why there is no AI activity. */
+  problem?: string;
+}
+
+/** Whether a statement, or an MCP tool, only reads or may change a database. */
+export type ReadOrWrite = 'read' | 'write';
+
+/** One MCP tool as Settings show it. A tool that is off is not listed to AI clients, and a call to it is refused. */
+export interface AiTool {
+  name: string;
+  title: string;
+  description: string;
+  /** Whether it may change a database. */
+  kind: ReadOrWrite;
+  on: boolean;
+}
+
+export interface AiToolList {
+  tools: AiTool[];
+}
+
+export interface AiToolChange {
+  name: string;
+  on: boolean;
+}
+
+/** The AI clients whose config Agentable can add its MCP server to, with one click. */
+export const AI_CLIENTS = ['claude-code', 'claude-desktop', 'codex', 'cursor'] as const;
+export type AiClientId = (typeof AI_CLIENTS)[number];
+
+/** How an AI client starts this install's MCP server: `agentable --mcp`, as an absolute path. */
+export interface McpCommand {
+  command: string;
+  args: string[];
+}
+
+export interface AiClient {
+  id: AiClientId;
+  name: string;
+  /** The client's own config file, where its MCP servers are. */
+  configPath: string;
+  /** It has this install's server, with this install's command. */
+  installed: boolean;
+  /** What to add to `configPath` by hand; empty when there is no command. */
+  snippet: string;
+}
+
+export interface AiClientList {
+  /** The server's name in the clients' configs. */
+  name: string;
+  /** Left out when this install cannot be started by an AI client, as the browser app in development. */
+  command?: McpCommand;
+  /** For any other AI client: the `mcpServers` entry most of them read. Left out with `command`. */
+  snippet?: string;
+  clients: AiClient[];
+}
+
+export interface AiClientInstall {
+  client: AiClientId;
 }
 
 /** How the home page shows the Connections. */

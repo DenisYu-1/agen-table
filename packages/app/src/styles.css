@@ -216,6 +216,7 @@
   border: 1px solid var(--color-divider); background: var(--color-neutral-200); color: var(--color-neutral-800); }
 .agentable .tag.test { border-color: var(--color-accent-300); background: var(--color-accent-100); color: var(--color-accent-800); }
 .agentable .tag.staging, .agentable .tag.warn { border-color: color-mix(in oklch, var(--color-warn) 45%, transparent); background: var(--color-warn-bg); color: var(--color-warn); }
+.agentable .tag.danger { border-color: color-mix(in oklch, var(--color-danger) 45%, transparent); background: var(--color-danger-bg); color: var(--color-danger); }
 /* Filled and heavier than the others, besides its sign. */
 .agentable .tag.production { border-color: var(--color-danger); background: var(--color-danger); color: var(--color-bg); font-weight: 700; text-transform: uppercase; letter-spacing: .06em; }
 
