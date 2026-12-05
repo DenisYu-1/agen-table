@@ -1,7 +1,7 @@
 import type { Duplex } from 'node:stream';
 import type { ConnectAnswers, ConnectionInput, ConnectionRef, ConnectQuestions } from '@agentable/shared';
 import type { allowedFilesIn } from './allowedFiles.ts';
-import { inputOf, type connectionsFile } from './connections.ts';
+import { inputOf, isTimeZoneName, type connectionsFile } from './connections.ts';
 import type { Session } from './drivers/driver.ts';
 import { DRIVERS } from './drivers/index.ts';
 import { httpError } from './jsonFile.ts';
@@ -27,6 +27,20 @@ export function reason(error: unknown): string {
   if (error instanceof AggregateError) return error.errors.map(reason).join('; ');
   const { message, code } = (error ?? {}) as NodeJS.ErrnoException;
   return message || code || String(error);
+}
+
+const statementTimeoutOf = ({ statementTimeout }: ConnectionInput) =>
+  statementTimeout === undefined ? undefined : statementTimeout * 1000;
+
+/** What each session on the Connection starts with: its time zone, then what the user wants run on connect. */
+async function startSession(target: ConnectionInput, session: Session) {
+  // SQLite has no time zone of a session.
+  const { timeZone, runOnConnect } = target;
+  // Written into the SQL below: what is not a time zone's name, such as a quote, never gets there.
+  if (timeZone && !isTimeZoneName(timeZone)) throw httpError(400, 'timeZone must be the name or offset of a time zone');
+  if (timeZone && target.engine === 'postgresql') await session.query(`SET TIME ZONE '${timeZone}'`);
+  else if (timeZone && target.engine !== 'sqlite') await session.query(`SET time_zone = '${timeZone}'`);
+  if (runOnConnect) await session.run(runOnConnect);
 }
 
 /** A way to one database, with all that the user had to give for it. Nothing is open until it is asked to be. */
@@ -112,9 +126,10 @@ export function sessionsFor(dependencies: SessionDependencies) {
         },
       }),
       through,
-      async signIn(queryTimeoutMs) {
+      async signIn(queryTimeoutMs = statementTimeoutOf(target)) {
         const options = { password, timeoutMs: signInTimeoutMs, queryTimeoutMs, stream: through };
         session = unlessClosed(await DRIVERS[target.engine].connect(target, options));
+        await startSession(target, session);
         return session;
       },
       close,

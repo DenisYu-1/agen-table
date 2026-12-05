@@ -186,4 +186,45 @@ describe('importing a Project’s .env and test configuration', () => {
     expect((await send('POST', API_PATHS.importEnv, { project })).status).toBe(400);
     expect((await send('POST', API_PATHS.importEnv, { project, accept: [null] })).status).toBe(400);
   });
+  describe('one .env file, for a new connection to start from', () => {
+    const scan = (file: string) => send('GET', `${API_PATHS.importEnvFile}?${new URLSearchParams({ file })}`);
+
+    it('answers what the file says, with its password, and saves nothing', async () => {
+      writeFileSync(join(project, '.env.local'), 'DB_HOST=elsewhere.example\n');
+      const { status, body } = await scan(join(project, '.env'));
+      expect(status).toBe(200);
+      expect(body).toEqual({
+        drafts: [
+          {
+            source: '.env',
+            connection: { name: 'shop', engine: 'mysql', host: 'db.example', port: 3306, user: 'app', database: 'shop' },
+            password: 'hunter2',
+          },
+        ],
+        skipped: [],
+        problems: [],
+      });
+      expect(existsSync(personalFile())).toBe(false);
+    });
+
+    it('reads the file it is given, in a folder that is no opened Project', async () => {
+      const worktree = join(root, 'worktree');
+      mkdirSync(worktree);
+      writeFileSync(join(worktree, '.env'), 'DB_CONNECTION=sqlite\nDB_DATABASE=database/app.sqlite\n');
+      const { body } = await scan(join(worktree, '.env'));
+      expect(body.drafts).toEqual([
+        { source: '.env', connection: { name: 'worktree', engine: 'sqlite', file: join(worktree, 'database/app.sqlite') } },
+      ]);
+    });
+
+    it('says why the file gives no connection', async () => {
+      writeFileSync(join(project, '.env'), 'APP_NAME=Shop\n');
+      expect((await scan(join(project, '.env'))).body).toEqual({ drafts: [], skipped: [], problems: [] });
+      expect((await scan(join(project, 'missing.env'))).body.problems).toEqual([expect.stringContaining('missing.env')]);
+    });
+
+    it('refuses a path that is not absolute', async () => {
+      expect((await scan('.env')).status).toBe(400);
+    });
+  });
 });

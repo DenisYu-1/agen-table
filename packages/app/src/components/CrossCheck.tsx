@@ -1,5 +1,6 @@
 import {
   API_PATHS,
+  type AppInfo,
   type CrossCheck as Result,
   type CrossCheckChoice,
   type CrossCheckOutcome,
@@ -52,9 +53,18 @@ export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
       ),
     [fetchJson],
   );
+  /** The host may leave the comparing to when the user asks for it; then only that starts it. */
+  const [launch, setLaunch] = useState<boolean>();
+  const asked = useRef(false);
   useEffect(() => {
-    if (connections) void check();
-  }, [check, connections]);
+    fetchJson(API_PATHS.info).then(
+      (info) => setLaunch((info as AppInfo).launchCrossCheck !== false),
+      () => setLaunch(true),
+    );
+  }, [fetchJson]);
+  useEffect(() => {
+    if (connections && (launch || (launch === false && asked.current))) void check();
+  }, [check, connections, launch]);
 
   const all = [...(result?.differences ?? []), ...(result?.queries ?? [])];
   const count = all.length;
@@ -75,6 +85,7 @@ export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
         onClick={() => {
           setError('');
           setOpen(true);
+          asked.current = true;
           void check();
         }}
       >

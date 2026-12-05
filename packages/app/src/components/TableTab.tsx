@@ -13,14 +13,22 @@ import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent }
 import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Item } from '../home.ts';
 import { constraintsOf, followWhere, uuidFilter } from '../gridModel.ts';
-import { isBinaryType, isUuidType, pickerOf } from '../gridEdits.ts';
+import {
+  isBinaryType,
+  isUuidType,
+  pendingCount,
+  pendingFromJson,
+  pendingToJson,
+  pickerOf,
+  type PendingJson,
+} from '../gridEdits.ts';
 import { DataGrid, type GridColumn } from './DataGrid.tsx';
 import { GridEditBar } from './GridEditBar.tsx';
 import { ReviewDialog } from './ReviewDialog.tsx';
 import { useGridEditing } from './useGridEditing.ts';
 import { ExportButton } from './ExportButton.tsx';
 import { DiscardDialog } from './DiscardDialog.tsx';
-import { RefreshCw } from 'lucide-react';
+import { Bot, RefreshCw } from 'lucide-react';
 
 /** One table that is open in a tab. */
 export interface TableTabRef {
@@ -33,8 +41,8 @@ export interface TableTabRef {
   where?: string;
 }
 
-/** How many rows are read at a time. */
-const PAGE = 200;
+/** How many rows are read at a time, unless the Connection says. */
+const ROWS_PER_PAGE = 200;
 
 /** What narrows and orders the rows. */
 interface Query {
@@ -66,13 +74,50 @@ interface Props {
   reloadKey?: number;
   /** How many changes are pending, each time that changes. */
   onPending?: (count: number) => void;
+  /** What the tab held when it was last shown: it opens on that. */
+  initial?: TableTabState;
+  /** What it holds now, each time that changes. */
+  onState?: (state: TableTabState) => void;
+  /** Hands what is looked at to an Agent: the button shows only when this is given. */
+  onAskAgent?: (text: string) => void;
+  /** Selects the table in the explorer: the DDL button shows only when this is given. */
+  onShowInExplorer?: () => void;
+  /** Takes the way to ask before the pending changes go; answers how to give it back. */
+  onGuard?: (confirm: () => Promise<boolean>) => () => void;
+}
+
+/** What a Table tab holds, as kept across a reload. */
+export interface TableTabState {
+  where: string;
+  orderBy: string;
+  pending?: PendingJson;
+}
+
+/** What a Table tab tells an Agent of itself: the table, what narrows its rows, and the Connection. */
+function askText(item: Item, schema: string, table: string, { where, orderBy }: Query) {
+  const { connection } = item;
+  return [
+    `Table ${schema}.${table} on the database connection "${connection.name}" (${connection.engine})`,
+    where.trim() && `filtered by WHERE ${where.trim()}`,
+    orderBy.trim() && `ordered by ${orderBy.trim()}`,
+  ]
+    .filter(Boolean)
+    .join(', ');
 }
 
 /** A table's rows in a grid, with the WHERE and ORDER BY that narrow and order them. */
-export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, onPending }: Props) {
+export function TableTab(props: Props) {
+  const { fetchJson, tab, item, shown, onOpenTable, reloadKey, onPending, initial, onState } = props;
+  const { onAskAgent, onShowInExplorer, onGuard } = props;
   const { connection: ref, schema, table } = tab;
   const engine = item?.connection.engine;
-  const first = useMemo<Query>(() => ({ where: tab.where ?? '', orderBy: '' }), [tab.where]);
+  const kept = useRef(initial).current;
+  // Fixed for the tab's life: the rows read so far are kept by page.
+  const PAGE = useRef(item?.connection.rowsPerPage ?? ROWS_PER_PAGE).current;
+  const first = useMemo<Query>(
+    () => ({ where: kept?.where ?? tab.where ?? '', orderBy: kept?.orderBy ?? '' }),
+    [kept, tab.where],
+  );
   const [draft, setDraft] = useState<Query>(first);
   /** What the rows on screen were read with. */
   const [applied, setApplied] = useState<Query>(first);
@@ -241,6 +286,30 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
     editable,
     useMemo(() => marked.map(({ type }) => isBinaryType(type)), [marked]),
     useMemo(() => marked.map(({ uuid }) => !!uuid), [marked]),
+    useMemo(() => (kept?.pending ? pendingFromJson(kept.pending) : undefined), [kept]),
+  );
+  const { pending } = edits;
+  useEffect(() => {
+    const changed = pendingCount(pending) > 0;
+    onState?.({ ...applied, ...(changed && { pending: pendingToJson(pending) }) });
+  }, [onState, applied, pending]);
+  /** The host asked to close the tab, and waits for the answer. */
+  const [closing, setClosing] = useState<(agreed: boolean) => void>();
+  const revertAll = useRef(edits.revertAll);
+  revertAll.current = edits.revertAll;
+  useEffect(
+    () =>
+      onGuard?.(
+        () =>
+          new Promise<boolean>((resolve) =>
+            setClosing(() => (agreed: boolean) => {
+              setClosing(undefined);
+              if (agreed) revertAll.current();
+              resolve(agreed);
+            }),
+          ),
+      ),
+    [onGuard],
   );
   /** Pending changes are told by row place, so they are asked about before the rows are read again. */
   const [discarding, setDiscarding] = useState<Query>();
@@ -326,6 +395,21 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
         <button type="button" className="btn btn-sm" onClick={() => reapply(applied)} disabled={loading}>
           <RefreshCw size={12} strokeWidth={1.5} aria-hidden /> Reload
         </button>
+        {onShowInExplorer && (
+          <button type="button" className="btn btn-sm" onClick={onShowInExplorer} title="Select the table in the explorer">
+            DDL
+          </button>
+        )}
+        {onAskAgent && (
+          <button
+            type="button"
+            className="btn btn-sm"
+            title="Put what you look at in the Agent's prompt"
+            onClick={() => onAskAgent(askText(item, schema, table, applied))}
+          >
+            <Bot size={12} strokeWidth={1.5} aria-hidden /> Ask agent
+          </button>
+        )}
       </div>
       <pre aria-label="Query" className="gridsql">
         {sql}
@@ -360,6 +444,9 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
           source={{ schema, table, where: uuidFilter(applied.where, uuidColumns.current), orderBy: applied.orderBy }}
         />
       </div>
+      {shown && closing && (
+        <DiscardDialog count={edits.count} onKeep={() => closing(false)} onDiscard={() => closing(true)} />
+      )}
       {shown && discarding && (
         <DiscardDialog
           count={edits.count}
