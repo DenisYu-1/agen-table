@@ -178,6 +178,9 @@ export interface TlsSettings {
 export const SSH_AUTHS = ['key', 'agent', 'password', 'system'] as const;
 export type SshAuth = (typeof SSH_AUTHS)[number];
 
+/** Whether the tunnel signs in with a passphrase or password of the user's: an agent and the system `ssh` hold their own. */
+export const sshTakesSecret = (auth: SshAuth | undefined) => auth !== 'agent' && auth !== 'system';
+
 /** The SSH tunnel of a server Connection. There is one when `sshHost` is there; the rest then belong to it. */
 export interface SshSettings {
   /** For `system`: the alias, or any `[user@]host` that `ssh` accepts; `sshPort`, `sshUser` and `sshKey` are then left out. */

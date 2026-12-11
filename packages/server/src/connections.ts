@@ -93,7 +93,8 @@ export function inputOf(value: unknown): ConnectionInput {
     if (sshAuth === 'system') {
       // `ssh` resolves these from its own configuration.
       for (const field of ['sshPort', 'sshUser', 'sshKey']) {
-        if (value[field] !== undefined) throw new Error(`${field} must be left out with system ssh: the alias says it`);
+        // The form sends empty ones for what it does not show.
+        if (value[field] !== undefined && value[field] !== null && value[field] !== '') throw new Error(`${field} must be left out with system ssh: the alias says it`);
       }
       return { sshHost, sshAuth, ...(sshPath && { sshPath }) };
     }

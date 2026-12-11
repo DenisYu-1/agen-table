@@ -1,7 +1,7 @@
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { API_PATHS, TOKEN_HEADER, type SshPromptState, type TestConnectionResult } from '@agentable/shared';
@@ -119,6 +119,23 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
     await expect(openTunnel(target('db'), options({ sshPath: '/nonexistent/ssh' }))).rejects.toThrow(
       /\/nonexistent\/ssh/,
     );
+  });
+
+  it('runs the ssh at sshPath, not the one on PATH', async () => {
+    const wrapper = join(dir, 'wrapped-ssh');
+    const used = join(dir, 'wrapper-used');
+    writeFileSync(wrapper, `#!/bin/sh\necho used >> '${used}'\nexec ssh "$@"\n`, { mode: 0o755 });
+    const tunnel = await openTunnel(target('db'), options({ sshPath: wrapper }));
+    try {
+      const stream = await tunnel.open('postgresql', 5432);
+      stream.write(SSL_REQUEST);
+      expect(['S', 'N']).toContain((await firstChunk(stream)).toString());
+      stream.destroy();
+    } finally {
+      tunnel.close();
+    }
+    // The version check, the master, its checks and the stream all went through it.
+    expect(readFileSync(used, 'utf8').trim().split('\n').length).toBeGreaterThanOrEqual(4);
   });
 
   it('refuses an ssh older than 8.4, naming the version found', async () => {
@@ -303,6 +320,17 @@ describe.skipIf(process.platform === 'win32')('SSH prompts over the API', () => 
     expect(JSON.stringify(await testing)).not.toContain('1234');
   });
 
+  it('answers a prompt only to a caller with the token', async () => {
+    const bare = (method: string) =>
+      fetch(origin + API_PATHS.sshPrompt, {
+        method,
+        headers: { 'content-type': 'application/json' },
+        body: method === 'POST' ? '{}' : undefined,
+      });
+    expect((await bare('GET')).status).toBe(401);
+    expect((await bare('POST')).status).toBe(401);
+  });
+
   it("fails the tunnel step with ssh's own error when the user cancels", async () => {
     const testing = test();
     const { prompt } = (await (await send(API_PATHS.sshPrompt)).json()) as SshPromptState;
@@ -316,3 +344,72 @@ describe.skipIf(process.platform === 'win32')('SSH prompts over the API', () => 
 });
 
 const settled = (check: () => void) => vi.waitFor(check, { timeout: 5000, interval: 50 });
+
+describe('System ssh on Windows', () => {
+  it('is refused, naming why', async () => {
+    const real = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    try {
+      await expect(
+        openTunnel(
+          { name: 'db', engine: 'postgresql', host: 'db', port: 5432, sshHost: 'x', sshAuth: 'system' },
+          { timeoutMs: 1000, knownHosts: knownHostsFile('/nonexistent/k.json'), signal: new AbortController().signal },
+        ),
+      ).rejects.toThrow(/not available on Windows/);
+    } finally {
+      Object.defineProperty(process, 'platform', real);
+    }
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('System ssh when the server ends', () => {
+  it.each(['SIGTERM', 'SIGINT'] as const)('kills the master and removes its folder on %s', async (signal) => {
+    const root = mkdtempSync(join(tmpdir(), 'agentable-exit-'));
+    try {
+      // An ssh that signs in with no question, and keeps its master until it is killed.
+      writeFileSync(
+        join(root, 'ssh'),
+        `#!/bin/sh
+for a in "$@"; do
+  case "$a" in -V) echo "OpenSSH_9.0p1" >&2; exit 0;; -M) master=1;; check) check=1;; esac
+  [ "$prev" = "-S" ] && sock="$a"
+  prev="$a"
+done
+[ -n "$check" ] && { [ -e "$sock" ] && exit 0; exit 255; }
+[ -z "$master" ] && exec cat
+: > "$sock"
+while :; do sleep 0.1; done
+`,
+        { mode: 0o755 },
+      );
+      const script = join(root, 'run.mts');
+      writeFileSync(
+        script,
+        `import { openSystemTunnel } from '${join(import.meta.dirname, '../src/systemSsh.ts')}';
+await openSystemTunnel('x', { timeoutMs: 20000, signal: new AbortController().signal, sshPath: '${join(root, 'ssh')}', knownHosts: undefined as never });
+console.log('ready');
+setInterval(() => {}, 1000);
+`,
+      );
+      const before = readdirSync('/tmp').filter((name) => name.startsWith('agentable-ssh-'));
+      const child = spawn(process.execPath, ['--import', 'tsx', script], {
+        stdio: ['ignore', 'pipe', 'inherit'],
+      });
+      await new Promise<void>((resolve, reject) => {
+        child.stdout.once('data', () => resolve());
+        child.once('exit', () => reject(new Error('ended before it was signed in')));
+      });
+      const folders = () =>
+        readdirSync('/tmp').filter((name) => name.startsWith('agentable-ssh-') && !before.includes(name));
+      expect(folders()).toHaveLength(1);
+      const closed = new Promise((resolve) => child.once('exit', (code, by) => resolve(by ?? code)));
+      child.kill(signal);
+      // Ended by the signal as it would have been, and nothing is left behind.
+      expect(await closed).toBe(signal);
+      await settled(() => expect(folders()).toEqual([]));
+      await settled(() => expect(execFileSync('ps', ['-axo', 'args'], { encoding: 'utf8' })).not.toContain(join(root, 'ssh')));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

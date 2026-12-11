@@ -46,24 +46,24 @@ export function installAskpass(folder: string): {
 
 export interface AskpassHooks {
   prompts?: SshPrompts;
-  /** Ends every question that is open. */
-  gone: AbortSignal;
+  /** Aborted, it ends every question that is open. */
+  closed: AbortSignal;
   /** The user gave up on a secret. */
   onCancel(): void;
   /** Told +1 when the user is being waited for, and -1 when that ends. */
-  waiting(change: 1 | -1): void;
+  asking(change: 1 | -1): void;
 }
 
 /** Listens for what the askpass relays, and answers from `prompts`. */
-export function serveAskpass(socketPath: string, { prompts, gone, onCancel, waiting }: AskpassHooks): Server {
+export function serveAskpass(socketPath: string, { prompts, closed, onCancel, asking }: AskpassHooks): Server {
   const server = createServer((connection) => {
     let buffer = '';
     let ended = false;
-    const left = new AbortController();
+    const connectionEnded = new AbortController();
     const close = () => {
       if (ended) return;
       ended = true;
-      left.abort();
+      connectionEnded.abort();
     };
     connection.on('error', close);
     connection.on('close', close);
@@ -76,15 +76,15 @@ export function serveAskpass(socketPath: string, { prompts, gone, onCancel, wait
         text: string;
       };
       buffer = '';
-      waiting(1);
+      asking(1);
       if (kind === 'notice') {
         const stop = prompts?.notice(text);
-        left.signal.addEventListener('abort', () => (stop?.(), waiting(-1)));
+        connectionEnded.signal.addEventListener('abort', () => (stop?.(), asking(-1)));
         return;
       }
-      const signal = AbortSignal.any([left.signal, gone]);
+      const signal = AbortSignal.any([connectionEnded.signal, closed]);
       void (prompts?.secret(text, signal) ?? Promise.resolve(undefined)).then((answer) => {
-        waiting(-1);
+        asking(-1);
         if (answer === undefined) {
           if (!signal.aborted) onCancel();
           connection.end(JSON.stringify({ cancel: true }) + '\n');
@@ -93,6 +93,6 @@ export function serveAskpass(socketPath: string, { prompts, gone, onCancel, wait
     });
   });
   server.listen(socketPath);
-  gone.addEventListener('abort', () => server.close(), { once: true });
+  closed.addEventListener('abort', () => server.close(), { once: true });
   return server;
 }

@@ -41,12 +41,14 @@ export function SshPromptDialog({ fetchJson }: { fetchJson: FetchJson }) {
     void fetchJson(API_PATHS.sshPrompt, { method: 'POST', body: { id: prompt.id, answer: text } }).catch(() => {});
   };
   if (prompt.kind === 'touch') {
+    // Only the FIDO notice is about a key; any other notice is shown as ssh worded it.
+    const key = /confirm user presence/i.test(prompt.text);
     return (
       <Dialog key={prompt.id} role="alertdialog" aria-labelledby="ssh-touch" onClose={() => {}}>
-        <h2 id="ssh-touch" className="h m-0 text-[20px]">
-          Touch your YubiKey…
+        <h2 id="ssh-touch" className="h m-0 text-[20px] wrap-anywhere">
+          {key ? 'Touch your YubiKey…' : prompt.text}
         </h2>
-        <p className="m-0 wrap-anywhere">{prompt.text}</p>
+        {key && <p className="m-0 wrap-anywhere">{prompt.text}</p>}
       </Dialog>
     );
   }

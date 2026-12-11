@@ -45,13 +45,13 @@ export function sshPromptRelay() {
       return new Promise((resolve) => {
         const prompt: Pending = { id: randomUUID(), kind: 'secret', text };
         const done = (answer: string | undefined) => {
-          signal.removeEventListener('abort', gone);
+          signal.removeEventListener('abort', onAbort);
           remove(prompt);
           resolve(answer);
         };
-        const gone = () => done(undefined);
+        const onAbort = () => done(undefined);
         prompt.settle = done;
-        signal.addEventListener('abort', gone);
+        signal.addEventListener('abort', onAbort);
         add(prompt);
       });
     },

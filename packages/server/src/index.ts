@@ -325,9 +325,9 @@ export function createHandler(options: HandlerOptions): Handler {
   const sessions = sessionsFor({ fileOf, passwords, knownHosts, allowedFiles, signal: closing.signal, prompts });
   // Held until the prompt shown changes: the dialog asks again at once, so it hears of the next without polling.
   app.get<{ Querystring: { shown?: string } }>(API_PATHS.sshPrompt, async (req): Promise<SshPromptState> => {
-    const gone = new AbortController();
-    req.raw.once('close', () => gone.abort());
-    const prompt = await prompts.next(req.query.shown, AbortSignal.any([gone.signal, closing.signal]), 20_000);
+    const aborted = new AbortController();
+    req.raw.once('close', () => aborted.abort());
+    const prompt = await prompts.next(req.query.shown, AbortSignal.any([aborted.signal, closing.signal]), 20_000);
     return prompt ? { prompt } : {};
   });
   app.post<Body>(API_PATHS.sshPrompt, withBody, async (req) => {

@@ -3,6 +3,7 @@ import {
   ENGINES,
   SSH_AUTHS,
   safetyOf,
+  sshTakesSecret,
   TIER_DEFAULTS,
   TLS_MODES,
   type Connection,
@@ -281,7 +282,7 @@ function Details({
       ...(sshAskSecret && { sshAskSecret }),
     };
   };
-  const typedSshSecret = () => (tunnel && values.sshAuth !== 'agent' && values.sshAuth !== 'system' && sshSecret) || undefined;
+  const typedSshSecret = () => (tunnel && sshTakesSecret(values.sshAuth) && sshSecret) || undefined;
 
   const save = (event: FormEvent) => {
     event.preventDefault();
@@ -541,7 +542,7 @@ function SshSection({
             />
           )}
           {auth === 'key' && <Field label="Private key" mono required {...bindFile('sshKey')} />}
-          {auth !== 'agent' && auth !== 'system' && (
+          {sshTakesSecret(auth) && (
             <>
               <Field
                 label={auth === 'key' ? 'Passphrase' : 'SSH password'}

@@ -122,6 +122,14 @@ describe('Personal connections', () => {
     }
   });
 
+  it('takes an empty or null port, user and key of a system ssh tunnel as left out', async () => {
+    const api = await launch();
+    const system = { ...mysql, sshHost: 'bastion', sshAuth: 'system' };
+    const made = await api.create({ ...system, sshPort: '', sshUser: null, sshKey: '' });
+    expect(made).toMatchObject({ status: 200, body: system });
+    expect(made.body).not.toHaveProperty('sshUser');
+  });
+
   it('keeps the ssh path of a system ssh tunnel, through edit and duplicate, and refuses it elsewhere', async () => {
     const api = await launch();
     const system = { ...mysql, sshHost: 'bastion', sshAuth: 'system', sshPath: '/opt/ssh/bin/ssh' };

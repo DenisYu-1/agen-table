@@ -37,13 +37,17 @@ function explain(path: string, said: string): string {
   return /host key verification failed/i.test(message) ? `${message}\nconnect once in a terminal first` : message;
 }
 
-/** The version of `ssh`, or a throw naming the path that did not start. */
-async function checkVersion(path: string): Promise<void> {
-  const { child, stderr } = runSsh(path, ['-V']);
-  const started = await new Promise<Error | number | null>((resolve) => {
+/** Resolves once the child has ended: its exit code (null when a signal ended it), or the error that kept it from starting. */
+const ended = (child: ChildProcess) =>
+  new Promise<Error | number | null>((resolve) => {
     child.once('error', resolve);
     child.once('close', resolve);
   });
+
+/** The version of `ssh`, or a throw naming the path that did not start. */
+async function checkVersion(path: string): Promise<void> {
+  const { child, stderr } = runSsh(path, ['-V']);
+  const started = await ended(child);
   if (started instanceof Error) throw new Error(`could not start ssh (${path}): ${started.message}`);
   const found = /OpenSSH_(\d+)\.(\d+)/.exec(stderr());
   if (!found) throw new Error(`${path} is not OpenSSH: -V said "${stderr()}"`);
@@ -52,6 +56,8 @@ async function checkVersion(path: string): Promise<void> {
     throw new Error(`system ssh needs OpenSSH ${MIN_VERSION.join('.')} or newer; ${path} is ${major}.${minor}`);
   }
 }
+
+const SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -71,23 +77,23 @@ export async function openSystemTunnel(
   const folder = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'agentable-ssh-'));
   const socket = join(folder, 'm');
   const askpass = installAskpass(folder);
-  const gone = new AbortController();
+  const teardown = new AbortController();
   // What `ssh` asks the user is theirs to answer in their own time: it is not part of the sign-in time.
-  let waiting = 0;
-  let waitingSince = 0;
+  let asking = 0;
+  let askingSince = 0;
   let deadline = Date.now() + timeoutMs;
   let cancelled = false;
   const askpassServer = serveAskpass(askpass.socket, {
     prompts,
-    gone: gone.signal,
+    closed: teardown.signal,
     onCancel: () => {
       cancelled = true;
       master.child.kill();
     },
-    waiting(change) {
-      if (waiting === 0) waitingSince = Date.now();
-      waiting += change;
-      if (waiting === 0) deadline += Date.now() - waitingSince;
+    asking(change) {
+      if (asking === 0) askingSince = Date.now();
+      asking += change;
+      if (asking === 0) deadline += Date.now() - askingSince;
     },
   });
   const common = [...sshArgs, '-o', 'ClearAllForwardings=yes', '-S', socket];
@@ -101,14 +107,22 @@ export async function openSystemTunnel(
 
   const cleanup = () => {
     process.off('exit', cleanup);
+    for (const name of SIGNALS) process.off(name, onSignal);
     signal.removeEventListener('abort', cleanup);
-    gone.abort();
+    teardown.abort();
     askpassServer.close();
     for (const child of [master.child, ...streams]) child.kill();
     rmSync(folder, { recursive: true, force: true });
   };
+  // Ended by a signal, `exit` is not emitted, and the master (a process of its own) would outlive the server.
+  const onSignal = (name: NodeJS.Signals) => {
+    cleanup();
+    // With nobody else listening, our listener took away what the signal does by default: do it.
+    if (process.listenerCount(name) === 0) process.kill(process.pid, name);
+  };
   // The master outlives a server that ends without closing it.
   process.on('exit', cleanup);
+  for (const name of SIGNALS) process.on(name, onSignal);
   signal.addEventListener('abort', cleanup);
 
   let exited = false;
@@ -117,13 +131,9 @@ export async function openSystemTunnel(
     for (;;) {
       if (exited) throw new Error(cancelled ? `signing in to ${alias} was cancelled` : explain(sshPath, master.stderr()));
       signal.throwIfAborted();
-      if (waiting === 0 && Date.now() > deadline) throw new Error(`ssh did not sign in to ${alias} in time`);
+      if (asking === 0 && Date.now() > deadline) throw new Error(`ssh did not sign in to ${alias} in time`);
       const check = runSsh(sshPath, [...common, '-O', 'check', alias]);
-      const code = await new Promise((resolve) => {
-        check.child.once('error', () => resolve(-1));
-        check.child.once('close', resolve);
-      });
-      if (code === 0) break;
+      if ((await ended(check.child)) === 0) break;
       await wait(100);
     }
   } catch (error) {
@@ -149,10 +159,7 @@ export async function openSystemTunnel(
     close() {
       closing ??= (async () => {
         const exit = runSsh(sshPath, [...common, '-O', 'exit', alias]);
-        await new Promise((resolve) => {
-          exit.child.once('error', resolve);
-          exit.child.once('close', resolve);
-        });
+        await ended(exit.child);
         cleanup();
       })();
     },
