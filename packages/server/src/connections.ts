@@ -88,6 +88,13 @@ export function inputOf(value: unknown): ConnectionInput {
     if (!sshAuth) throw new Error(`sshAuth must be one of ${SSH_AUTHS.join(', ')}`);
     const { sshAskSecret = false } = value;
     if (typeof sshAskSecret !== 'boolean') throw new Error('sshAskSecret must be true or false');
+    if (sshAuth === 'system') {
+      // `ssh` resolves these from its own configuration.
+      for (const field of ['sshPort', 'sshUser', 'sshKey']) {
+        if (value[field] !== undefined) throw new Error(`${field} must be left out with system ssh: the alias says it`);
+      }
+      return { sshHost, sshAuth };
+    }
     return {
       sshHost,
       sshPort: portNumber('sshPort', value.sshPort ?? 22),

@@ -269,6 +269,8 @@ function Details({
   const sshInput = (): SshSettings => {
     if (!tunnel) return {};
     const { sshHost, sshPort, sshUser, sshAuth, sshKey } = values;
+    // The alias says port, user and key.
+    if (sshAuth === 'system') return { sshHost, sshAuth: 'system' };
     return {
       sshHost,
       sshPort: Number(sshPort),
@@ -278,7 +280,7 @@ function Details({
       ...(sshAskSecret && { sshAskSecret }),
     };
   };
-  const typedSshSecret = () => (tunnel && values.sshAuth !== 'agent' && sshSecret) || undefined;
+  const typedSshSecret = () => (tunnel && values.sshAuth !== 'agent' && values.sshAuth !== 'system' && sshSecret) || undefined;
 
   const save = (event: FormEvent) => {
     event.preventDefault();
@@ -469,7 +471,7 @@ type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
   onBrowse?: () => void;
 };
 
-const SSH_AUTH_NAMES: Record<SshAuth, string> = { key: 'Key file', agent: 'Agent', password: 'Password' };
+const SSH_AUTH_NAMES: Record<SshAuth, string> = { key: 'Key file', agent: 'Agent', password: 'Password', system: 'System ssh' };
 
 /** The design's SSH tunnel section. */
 function SshSection({
@@ -511,9 +513,13 @@ function SshSection({
       </span>
       {on && (
         <div className="frow">
-          <Field label="SSH host" mono required {...bind('sshHost')} />
-          <Field label="SSH port" mono required type="number" min={1} max={65535} {...bind('sshPort')} />
-          <Field label="SSH user" mono required {...bind('sshUser')} />
+          <Field label={auth === 'system' ? 'SSH alias' : 'SSH host'} mono required {...bind('sshHost')} />
+          {auth !== 'system' && (
+            <>
+              <Field label="SSH port" mono required type="number" min={1} max={65535} {...bind('sshPort')} />
+              <Field label="SSH user" mono required {...bind('sshUser')} />
+            </>
+          )}
           <span id={id} className="lbl">
             Authentication
           </span>
@@ -525,7 +531,7 @@ function SshSection({
             ))}
           </div>
           {auth === 'key' && <Field label="Private key" mono required {...bindFile('sshKey')} />}
-          {auth !== 'agent' && (
+          {auth !== 'agent' && auth !== 'system' && (
             <>
               <Field
                 label={auth === 'key' ? 'Passphrase' : 'SSH password'}

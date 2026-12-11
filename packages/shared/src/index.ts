@@ -165,12 +165,16 @@ export interface TlsSettings {
   tlsKey?: string;
 }
 
-/** How the SSH tunnel is signed in to: a key file, the running SSH agent, or a password. */
-export const SSH_AUTHS = ['key', 'agent', 'password'] as const;
+/**
+ * How the SSH tunnel is signed in to: a key file, the running SSH agent, a password, or the system `ssh`, which
+ * reads the user's own configuration (`ProxyJump`, FIDO keys).
+ */
+export const SSH_AUTHS = ['key', 'agent', 'password', 'system'] as const;
 export type SshAuth = (typeof SSH_AUTHS)[number];
 
 /** The SSH tunnel of a server Connection. There is one when `sshHost` is there; the rest then belong to it. */
 export interface SshSettings {
+  /** For `system`: the alias, or any `[user@]host` that `ssh` accepts; `sshPort`, `sshUser` and `sshKey` are then left out. */
   sshHost?: string;
   sshPort?: number;
   sshUser?: string;

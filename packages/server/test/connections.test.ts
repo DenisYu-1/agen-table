@@ -109,6 +109,19 @@ describe('Personal connections', () => {
     expect(onDisk()).toEqual({ version: 1, connections: [body], note: 'mine' });
   });
 
+  it('takes a system ssh tunnel with just its alias, and refuses the fields that belong to other ways', async () => {
+    const api = await launch();
+    const system = { ...mysql, sshHost: 'bastion', sshAuth: 'system' };
+    expect(await api.create(system)).toMatchObject({ status: 200, body: system });
+    for (const extra of [{ sshPort: 22 }, { sshUser: 'deploy' }, { sshKey: '/home/me/.ssh/id' }]) {
+      const [field] = Object.keys(extra);
+      expect(await api.create({ ...system, ...extra })).toMatchObject({
+        status: 400,
+        body: { message: expect.stringContaining(`${field} must be left out`) },
+      });
+    }
+  });
+
   it('duplicates a connection under a new id, with everything it holds', async () => {
     writeHand();
     const api = await launch();

@@ -1,18 +1,13 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import type { Duplex } from 'node:stream';
 import type { SshAuth, SshHostKey } from '@agentable/shared';
 import ssh2 from 'ssh2';
 import { checkFile } from './drivers/file.ts';
 import type { ServerTarget } from './drivers/driver.ts';
-import type { KnownHosts } from './knownHosts.ts';
+import { openSystemTunnel } from './systemSsh.ts';
+import type { Tunnel, TunnelOptions } from './tunnel.ts';
 
-/** A signed in SSH connection that carries streams to what the SSH server can reach. */
-export interface Tunnel {
-  /** A new stream to `host:port`, as the SSH server sees them. */
-  open(host: string, port: number): Promise<Duplex>;
-  close(): void;
-}
+export type { Tunnel, TunnelOptions };
 
 /** The tunnel stopped at the server's host key. */
 export class HostKeyError extends Error {
@@ -26,17 +21,6 @@ export class HostKeyError extends Error {
     );
     this.hostKey = hostKey;
   }
-}
-
-export interface TunnelOptions {
-  /** The key's passphrase or the SSH password, as `sshAuth` says. */
-  secret?: string;
-  timeoutMs: number;
-  knownHosts: KnownHosts;
-  /** A fingerprint the user has just accepted. */
-  trustHostKey?: string;
-  /** Aborted, it ends the tunnel, signed in or still on its way. */
-  signal: AbortSignal;
 }
 
 /** The content of a private key file; a throw names the file and what is wrong with it. */
@@ -79,8 +63,11 @@ const typeOf = (key: Buffer) => key.subarray(4, 4 + key.readUInt32BE(0)).toStrin
 /** Signs in to the Connection's SSH server, if its host key is one the user has accepted. */
 export function openTunnel(
   { sshHost, sshPort, sshUser, sshAuth, sshKey }: ServerTarget,
-  { secret, timeoutMs, knownHosts, trustHostKey, signal }: TunnelOptions,
+  options: TunnelOptions,
 ): Promise<Tunnel> {
+  const { secret, timeoutMs, knownHosts, trustHostKey, signal } = options;
+  // `ssh` owns the host key and everything else about signing in.
+  if (sshAuth === 'system') return openSystemTunnel(sshHost!, options);
   signal.throwIfAborted();
   const host = sshHost!;
   const port = sshPort!;

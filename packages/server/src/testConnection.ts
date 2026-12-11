@@ -19,7 +19,7 @@ async function reach(host: string, port: number) {
   }
 }
 
-const SIGNED_IN_WITH: Record<SshAuth, string> = { key: 'key file', agent: 'SSH agent', password: 'password' };
+const SIGNED_IN_WITH: Record<SshAuth, string> = { key: 'key file', agent: 'SSH agent', password: 'password', system: 'system ssh' };
 
 /**
  * Tries the Connection step by step, up to the first that fails. Nothing is kept here; the session and a
