@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Duplex } from 'node:stream';
+import { Duplex, PassThrough } from 'node:stream';
 import { installAskpass, serveAskpass } from './askpass.ts';
 import type { Tunnel, TunnelOptions } from './tunnel.ts';
 
@@ -57,6 +57,56 @@ async function checkVersion(path: string): Promise<void> {
   }
 }
 
+const LOCAL_NAMES = ['localhost', '127.0.0.1', '::1'];
+
+/** A refused session on a local name usually means the user typed the local side of a forward. */
+const refusedHint = (said: string, host: string) =>
+  /session open refused/i.test(said) && LOCAL_NAMES.includes(host.toLowerCase())
+    ? "\nthe host and port are read from the SSH server's side, not from this machine"
+    : '';
+
+export type LocalForward = { bind: string; port: number; host: string; targetPort: number };
+
+/** The `localforward` lines of `ssh -G`: `[bind]:port` or `port`, then `[host]:port` (brackets are only sometimes there). */
+export function parseLocalForwards(output: string): LocalForward[] {
+  const address = /^(?:\[([^\]]*)\]|([^:\s]*)):(\d+)$/;
+  const forwards: LocalForward[] = [];
+  for (const line of output.split('\n')) {
+    const [key, from, to] = line.trim().split(/\s+/);
+    if (key?.toLowerCase() !== 'localforward' || !from || !to) continue;
+    const source = /^\d+$/.test(from) ? ([from, '', '', from] as const) : address.exec(from);
+    const target = address.exec(to);
+    if (!source || !target) continue;
+    forwards.push({
+      bind: /^\d+$/.test(from) ? '' : (source[1] ?? source[2] ?? ''),
+      port: Number(/^\d+$/.test(from) ? from : source[3]),
+      host: target[1] ?? target[2] ?? '',
+      targetPort: Number(target[3]),
+    });
+  }
+  return forwards;
+}
+
+/** The LocalForwards the alias has, read with `ssh -G`: the master clears them, but the user's terminal ssh opens them. */
+async function readLocalForwards(path: string, sshArgs: string[], alias: string): Promise<LocalForward[]> {
+  const { child, stderr } = runSsh(path, [...sshArgs, '-G', '--', alias]);
+  let out = '';
+  child.stdout.setEncoding('utf8').on('data', (text: string) => (out += text));
+  if ((await ended(child)) !== 0) throw new Error(explain(path, stderr()));
+  return parseLocalForwards(out);
+}
+
+/** Where the forward that the user's own `ssh <alias>` opens at host:port leads, seen from the SSH server. */
+export function throughForward(forwards: LocalForward[], host: string, port: number): { host: string; port: number } {
+  const name = host.replace(/^\[|\]$/g, '').toLowerCase();
+  const found = forwards.find((forward) => {
+    const bind = forward.bind.toLowerCase();
+    const bindIsLocal = bind === '' || bind === '*' || LOCAL_NAMES.includes(bind);
+    return forward.port === port && ((bindIsLocal && LOCAL_NAMES.includes(name)) || (bind !== '' && name === bind));
+  });
+  return found ? { host: found.host, port: found.targetPort } : { host, port };
+}
+
 const SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -66,11 +116,15 @@ export async function openSystemTunnel(
   alias: string,
   { timeoutMs, signal, sshPath = 'ssh', sshArgs = [], prompts }: TunnelOptions,
 ): Promise<Tunnel> {
+  if (/^-|[\s\p{Cc}]/u.test(alias)) throw new Error('the SSH host must not start with - or contain spaces or control characters');
   signal.throwIfAborted();
   if (process.platform === 'win32') {
     throw new Error('system ssh is not available on Windows: its OpenSSH has no ControlMaster');
   }
   await checkVersion(sshPath);
+  signal.throwIfAborted();
+
+  const forwards = await readLocalForwards(sshPath, sshArgs, alias);
   signal.throwIfAborted();
 
   // Short, as socket paths are limited (about 104 characters on macOS); /tmp rather than a long per-user one.
@@ -99,7 +153,7 @@ export async function openSystemTunnel(
   const common = [...sshArgs, '-o', 'ClearAllForwardings=yes', '-S', socket];
   const master = runSsh(
     sshPath,
-    [...common, '-M', '-N', '-o', `ConnectTimeout=${Math.max(1, Math.ceil(timeoutMs / 1000))}`, alias],
+    [...common, '-M', '-N', '-o', `ConnectTimeout=${Math.max(1, Math.ceil(timeoutMs / 1000))}`, '--', alias],
     askpass,
   );
   const streams = new Set<ChildProcess>();
@@ -132,7 +186,7 @@ export async function openSystemTunnel(
       if (exited) throw new Error(cancelled ? `signing in to ${alias} was cancelled` : explain(sshPath, master.stderr()));
       signal.throwIfAborted();
       if (asking === 0 && Date.now() > deadline) throw new Error(`ssh did not sign in to ${alias} in time`);
-      const check = runSsh(sshPath, [...common, '-O', 'check', alias]);
+      const check = runSsh(sshPath, [...common, '-O', 'check', '--', alias]);
       if ((await ended(check.child)) === 0) break;
       await wait(100);
     }
@@ -144,21 +198,26 @@ export async function openSystemTunnel(
 
   return {
     open(host, port) {
-      const { child, stderr } = runSsh(sshPath, [...common, '-W', `${host}:${port}`, alias]);
+      const via = throughForward(forwards, host, port);
+      const target = `${via.host.includes(':') ? `[${via.host}]` : via.host}:${via.port}`;
+      const { child, stderr } = runSsh(sshPath, [...common, '-W', target, '--', alias]);
       streams.add(child);
-      const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
+      // Ends only once the process has, so its error (read from stderr then) wins over a bare end of stdout.
+      const readable = child.stdout.pipe(new PassThrough(), { end: false });
+      const stream = Duplex.from({ readable, writable: child.stdin });
       // Destroyed by whoever is done with it, which then has no use for the abort that says so.
       stream.on('error', () => {});
       child.once('close', (code) => {
         streams.delete(child);
-        if (code) stream.destroy(new Error(`the SSH server could not reach ${host}:${port}: ${explain(sshPath, stderr())}`));
+        if (!code) readable.end();
+        else stream.destroy(new Error(`the SSH server could not reach ${host}:${port}: ${explain(sshPath, stderr())}${refusedHint(stderr(), host)}`));
       });
       stream.once('close', () => child.kill());
       return Promise.resolve(stream);
     },
     close() {
       closing ??= (async () => {
-        const exit = runSsh(sshPath, [...common, '-O', 'exit', alias]);
+        const exit = runSsh(sshPath, [...common, '-O', 'exit', '--', alias]);
         await ended(exit.child);
         cleanup();
       })();

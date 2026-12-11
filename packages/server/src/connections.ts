@@ -84,6 +84,7 @@ export function inputOf(value: unknown): ConnectionInput {
     if (value.sshHost === undefined) return {};
     // An empty one is a tunnel that was asked for and is not filled in, not none.
     const sshHost = required('sshHost');
+    if (/^-|[\s\p{Cc}]/u.test(sshHost)) throw new Error('sshHost must not start with - or contain spaces or control characters');
     const sshAuth = SSH_AUTHS.find((auth) => auth === value.sshAuth);
     if (!sshAuth) throw new Error(`sshAuth must be one of ${SSH_AUTHS.join(', ')}`);
     const sshPath = optional('sshPath');

@@ -109,6 +109,16 @@ describe('Personal connections', () => {
     expect(onDisk()).toEqual({ version: 1, connections: [body], note: 'mine' });
   });
 
+  it('refuses an ssh host that ssh would read as an option', async () => {
+    const api = await launch();
+    for (const sshHost of ['-oProxyCommand=touch /tmp/x', '-F/etc/passwd', 'a b']) {
+      expect(await api.create({ ...mysql, sshHost, sshAuth: 'system' })).toMatchObject({
+        status: 400,
+        body: { message: expect.stringContaining('sshHost must not start with -') },
+      });
+    }
+  });
+
   it('takes a system ssh tunnel with just its alias, and refuses the fields that belong to other ways', async () => {
     const api = await launch();
     const system = { ...mysql, sshHost: 'bastion', sshAuth: 'system' };

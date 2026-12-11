@@ -1,15 +1,16 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { createServer as createTcp, type AddressInfo, type Server as TcpServer } from 'node:net';
 import { API_PATHS, TOKEN_HEADER, type SshPromptState, type TestConnectionResult } from '@agentable/shared';
 import type { Duplex } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SSH, sshKeys } from '../../../test/engines.ts';
 import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
 import { openTunnel, type TunnelOptions } from '../src/ssh.ts';
+import { parseLocalForwards, throughForward } from '../src/systemSsh.ts';
 import { fakeSsh } from './fakeSsh.ts';
 import { sshPromptRelay } from '../src/sshPrompts.ts';
 import { knownHostsFile } from '../src/knownHosts.ts';
@@ -29,8 +30,14 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
   let dir: string;
   let config: string;
   let noKnownHosts: string;
+  // Held for the whole run: the user's terminal ssh has the forward's local port, so the master must not bind it.
+  let held: TcpServer;
+  let heldPort: number;
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    held = createTcp();
+    await new Promise<void>((resolve) => held.listen(0, '127.0.0.1', resolve));
+    heldPort = (held.address() as AddressInfo).port;
     dir = mkdtempSync(join(tmpdir(), 'agentable-system-ssh-'));
     const keys = sshKeys(dir);
     const scanned = execFileSync('ssh-keyscan', ['-t', 'ed25519', '-p', String(SSH.port), SSH.host], {
@@ -50,6 +57,7 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
       config,
       `Host *\n  UserKnownHostsFile ${known}\n  GlobalKnownHostsFile /dev/null\n  ForwardAgent no\n` +
         `Host jump\n  HostName ${SSH.host}\n  Port ${SSH.port}\n${common}` +
+        `Host fwd\n  HostName ${SSH.host}\n  Port ${SSH.port}\n  LocalForward ${heldPort} postgresql:5432\n${common}` +
         `Host db\n  HostName ${SSH.host}\n  Port 2222\n  ProxyJump jump\n${common}`,
     );
     noKnownHosts = join(dir, 'ssh_config_unknown');
@@ -59,7 +67,10 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
         `Host jump\n  HostName ${SSH.host}\n  Port ${SSH.port}\n${common}`,
     );
   });
-  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+  afterAll(() => {
+    held.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
 
   const options = (change: Partial<TunnelOptions> = {}, file = config): TunnelOptions => ({
     timeoutMs: 20000,
@@ -89,6 +100,47 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
     } finally {
       tunnel.close();
     }
+  });
+
+  it('reaches the target of a LocalForward when given its local side, even with that port taken', async () => {
+    const tunnel = await openTunnel(target('fwd'), options());
+    try {
+      for (const host of ['localhost', '127.0.0.1']) {
+        const stream = await tunnel.open(host, heldPort);
+        stream.write(SSL_REQUEST);
+        expect(['S', 'N']).toContain((await firstChunk(stream)).toString());
+        stream.destroy();
+      }
+    } finally {
+      tunnel.close();
+    }
+  });
+
+  it('hints that host and port are the SSH server\'s side when a local name is refused', async () => {
+    const refuse = join(dir, 'refusing-ssh');
+    writeFileSync(
+      refuse,
+      `#!/bin/sh\ncase " $* " in *" -W "*) echo "Stdio forwarding request failed: Session open refused by peer" >&2; exit 255;; esac\nexec ssh "$@"\n`,
+      { mode: 0o755 },
+    );
+    const tunnel = await openTunnel(target('db'), options({ sshPath: refuse }));
+    try {
+      const stream = await tunnel.open('localhost', 33071);
+      await expect(firstChunk(stream)).rejects.toThrow(/Session open refused[\s\S]*SSH server's side/);
+    } finally {
+      tunnel.close();
+    }
+  });
+
+  it('never lets the alias be read as an ssh option', async () => {
+    const marker = join(dir, 'marker');
+    const alias = `-oProxyCommand=touch ${marker}`;
+    await expect(openTunnel(target(alias), options())).rejects.toThrow();
+    expect(existsSync(marker)).toBe(false);
+    // `--` also protects a spelling the check lets through.
+    const sneaky = `-oProxyCommand=touch${'\u00a0'}${marker}`;
+    await expect(openTunnel(target(sneaky), options())).rejects.toThrow();
+    expect(existsSync(marker)).toBe(false);
   });
 
   it('keeps its socket in a short folder, and removes it on close', async () => {
@@ -371,7 +423,7 @@ describe.skipIf(process.platform === 'win32')('System ssh when the server ends',
         join(root, 'ssh'),
         `#!/bin/sh
 for a in "$@"; do
-  case "$a" in -V) echo "OpenSSH_9.0p1" >&2; exit 0;; -M) master=1;; check) check=1;; esac
+  case "$a" in -G) exit 0;; -V) echo "OpenSSH_9.0p1" >&2; exit 0;; -M) master=1;; check) check=1;; esac
   [ "$prev" = "-S" ] && sock="$a"
   prev="$a"
 done
@@ -411,5 +463,31 @@ setInterval(() => {}, 1000);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe('LocalForward reading', () => {
+  const real = `localforward 33071 [pg]:5432
+localforward [::1]:33072 [fe80::1]:5433
+localforward [127.0.0.1]:33073 [h2]:1
+localforward [localhost]:33074 h3:2
+`;
+  const forwards = parseLocalForwards(real);
+
+  it('parses the forms ssh -G prints', () => {
+    expect(forwards).toEqual([
+      { bind: '', port: 33071, host: 'pg', targetPort: 5432 },
+      { bind: '::1', port: 33072, host: 'fe80::1', targetPort: 5433 },
+      { bind: '127.0.0.1', port: 33073, host: 'h2', targetPort: 1 },
+      { bind: 'localhost', port: 33074, host: 'h3', targetPort: 2 },
+    ]);
+  });
+
+  it('rewrites a local name on a forward port, and leaves the rest', () => {
+    expect(throughForward(forwards, 'localhost', 33071)).toEqual({ host: 'pg', port: 5432 });
+    expect(throughForward(forwards, '::1', 33072)).toEqual({ host: 'fe80::1', port: 5433 });
+    expect(throughForward(forwards, '127.0.0.1', 33074)).toEqual({ host: 'h3', port: 2 });
+    expect(throughForward(forwards, 'localhost', 5432)).toEqual({ host: 'localhost', port: 5432 });
+    expect(throughForward(forwards, 'db.internal', 33071)).toEqual({ host: 'db.internal', port: 33071 });
   });
 });

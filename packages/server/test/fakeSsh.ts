@@ -11,7 +11,7 @@ export function fakeSsh(dir: string): string {
     path,
     `#!/bin/sh
 for a in "$@"; do
-  case "$a" in -V) echo "OpenSSH_9.0p1" >&2; exit 0;; -M) master=1;; check) check=1;; esac
+  case "$a" in -G) exit 0;; -V) echo "OpenSSH_9.0p1" >&2; exit 0;; -M) master=1;; check) check=1;; esac
   [ "$prev" = "-S" ] && sock="$a"
   prev="$a"
 done
