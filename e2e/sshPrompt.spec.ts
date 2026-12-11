@@ -56,14 +56,14 @@ test("asks ssh's PIN in a masked dialog, once, and never stores it", async ({ pa
     await pin.getByLabel('Answer').fill(PIN);
     await pin.getByLabel('Answer').press('Enter');
     await expect(pin).toHaveCount(0);
-    await expect(steps(page).nth(1)).toHaveText(/SSH tunnel.*passed.*system ssh/);
+    await expect(steps(page).nth(0)).toHaveText(/SSH tunnel.*passed.*system ssh/);
     expect(written(server.dataDir).join('\n')).not.toContain(PIN);
 
     // Each connect asks again.
     await button(page, 'Test again').click();
     await expect(pin).toBeVisible();
     await pin.getByRole('button', { name: 'Cancel' }).click();
-    await expect(steps(page).nth(1)).toHaveText(/SSH tunnel.*failed.*cancel/);
+    await expect(steps(page).nth(0)).toHaveText(/SSH tunnel.*failed.*cancel/);
   });
 });
 
@@ -79,7 +79,7 @@ test('shows a touch notice until ssh goes on', async ({ page, server }, testInfo
       await expect(page.getByRole('alertdialog')).toHaveCount(0);
       await pin.getByLabel('Answer').fill(PIN);
       await pin.getByRole('button', { name: 'Connect' }).click();
-      await expect(steps(page).nth(1)).toHaveText(/SSH tunnel.*passed/);
+      await expect(steps(page).nth(0)).toHaveText(/SSH tunnel.*passed/);
     },
     { STUB_TOUCH: '1' },
   );
