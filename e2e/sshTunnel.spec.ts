@@ -69,3 +69,30 @@ test('tests through an SSH tunnel after the user accepts its host key', async ({
   await button(page, 'Test connection').click();
   await expect(steps(page).nth(1)).toHaveText(/passed.*password/);
 });
+
+test('a System ssh connection keeps its alias and ssh path after a reload', async ({ page, server }) => {
+  await page.goto(server.url);
+  await button(page, 'New connection').click();
+  await page.getByRole('button', { name: /^PostgreSQL/ }).click();
+  await field(page, 'Name').fill('Behind the bastion');
+  await field(page, 'User').fill('app');
+  await field(page, 'Database').fill('shop');
+  await page.getByRole('checkbox', { name: 'Use SSH tunnel' }).check();
+  await button(page, 'System ssh').click();
+
+  // The alias says host, port, user and key.
+  await expect(field(page, 'SSH port')).toHaveCount(0);
+  await expect(field(page, 'SSH user')).toHaveCount(0);
+  await expect(field(page, 'Private key')).toHaveCount(0);
+  await field(page, 'SSH alias').fill('bastion');
+  await field(page, 'ssh program').fill('/opt/ssh/bin/ssh');
+  await button(page, 'Save').click();
+
+  await page.reload();
+  await button(page, 'Edit Behind the bastion').click();
+  await expect(page.getByRole('checkbox', { name: 'Use SSH tunnel' })).toBeChecked();
+  await expect(button(page, 'System ssh')).toHaveAttribute('aria-pressed', 'true');
+  await expect(field(page, 'SSH alias')).toHaveValue('bastion');
+  await expect(field(page, 'ssh program')).toHaveValue('/opt/ssh/bin/ssh');
+  await expect(field(page, 'SSH user')).toHaveCount(0);
+});

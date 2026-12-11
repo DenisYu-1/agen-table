@@ -21,7 +21,7 @@ const VERSION = 1;
 const PATH_FIELDS = ['file', ...KEY_FILE_FIELDS] as const;
 
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
-const SSH_FIELDS = ['sshHost', 'sshPort', 'sshUser', 'sshAuth', 'sshKey', 'sshAskSecret'];
+const SSH_FIELDS = ['sshHost', 'sshPort', 'sshUser', 'sshAuth', 'sshKey', 'sshPath', 'sshAskSecret'];
 const SAFETY_FIELDS = ['tier', 'color', 'readOnly', 'confirmWrites'];
 const SERVER_FIELDS = ['host', 'port', 'user', 'database', 'askPassword', 'tlsMode', ...TLS_FILE_FIELDS, ...SSH_FIELDS];
 const INPUT_FIELDS = ['name', 'engine', 'file', ...SERVER_FIELDS, ...SAFETY_FIELDS];
@@ -86,6 +86,8 @@ export function inputOf(value: unknown): ConnectionInput {
     const sshHost = required('sshHost');
     const sshAuth = SSH_AUTHS.find((auth) => auth === value.sshAuth);
     if (!sshAuth) throw new Error(`sshAuth must be one of ${SSH_AUTHS.join(', ')}`);
+    const sshPath = optional('sshPath');
+    if (sshPath && sshAuth !== 'system') throw new Error('sshPath is for system ssh only');
     const { sshAskSecret = false } = value;
     if (typeof sshAskSecret !== 'boolean') throw new Error('sshAskSecret must be true or false');
     if (sshAuth === 'system') {
@@ -93,7 +95,7 @@ export function inputOf(value: unknown): ConnectionInput {
       for (const field of ['sshPort', 'sshUser', 'sshKey']) {
         if (value[field] !== undefined) throw new Error(`${field} must be left out with system ssh: the alias says it`);
       }
-      return { sshHost, sshAuth };
+      return { sshHost, sshAuth, ...(sshPath && { sshPath }) };
     }
     return {
       sshHost,

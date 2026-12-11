@@ -37,7 +37,8 @@ export async function testConnection(target: ConnectionInput, link: Link): Promi
   const runs: Run[] = [];
   if (!server) runs.push(['open', async () => void (await open())]);
   else {
-    runs.push(['resolve', () => resolve(server.sshHost ?? server.host)]);
+    // An alias of `ssh` is no host name: `ssh` resolves it, and the tunnel step shows if it can.
+    if (server.sshAuth !== 'system') runs.push(['resolve', () => resolve(server.sshHost ?? server.host)]);
     if (openTunnel) {
       // The system `ssh` waits for the user, whose time is not part of it; it limits itself otherwise.
       runs.push([
@@ -48,7 +49,13 @@ export async function testConnection(target: ConnectionInput, link: Link): Promi
     }
     runs.push([
       'reach',
-      async () => void (through ? (await through()).destroy() : await reach(server.host, server.port)),
+      async () => {
+        if (!through) return void (await reach(server.host, server.port));
+        const stream = await through();
+        // Destroyed on purpose: a stream made of a process says so with an error nobody waits for.
+        stream.on('error', () => {});
+        stream.destroy();
+      },
     ]);
     runs.push(['signIn', async () => (await open(), session!.tls ?? 'not encrypted')]);
   }

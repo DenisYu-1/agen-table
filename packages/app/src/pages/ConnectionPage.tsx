@@ -200,6 +200,7 @@ function Details({
       sshUser: server?.sshUser ?? '',
       sshAuth: server?.sshAuth ?? 'key',
       sshKey: server?.sshKey ?? '',
+      sshPath: server?.sshPath ?? '',
     };
   });
   const [tunnel, setTunnel] = useState(
@@ -268,9 +269,9 @@ function Details({
   };
   const sshInput = (): SshSettings => {
     if (!tunnel) return {};
-    const { sshHost, sshPort, sshUser, sshAuth, sshKey } = values;
+    const { sshHost, sshPort, sshUser, sshAuth, sshKey, sshPath } = values;
     // The alias says port, user and key.
-    if (sshAuth === 'system') return { sshHost, sshAuth: 'system' };
+    if (sshAuth === 'system') return { sshHost, sshAuth: 'system', ...(sshPath.trim() && { sshPath }) };
     return {
       sshHost,
       sshPort: Number(sshPort),
@@ -487,7 +488,7 @@ function SshSection({
   onAskSecret,
   saved,
 }: {
-  bind: (field: 'sshHost' | 'sshPort' | 'sshUser') => Omit<FieldProps, 'label'>;
+  bind: (field: 'sshHost' | 'sshPort' | 'sshUser' | 'sshPath') => Omit<FieldProps, 'label'>;
   bindFile: (field: 'sshKey') => Omit<FieldProps, 'label'>;
   on: boolean;
   onToggle: (on: boolean) => void;
@@ -530,6 +531,15 @@ function SshSection({
               </button>
             ))}
           </div>
+          {auth === 'system' && (
+            <Field
+              label="ssh program"
+              mono
+              placeholder="ssh"
+              help="Optional: a path, when it is not the ssh on the server's PATH."
+              {...bind('sshPath')}
+            />
+          )}
           {auth === 'key' && <Field label="Private key" mono required {...bindFile('sshKey')} />}
           {auth !== 'agent' && auth !== 'system' && (
             <>

@@ -62,12 +62,12 @@ const typeOf = (key: Buffer) => key.subarray(4, 4 + key.readUInt32BE(0)).toStrin
 
 /** Signs in to the Connection's SSH server, if its host key is one the user has accepted. */
 export function openTunnel(
-  { sshHost, sshPort, sshUser, sshAuth, sshKey }: ServerTarget,
+  { sshHost, sshPort, sshUser, sshAuth, sshKey, sshPath }: ServerTarget,
   options: TunnelOptions,
 ): Promise<Tunnel> {
   const { secret, timeoutMs, knownHosts, trustHostKey, signal } = options;
   // `ssh` owns the host key and everything else about signing in.
-  if (sshAuth === 'system') return openSystemTunnel(sshHost!, options);
+  if (sshAuth === 'system') return openSystemTunnel(sshHost!, { ...options, ...(sshPath && { sshPath }) });
   signal.throwIfAborted();
   const host = sshHost!;
   const port = sshPort!;

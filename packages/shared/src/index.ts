@@ -187,6 +187,8 @@ export interface SshSettings {
   sshAuth?: SshAuth;
   /** For `key`: the absolute path of the private key file on the server's machine; the file stays there. */
   sshKey?: string;
+  /** For `system`: the `ssh` program to run, a path or a command name, when it is not the one on the server's `PATH`. */
+  sshPath?: string;
   /** The key's passphrase, or the SSH password, is asked for on each connect, and never stored. */
   sshAskSecret?: true;
 }
