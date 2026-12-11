@@ -415,13 +415,11 @@ describe('System ssh on Windows', () => {
 });
 
 describe.skipIf(process.platform === 'win32')('System ssh when the server ends', () => {
-  it.each(['SIGTERM', 'SIGINT'] as const)('kills the master and removes its folder on %s', async (signal) => {
-    const root = mkdtempSync(join(tmpdir(), 'agentable-exit-'));
-    try {
-      // An ssh that signs in with no question, and keeps its master until it is killed.
-      writeFileSync(
-        join(root, 'ssh'),
-        `#!/bin/sh
+  /** A real node process that opens the tunnel through an ssh that signs in with no question and keeps its master until killed. */
+  async function startServer(root: string) {
+    writeFileSync(
+      join(root, 'ssh'),
+      `#!/bin/sh
 for a in "$@"; do
   case "$a" in -G) exit 0;; -V) echo "OpenSSH_9.0p1" >&2; exit 0;; -M) master=1;; check) check=1;; esac
   [ "$prev" = "-S" ] && sock="$a"
@@ -432,27 +430,36 @@ done
 : > "$sock"
 while :; do sleep 0.1; done
 `,
-        { mode: 0o755 },
-      );
-      const script = join(root, 'run.mts');
-      writeFileSync(
-        script,
-        `import { openSystemTunnel } from '${join(import.meta.dirname, '../src/systemSsh.ts')}';
+      { mode: 0o755 },
+    );
+    const script = join(root, 'run.mts');
+    writeFileSync(
+      script,
+      `import { openSystemTunnel } from '${join(import.meta.dirname, '../src/systemSsh.ts')}';
 await openSystemTunnel('x', { timeoutMs: 20000, signal: new AbortController().signal, sshPath: '${join(root, 'ssh')}', knownHosts: undefined as never });
 console.log('ready');
 setInterval(() => {}, 1000);
 `,
-      );
-      const before = readdirSync('/tmp').filter((name) => name.startsWith('agentable-ssh-'));
-      const child = spawn(process.execPath, ['--import', 'tsx', script], {
-        stdio: ['ignore', 'pipe', 'inherit'],
-      });
-      await new Promise<void>((resolve, reject) => {
-        child.stdout.once('data', () => resolve());
-        child.once('exit', () => reject(new Error('ended before it was signed in')));
-      });
-      const folders = () =>
-        readdirSync('/tmp').filter((name) => name.startsWith('agentable-ssh-') && !before.includes(name));
+    );
+    const before = readdirSync('/tmp').filter((name) => name.startsWith('agentable-ssh-'));
+    const child = spawn(process.execPath, ['--import', 'tsx', script], { stdio: ['ignore', 'pipe', 'inherit'] });
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.once('data', () => resolve());
+      child.once('exit', () => reject(new Error('ended before it was signed in')));
+    });
+    const folders = () => readdirSync('/tmp').filter((name) => name.startsWith('agentable-ssh-') && !before.includes(name));
+    const masters = () =>
+      execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' })
+        .split('\n')
+        .filter((line) => line.includes(join(root, 'ssh')) && line.includes(' -M '))
+        .map((line) => Number(line.trim().split(/\s+/)[0]));
+    return { child, folders, masters };
+  }
+
+  it.each(['SIGTERM', 'SIGINT'] as const)('kills the master and removes its folder on %s', async (signal) => {
+    const root = mkdtempSync(join(tmpdir(), 'agentable-exit-'));
+    try {
+      const { child, folders } = await startServer(root);
       expect(folders()).toHaveLength(1);
       const closed = new Promise((resolve) => child.once('exit', (code, by) => resolve(by ?? code)));
       child.kill(signal);
@@ -464,6 +471,27 @@ setInterval(() => {}, 1000);
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it('ends the master and removes its folder when the server is killed with SIGKILL', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'agentable-exit-'));
+    let master: number | undefined;
+    try {
+      const { child, folders, masters } = await startServer(root);
+      expect(folders()).toHaveLength(1);
+      [master] = masters();
+      expect(master).toBeGreaterThan(0);
+      const closed = new Promise((resolve) => child.once('exit', (code, by) => resolve(by ?? code)));
+      child.kill('SIGKILL');
+      expect(await closed).toBe('SIGKILL');
+      // No handler ran: a watcher the master was started with notices the server is gone.
+      await vi.waitFor(() => expect(folders()).toEqual([]), { timeout: 8000, interval: 100 });
+      await vi.waitFor(() => expect(masters()).toEqual([]), { timeout: 8000, interval: 100 });
+      await settled(() => expect(execFileSync('ps', ['-axo', 'args'], { encoding: 'utf8' })).not.toContain(join(root, 'ssh')));
+    } finally {
+      if (master) try { process.kill(master); } catch { /* already gone */ }
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20000);
 });
 
 describe('LocalForward reading', () => {

@@ -109,6 +109,23 @@ export function throughForward(forwards: LocalForward[], host: string, port: num
 
 const SIGNALS = ['SIGINT', 'SIGTERM'] as const;
 
+/**
+ * A process that outlives a server ended by SIGKILL or a crash, when no handler of ours runs: it polls the server, and once it is
+ * gone ends the master and removes the folder. It ends by itself when the master does. Plain `sh` and `kill -0`: no dependency.
+ */
+function watchOrphan(master: ChildProcess, folder: string) {
+  if (!master.pid) return;
+  const script =
+    'while kill -0 "$1" 2>/dev/null && kill -0 "$2" 2>/dev/null; do sleep 2; done; ' +
+    'kill -0 "$1" 2>/dev/null || { kill "$2" 2>/dev/null; rm -rf "$3"; }';
+  const watcher = spawn('/bin/sh', ['-c', script, 'sh', String(process.pid), String(master.pid), folder], {
+    stdio: 'ignore',
+    detached: true,
+  });
+  watcher.on('error', () => {});
+  watcher.unref();
+}
+
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A tunnel made of the system `ssh`: one ControlMaster that signs in, and a `-W` process per stream. */
@@ -153,9 +170,10 @@ export async function openSystemTunnel(
   const common = [...sshArgs, '-o', 'ClearAllForwardings=yes', '-S', socket];
   const master = runSsh(
     sshPath,
-    [...common, '-M', '-N', '-o', `ConnectTimeout=${Math.max(1, Math.ceil(timeoutMs / 1000))}`, '--', alias],
+    [...common, '-M', '-N', '-o', 'ServerAliveInterval=30', '-o', 'ServerAliveCountMax=3', '-o', `ConnectTimeout=${Math.max(1, Math.ceil(timeoutMs / 1000))}`, '--', alias],
     askpass,
   );
+  watchOrphan(master.child, folder);
   const streams = new Set<ChildProcess>();
   let closing: Promise<void> | undefined;
 
