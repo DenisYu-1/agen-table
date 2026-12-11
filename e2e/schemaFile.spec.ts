@@ -3,9 +3,12 @@ import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import { button, connectionTo, expect, item, test } from './fixtures.ts';
 
-test.beforeEach(({ server }) => {
+const reset = ({ server }: { server: { dataDir: string } }) => {
   for (const file of ['connections.json', 'projects.json', 'known-hosts.json', 'sql-files.json']) rmSync(join(server.dataDir, file), { force: true });
-});
+};
+test.beforeEach(reset);
+// The worker's server is shared: a left-over Project lists its Shop beside the next test's.
+test.afterEach(reset);
 
 const TABLE = 'sf_orders';
 test.afterAll(async ({ databases }) => databases.query('postgresql', `DROP TABLE IF EXISTS ${TABLE}`));

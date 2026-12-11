@@ -140,14 +140,15 @@ for (const engine of ENGINES) {
     // Every non-NULL one shows it, selected or not.
     await expect(cell(page, 2, 3).getByRole('button', { name: 'Follow foreign key' })).toBeVisible();
     await cell(page, 0, 3).getByRole('button', { name: 'Follow foreign key' }).click();
-    // The click leaves the cell selected.
-    await expect(cell(page, 0, 3)).toHaveClass(/\bcur\b/);
     const followed = page.getByRole('region', { name: `Table ${PARENTS}` });
     await expect(followed.getByLabel('WHERE')).toHaveValue(/id.* = '2'/);
     await expect(grid(page, PARENTS).locator('tbody td:not(.rn)')).toHaveText(['2', 'two']);
 
-    // Ctrl/Cmd+click does the same.
+    // The click left the cell selected (its tab is hidden behind the followed one until then).
     await page.getByRole('tab', { name: new RegExp(TABLE) }).click();
+    await expect(cell(page, 0, 3)).toHaveClass(/\bcur\b/);
+
+    // Ctrl/Cmd+click does the same.
     await cell(page, 2, 3).click({ modifiers: ['ControlOrMeta'] });
     await expect(grid(page, PARENTS).locator('tbody td:not(.rn):visible')).toHaveText(['1', 'one']);
   });
