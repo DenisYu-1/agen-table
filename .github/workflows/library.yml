@@ -1,0 +1,58 @@
+name: Library
+
+# Run by hand. Builds only the library tarball (`pnpm build:library`) of a commit and attaches it to a release named
+# `lib-<short sha>`, which a host installs by URL (README, "Embed"). Not an app release: no installers, no version bump.
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Commit, branch or tag to build
+        default: main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.build.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - id: build
+        run: |
+          pnpm build:library "$RUNNER_TEMP/library"
+          echo "sha=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: library
+          path: ${{ runner.temp }}/library/agentable-*.tgz
+          if-no-files-found: error
+
+  # Runs no dependency code, so it is the one that may write.
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: library
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: lib-${{ needs.build.outputs.sha }}
+        run: |
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "${{ needs.build.outputs.sha }}" \
+              --title "Library $TAG" --notes "The embeddable library of ${{ needs.build.outputs.sha }}, not an app release."
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber agentable-*.tgz

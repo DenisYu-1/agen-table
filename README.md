@@ -10,7 +10,7 @@ Download from [GitHub Releases](https://github.com/DenisYu-1/agen-table/releases
 
 ## Embed
 
-Each release carries `agentable-<version>.tgz`:
+Each release carries `agentable-<version>.tgz`. Between releases, the Library workflow (run by hand) attaches the tarball of any commit to a release `lib-<short sha>`; install it by that asset's URL:
 
 - `agentable/server`: `createHandler(options)`, a `(req, res, next)` handler for the `/api/` paths, with `close()`. Strip your own path prefix from `req.url` before calling it.
 - `agentable/react`: the `Agentable` component and `createFetchJson(token, prefix)`. React 19 comes from your program.
