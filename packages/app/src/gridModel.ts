@@ -195,3 +195,16 @@ export function uuidFilter(where: string, columns: string[]): string {
   }
   return out;
 }
+
+/**
+ * The query a mounted table is to show when the host's `where` changed to `next` from `last`: the new filter, in
+ * the order the user has. Nothing when the filter is the same, or the host gives none.
+ */
+export function followedQuery(
+  current: { where: string; orderBy: string },
+  last: string | undefined,
+  next: string | undefined,
+): { where: string; orderBy: string } | undefined {
+  if (next === undefined || next === last) return undefined;
+  return { where: next, orderBy: current.orderBy };
+}

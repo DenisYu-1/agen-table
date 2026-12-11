@@ -449,6 +449,7 @@ export function WorkbenchPage(props: Props) {
               onSaved={queries.reload}
               onManual={(manual) => consoles.setManual(tab.id, manual)}
               onTransaction={(state) => noteTransaction(tab.id, state)}
+              onReconnected={explorer.reload}
             />
           ))}
           {tables.map((tab) => (
@@ -460,6 +461,7 @@ export function WorkbenchPage(props: Props) {
               shown={shown && tab === activeTable}
               onOpenTable={openTable}
               reloadKey={schemaVersion}
+              onReconnected={explorer.reload}
               onPending={(count) => setUnsaved((now) => (now[tab.id] === count ? now : { ...now, [tab.id]: count }))}
             />
           ))}

@@ -2,6 +2,7 @@ import type { TableStructure, Value } from '@agentable/shared';
 import { describe, expect, it } from 'vitest';
 import {
   constraintsOf,
+  followedQuery,
   followWhere,
   moveSelection,
   selectedRange,
@@ -159,5 +160,16 @@ describe('following a foreign key', () => {
     const blob = { ...fk, columns: ['id'], references: { schema: 's', table: 't', columns: ['k'] } };
     expect(followWhere('sqlite', blob, names, [{ hex: 'ab' }, null, 'x'])).toBe(`"k" = X'ab'`);
     expect(followWhere('postgresql', blob, names, [{ hex: 'ab' }, null, 'x'])).toBe(`"k" = '\\xab'::bytea`);
+  });
+});
+
+describe('following a foreign key into an open table', () => {
+  const current = { where: "id = '1'", orderBy: '`name`' };
+  it('narrows by the new where and keeps the order', () => {
+    expect(followedQuery(current, "id = '1'", "id = '2'")).toEqual({ where: "id = '2'", orderBy: '`name`' });
+  });
+  it('does nothing while the where is the same, or none is given', () => {
+    expect(followedQuery(current, "id = '2'", "id = '2'")).toBeUndefined();
+    expect(followedQuery(current, "id = '2'", undefined)).toBeUndefined();
   });
 });

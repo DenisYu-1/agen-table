@@ -25,6 +25,8 @@ import { ConnectQuestionDialogs } from './ConnectQuestionDialogs.tsx';
 import { ResultPane, summary, type Message } from './ResultPane.tsx';
 import { SaveQuery } from './SaveQuery.tsx';
 import { TierTag } from './Safety.tsx';
+import { isNotConnected, LOST_TRANSACTION } from '../reconnect.ts';
+import { NotConnected, useReconnect } from './useReconnect.tsx';
 import { SqlEditor, type SqlEditorHandle, type ToRun } from './SqlEditor.tsx';
 
 interface Props {
@@ -53,6 +55,8 @@ interface Props {
    * another tab shows. `used`: it has run something; `transaction`: what it has open.
    */
   session?: { used: boolean; transaction?: TransactionState };
+  /** The Console connected its Connection again: the host reads what is connected. */
+  onReconnected?: () => void;
 }
 
 /** What was sent, and the editor's whole text then. `explain`: for its plan, not to be run. */
@@ -96,9 +100,11 @@ const databaseOf = ({ connection }: Item) =>
 
 /** One Console: its toolbar, its editor and what the last run answered. */
 export function ConsoleView(props: Props) {
-  const { fetchJson, tab, item, shown, onChange, onConnected, projects, onSaved, onManual, onTransaction, session } = props;
+  const { fetchJson, tab, item, shown, onChange, onConnected, projects, onSaved, onManual, onTransaction, session, onReconnected } = props;
   const [run, setRun] = useState<Run>({});
   const [transaction, setTransaction] = useState<TransactionState | undefined>(session?.transaction);
+  /** The server has no session of the Connection; `transaction`: one was open when that was found out. */
+  const [lost, setLost] = useState<{ transaction: boolean }>();
   /** Commit or Rollback is on its way. */
   const [ending, setEnding] = useState(false);
   const safety = item && safetyOf(item.connection);
@@ -242,6 +248,7 @@ export function ConsoleView(props: Props) {
         },
         (reason) => {
           answers.current = {};
+          if (isNotConnected(reason)) return setLost({ transaction: !!transaction });
           setRun({ failure: errorText(reason), explained });
         },
       )
@@ -270,7 +277,10 @@ export function ConsoleView(props: Props) {
             return { ...before, loading: false, outcomes };
           });
         },
-        (reason) => setRun((before) => ({ ...before, loading: false, moreFailure: errorText(reason) })),
+        (reason) =>
+          isNotConnected(reason)
+            ? (setRun((before) => ({ ...before, loading: false })), setLost({ transaction: !!transaction }))
+            : setRun((before) => ({ ...before, loading: false, moreFailure: errorText(reason) })),
       )
       .finally(() => (busy.current = false));
   };
@@ -289,7 +299,10 @@ export function ConsoleView(props: Props) {
           else if (!lost) say(action === 'commit' ? 'Committed' : 'Rolled back');
           setRun((before) => ({ ...before, warning: problem }));
         },
-        (reason) => setRun((before) => ({ ...before, warning: `Could not ${action}: ${errorText(reason)}` })),
+        (reason) =>
+          isNotConnected(reason)
+            ? setLost({ transaction: !!transaction })
+            : setRun((before) => ({ ...before, warning: `Could not ${action}: ${errorText(reason)}` })),
       )
       .finally(() => {
         busy.current = false;
@@ -307,12 +320,25 @@ export function ConsoleView(props: Props) {
   };
   /** Nothing was run: what showed before shows again. */
   const decline = () => setRun(before.current);
+  const again = useReconnect(fetchJson, item, shown, () => {
+    // The transaction went with the connection; what the Console says of it is said once.
+    if (lost?.transaction) {
+      setTransaction(undefined);
+      say(LOST_TRANSACTION, true);
+      setRun((before) => ({ ...before, warning: LOST_TRANSACTION }));
+    }
+    setLost(undefined);
+    onReconnected?.();
+  });
   // While the user is asked, the earlier result stays in view.
   const output = run.confirm ? before.current : run;
   const working = run.running || run.loading || ending;
 
   return (
     <div className={shown ? 'flex min-h-0 flex-1 flex-col' : undefined} hidden={!shown}>
+      {lost && item && <NotConnected name={item.connection.name} {...again} />}
+      {/* Kept mounted, hidden: the editor's text and what the last run answered stay. */}
+      <div className={lost ? undefined : 'flex min-h-0 flex-1 flex-col'} hidden={!!lost}>
       <div
         role="toolbar"
         aria-label="Console"
@@ -451,6 +477,8 @@ export function ConsoleView(props: Props) {
         explained={output.explained}
         messages={messages}
       />
+      </div>
+      {again.dialogs}
       {/* A modal dialog in a hidden page would show nothing and block everything. */}
       {shown && item && run.questions && (
         <ConnectQuestionDialogs
