@@ -26,7 +26,7 @@ import {
   Zap,
   type LucideIcon,
 } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import type { FetchJson } from '../api.ts';
 import { ENGINE_INFO } from '../engines.ts';
 import { listingOf, nodeId, objectKinds, type Explorer, type Wanted } from '../explorer.ts';
@@ -37,7 +37,7 @@ import { TIER_NAMES } from './Safety.tsx';
 /** Opens the rows of a table, of the Connection of the item. */
 export type OpenTable = (item: Item, schema: string, table: string) => void;
 
-interface Row {
+export interface Row {
   id: string;
   level: number;
   icon: LucideIcon;
@@ -52,6 +52,8 @@ interface Row {
   toggle?: () => void;
   /** What a double click does instead of `toggle`: opens the object itself. */
   activate?: () => void;
+  /** The table it is, or is a part of. */
+  table?: { schema: string; name: string };
 }
 
 /** A line in the tree that is not an object: why something is not there. */
@@ -310,8 +312,10 @@ function tableFolders(structure: TableStructure, schema: string, table: string):
   ];
 }
 
+export const isRow = (row: Row | Note): row is Row => 'item' in row;
+
 /** The rows on screen, from the top. */
-function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note)[] {
+export function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note)[] {
   const { items, connected, attempts, isOpen, schemaOpen, setNodeOpen, connect, needle } = explorer;
   /** A filter holds open what leads to a table; there is nothing to toggle then. */
   const filtering = needle !== '';
@@ -403,8 +407,17 @@ function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note)[] {
         rows.push({ ...row, id: branchId, level, item, open: unfolded, toggle });
         return unfolded;
       };
-      const leaf = (level: number, path: string[], { icon, label, meta, about }: Leaf) =>
-        rows.push({ id: nodeId(key, name, ...path), level, icon, label, meta, about, item });
+      const leaf = (level: number, path: string[], { icon, label, meta, about }: Leaf, table?: Row['table']) =>
+        rows.push({
+          id: nodeId(key, name, ...path),
+          level,
+          icon,
+          label,
+          meta,
+          about,
+          item,
+          ...(table && { table, ...(onOpenTable && { activate: () => onOpenTable(item, table.schema, table.name) }) }),
+        });
       /** A folder is detailed too: the panel must not go away, and move the rows, while one is clicked. */
       const folder = (label: string, count?: number) => ({
         icon: Folder,
@@ -433,7 +446,9 @@ function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note)[] {
             ddl: { schema: name, object: { kind: 'table', name: table.name } },
           };
           const unfolded = branch(4, path, { icon: Table, label: table.name, about }, false, [wanted]);
-          if (onOpenTable) (rows.at(-1) as Row).activate = () => onOpenTable(item, name, table.name);
+          const tableRow = rows.at(-1) as Row;
+          tableRow.table = { schema: name, name: table.name };
+          if (onOpenTable) tableRow.activate = () => onOpenTable(item, name, table.name);
           if (!unfolded) continue;
           const structure = listingOf(live, 'table', name, table.name);
           const tableId = nodeId(key, name, ...path);
@@ -443,7 +458,7 @@ function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note)[] {
           for (const { label, leaves } of tableFolders(structure.value, name, table.name)) {
             const inside = [...path, label];
             if (!leaves.length || !branch(5, inside, folder(label, leaves.length), label === 'columns')) continue;
-            for (const one of leaves) leaf(6, [...inside, ...one.id], one);
+            for (const one of leaves) leaf(6, [...inside, ...one.id], one, { schema: name, name: table.name });
           }
         }
       }
@@ -465,10 +480,12 @@ function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note)[] {
     }
     if (filtering && schemas.length && !matched) note(2, id, 'Nothing matches', 'empty');
   }
+  if (filtering && !rows.some((row) => isRow(row) && row.table && row.level === 4)) {
+    rows.push({ id: 'no tables', level: 1, text: 'No tables match.', tone: 'empty' });
+  }
   return rows;
 }
 
-const isRow = (row: Row | Note): row is Row => 'item' in row;
 
 /** The Connections and what is in them, as the design's tree, filtered above and detailed below. */
 export function ExplorerTree({
@@ -476,6 +493,8 @@ export function ExplorerTree({
   fetchJson,
   onOpenTable,
   onSchemaChanged,
+  onRowMenu,
+  modify,
 }: {
   explorer: Explorer;
   fetchJson: FetchJson;
@@ -483,6 +502,10 @@ export function ExplorerTree({
   onOpenTable?: OpenTable;
   /** A table's structure was changed from its details. */
   onSchemaChanged?: () => void;
+  /** A row's context menu is asked for, at a place in the window. */
+  onRowMenu?: (row: Row, at: { x: number; y: number }) => void;
+  /** The row whose details are to start editing its table, when it is selected. */
+  modify?: string;
 }) {
   const { selected, select, connected, attempts, connect, disconnect, filter, setFilter } = explorer;
   const rows = rowsOf(explorer, onOpenTable);
@@ -517,6 +540,7 @@ export function ExplorerTree({
       if (row.open) row.toggle?.();
       else move(objects.slice(0, at).findLast(({ level }) => level < row.level));
     } else if (event.key === 'Enter') row.toggle?.();
+    else if (event.key === 'F4' && row.activate) row.activate();
     else if (event.key === ' ') select(row.id);
     else return;
     event.preventDefault();
@@ -559,6 +583,14 @@ export function ExplorerTree({
             onFocus={() => setReached(row.id)}
             onSelect={() => select(row.id)}
             onKeyDown={(event) => onKey(event, row)}
+            onMenu={
+              onRowMenu &&
+              ((event) => {
+                event.preventDefault();
+                select(row.id);
+                onRowMenu(row, { x: event.clientX, y: event.clientY });
+              })
+            }
           >
             {row.level === 1 && (safety.tier === 'production' || safety.readOnly) && (
               <span className={`tag mini${safety.tier === 'production' ? ' production' : ''}`}>
@@ -615,6 +647,7 @@ export function ExplorerTree({
           live={connected[detailed.item.key]}
           about={detailed.about}
           onSchemaChanged={onSchemaChanged}
+          edit={modify === detailed.id}
         />
       )}
     </>
@@ -632,6 +665,7 @@ function TreeItem({
   onFocus,
   onSelect,
   onKeyDown,
+  onMenu,
   children,
 }: {
   row: Row;
@@ -645,6 +679,7 @@ function TreeItem({
   onFocus: () => void;
   onSelect: () => void;
   onKeyDown: (event: KeyboardEvent) => void;
+  onMenu?: (event: MouseEvent) => void;
   children: ReactNode;
 }) {
   const id = useId();
@@ -667,6 +702,7 @@ function TreeItem({
       onClick={onSelect}
       onDoubleClick={row.activate ?? row.toggle}
       onKeyDown={onKeyDown}
+      onContextMenu={onMenu}
     >
       {/* For the mouse; the keyboard has the arrows. */}
       <span

@@ -41,6 +41,8 @@ interface Props {
   fetchJson: FetchJson;
   /** The one being edited. Left out, a new one is made. */
   connection?: Connection;
+  /** For a new one: its Engine, picked already, so that the details show first. */
+  engine?: Engine;
   /** The Project it is in; left out, it is a Personal connection. */
   project?: string;
   /** The opened Projects, any of which it can be stored in. */
@@ -55,7 +57,7 @@ interface Props {
 /** The design's New connection flow: paste a URL or pick the Engine, then its details. Editing starts at the details. */
 export function ConnectionPage(props: Props) {
   const { fetchJson, pickFile, connection, project, projects, onToggleTheme, onClose, onSaved } = props;
-  const [engine, setEngine] = useState<Engine | undefined>(connection?.engine);
+  const [engine, setEngine] = useState<Engine | undefined>(connection?.engine ?? props.engine);
   /** What a pasted URL said, to start the details with. */
   const [pasted, setPasted] = useState<ParsedConnectionUrl>();
   const title = connection?.name ?? (engine ? `New ${ENGINE_INFO[engine].name} connection` : 'New connection');
@@ -466,7 +468,7 @@ function StoredIn({
   );
 }
 
-type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
+export type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
   label: string;
   mono?: boolean;
   help?: string;
@@ -476,7 +478,7 @@ type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
 const SSH_AUTH_NAMES: Record<SshAuth, string> = { key: 'Key file', agent: 'Agent', password: 'Password', system: 'System ssh' };
 
 /** The design's SSH tunnel section. */
-function SshSection({
+export function SshSection({
   bind,
   bindFile,
   on,
@@ -572,7 +574,7 @@ function SshSection({
 }
 
 /** The design's SSL / TLS section. */
-function TlsSection({
+export function TlsSection({
   mode,
   onMode,
   bindFile,
@@ -616,7 +618,7 @@ function TlsSection({
 }
 
 /** A label and its input: two cells of a `.frow`. With `onBrowse`, a button beside the input. */
-function Field({ label, mono, help, onBrowse, ...input }: FieldProps) {
+export function Field({ label, mono, help, onBrowse, ...input }: FieldProps) {
   const id = useId();
   const box = (
     <input

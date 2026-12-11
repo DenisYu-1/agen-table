@@ -315,4 +315,38 @@ describe('Personal connections', () => {
     await api.update(body.id, { ...sqlite, password: 'hunter2' });
     expect(readFileSync(file, 'utf8')).not.toContain('hunter2');
   });
+
+  it('keeps a comment and the session settings of any Engine, trimmed', async () => {
+    const api = await launch();
+    const settings = {
+      comment: ' The shop ',
+      timeZone: ' Europe/Berlin ',
+      rowsPerPage: 200,
+      statementTimeout: 30,
+      runOnConnect: ' SET search_path TO shop ',
+    };
+    const { body } = await api.create({ ...mysql, ...settings });
+    expect(body).toMatchObject({
+      comment: 'The shop',
+      timeZone: 'Europe/Berlin',
+      rowsPerPage: 200,
+      statementTimeout: 30,
+      runOnConnect: 'SET search_path TO shop',
+    });
+    const file = await api.update(body.id, { ...sqlite, comment: 'A file', rowsPerPage: 50, timeZone: '' });
+    expect(file.body).toMatchObject({ comment: 'A file', rowsPerPage: 50 });
+    expect(file.body).not.toHaveProperty('timeZone');
+  });
+
+  it.each([
+    [{ rowsPerPage: 0 }, 'rowsPerPage'],
+    [{ rowsPerPage: 1.5 }, 'rowsPerPage'],
+    [{ statementTimeout: -1 }, 'statementTimeout'],
+    [{ timeZone: "UTC'; DROP" }, 'timeZone'],
+  ])('refuses the session setting %o', async (wrong, field) => {
+    const api = await launch();
+    const { status, body } = await api.create({ ...mysql, ...wrong });
+    expect(status).toBe(400);
+    expect(JSON.stringify(body)).toContain(field);
+  });
 });

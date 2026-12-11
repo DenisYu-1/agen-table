@@ -14,6 +14,7 @@ Each release carries `agentable-<version>.tgz`:
 
 - `agentable/server`: `createHandler(options)`, a `(req, res, next)` handler for the `/api/` paths, with `close()`. Strip your own path prefix from `req.url` before calling it.
 - `agentable/react`: the `Agentable` component and `createFetchJson(token, prefix)`. React 19 comes from your program.
+  A host that lays out its own panels uses the parts instead, sharing one `createAgentableStore(fetchJson)`: `Explorer`, `TableTab` and `Console`, each taking `store`, `project`, `sessionKey` and `theme`. The store's `hasUnsavedWork`, `confirmDiscard` and `forget` (by session key and tab id) guard closing a tab. The `Explorer` opens the `ConnectionsDialog` (also exported) from New, Properties and its context menu; give it `envFile` (the `.env` that New › Import from .env reads) and `accessSection(connection)` (rendered in the dialog's General section in place of the library's own agent controls). `createHandler` takes `store.projectFolder` as a relative path such as `.host/modules/database`, and `launchCrossCheck: false`.
 - `agentable/style.css`: import it once.
 
 ## Develop
