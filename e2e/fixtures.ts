@@ -23,10 +23,10 @@ export interface TestServer {
 const appRoot = fileURLToPath(new URL('../packages/app', import.meta.url));
 
 export const test = base.extend<{ noOpenTabs: void }, { server: TestServer; databases: WorkerDatabases }>({
-  /** The Console tabs a test left open would be there again in the next one of its worker. */
+  /** The Console tabs and Projects a test left would be there again in the next one of its worker. */
   noOpenTabs: [
     async ({ server }, use) => {
-      rmSync(join(server.dataDir, 'consoles.json'), { force: true });
+      for (const file of ['consoles.json', 'projects.json']) rmSync(join(server.dataDir, file), { force: true });
       await use();
     },
     { auto: true },
