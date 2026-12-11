@@ -18,6 +18,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   useSyncExternalStore,
@@ -31,6 +32,7 @@ import {
   type DialogStart,
 } from './components/ConnectionsDialog.tsx';
 import { ConsoleView } from './components/ConsoleView.tsx';
+import { SshPromptDialog } from './components/SshPromptDialog.tsx';
 import { Dialog } from './components/Dialog.tsx';
 import { ExplorerTree, isRow, rowsOf, type Row } from './components/ExplorerTree.tsx';
 import { TableTab as TableView, type TableTabState } from './components/TableTab.tsx';
@@ -59,10 +61,36 @@ export interface PartProps {
 /** Names a table: the Connection's id, the schema and the table. */
 export type OpenTableCallback = (connectionId: string, schema: string, table: string, where?: string) => void;
 
+/** The mounted parts of each store, oldest first: only the first shows what the system `ssh` asks. */
+const promptOwners = new WeakMap<AgentableStore, symbol[]>();
+const promptListeners = new Set<() => void>();
+
+function useOwnsSshPrompt(store: AgentableStore) {
+  const [me] = useState(() => Symbol('part'));
+  const [, update] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    promptOwners.set(store, [...(promptOwners.get(store) ?? []), me]);
+    promptListeners.add(update);
+    promptListeners.forEach((listener) => listener());
+    return () => {
+      promptOwners.set(store, (promptOwners.get(store) ?? []).filter((one) => one !== me));
+      promptListeners.delete(update);
+      promptListeners.forEach((listener) => listener());
+    };
+  }, [store, me]);
+  return promptOwners.get(store)?.[0] === me;
+}
+
 /** The root every part draws in: it fills its box, in the host's theme. */
 function Part({ store, theme, children }: { store: AgentableStore; theme?: Theme; children: ReactNode }) {
   const { dark } = useTheme(store.fetchJson, theme ?? 'system', undefined);
-  return <div className={`agentable${dark ? ' dark' : ''}`}>{children}</div>;
+  const asks = useOwnsSshPrompt(store);
+  return (
+    <div className={`agentable${dark ? ' dark' : ''}`}>
+      {children}
+      {asks && <SshPromptDialog fetchJson={store.fetchJson} />}
+    </div>
+  );
 }
 
 /**

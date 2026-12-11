@@ -7,7 +7,7 @@ import { inTime, reason, SIGN_IN_TIMEOUT_MS as TIMEOUT_MS, type Link } from './o
 import { HostKeyError } from './ssh.ts';
 
 /** A step and what runs it; the text it returns is what it found. */
-type Run = [TestStepId, () => Promise<string | undefined>];
+type Run = [TestStepId, () => Promise<string | undefined>, unlimited?: boolean];
 
 /** Opens a TCP connection and drops it: whether anything listens there, before the Engine's protocol. */
 async function reach(host: string, port: number) {
@@ -19,7 +19,7 @@ async function reach(host: string, port: number) {
   }
 }
 
-const SIGNED_IN_WITH: Record<SshAuth, string> = { key: 'key file', agent: 'SSH agent', password: 'password' };
+const SIGNED_IN_WITH: Record<SshAuth, string> = { key: 'key file', agent: 'SSH agent', password: 'password', system: 'system ssh' };
 
 /**
  * Tries the Connection step by step, up to the first that fails. Nothing is kept here; the session and a
@@ -37,13 +37,25 @@ export async function testConnection(target: ConnectionInput, link: Link): Promi
   const runs: Run[] = [];
   if (!server) runs.push(['open', async () => void (await open())]);
   else {
-    runs.push(['resolve', () => resolve(server.sshHost ?? server.host)]);
+    // An alias of `ssh` is no host name: `ssh` resolves it, and the tunnel step shows if it can.
+    if (server.sshAuth !== 'system') runs.push(['resolve', () => resolve(server.sshHost ?? server.host)]);
     if (openTunnel) {
-      runs.push(['tunnel', async () => (await openTunnel(), `signed in with ${SIGNED_IN_WITH[server.sshAuth!]}`)]);
+      // The system `ssh` waits for the user, whose time is not part of it; it limits itself otherwise.
+      runs.push([
+        'tunnel',
+        async () => (await openTunnel(), `signed in with ${SIGNED_IN_WITH[server.sshAuth!]}`),
+        server.sshAuth === 'system',
+      ]);
     }
     runs.push([
       'reach',
-      async () => void (through ? (await through()).destroy() : await reach(server.host, server.port)),
+      async () => {
+        if (!through) return void (await reach(server.host, server.port));
+        const stream = await through();
+        // Destroyed on purpose: a stream made of a process says so with an error nobody waits for.
+        stream.on('error', () => {});
+        stream.destroy();
+      },
     ]);
     runs.push(['signIn', async () => (await open(), session!.tls ?? 'not encrypted')]);
   }
@@ -52,7 +64,7 @@ export async function testConnection(target: ConnectionInput, link: Link): Promi
   const steps: TestStep[] = [];
   let hostKey: TestConnectionResult['hostKey'];
   let failed = false;
-  for (const [id, run] of runs) {
+  for (const [id, run, unlimited] of runs) {
     if (failed) {
       steps.push({ id, status: 'skipped' });
       continue;
@@ -60,12 +72,12 @@ export async function testConnection(target: ConnectionInput, link: Link): Promi
     const started = Date.now();
     try {
       // The Drivers give up by themselves; this is for what has no timeout of its own, such as a DNS lookup.
-      const detail = await inTime(run(), TIMEOUT_MS + 1000);
+      const detail = await (unlimited ? run() : inTime(run(), TIMEOUT_MS + 1000));
       steps.push({ id, status: 'ok', ...(detail !== undefined && { detail }) });
     } catch (error) {
       failed = true;
       // Each library words its timeout its own way.
-      const timedOut = Date.now() - started >= TIMEOUT_MS - 100;
+      const timedOut = !unlimited && Date.now() - started >= TIMEOUT_MS - 100;
       const detail = timedOut ? `no answer within ${TIMEOUT_MS / 1000} seconds` : reason(error);
       steps.push({ id, status: 'failed', detail });
       if (error instanceof HostKeyError) hostKey = error.hostKey;

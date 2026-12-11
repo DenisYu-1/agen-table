@@ -17,6 +17,7 @@ import {
   type ProjectConnections,
   type SavedConnection,
   type Settings,
+  type SshPromptState,
   type TestConnectionResult,
   type TestStepId,
 } from '@agentable/shared';
@@ -45,6 +46,7 @@ import { migrationRunRoutes } from './migrationRun.ts';
 import { schemaFileRoutes } from './schemaFile.ts';
 import { savedQueryRoutes } from './savedQueries.ts';
 import { sessionsFor } from './openSession.ts';
+import { sshPromptRelay } from './sshPrompts.ts';
 import { openSample } from './sample.ts';
 import { keychainSecrets, type SecretStore } from './secrets.ts';
 import { httpError } from './jsonFile.ts';
@@ -343,7 +345,24 @@ export function createHandler(options: HandlerOptions): Handler {
   // Each tunnel listens until it closes, and many may be open.
   setMaxListeners(0, closing.signal);
   app.addHook('onClose', async () => closing.abort(new Error('Agentable is closing')));
-  const sessions = sessionsFor({ fileOf, passwords, knownHosts, allowedFiles, signal: closing.signal });
+  const prompts = sshPromptRelay();
+  const sessions = sessionsFor({ fileOf, passwords, knownHosts, allowedFiles, signal: closing.signal, prompts });
+  // Held until the prompt shown changes: the dialog asks again at once, so it hears of the next without polling.
+  app.get<{ Querystring: { shown?: string } }>(API_PATHS.sshPrompt, async (req): Promise<SshPromptState> => {
+    const aborted = new AbortController();
+    req.raw.once('close', () => aborted.abort());
+    const prompt = await prompts.next(req.query.shown, AbortSignal.any([aborted.signal, closing.signal]), 20_000);
+    return prompt ? { prompt } : {};
+  });
+  app.post<Body>(API_PATHS.sshPrompt, withBody, async (req) => {
+    const { id, answer } = req.body;
+    if (typeof id !== 'string' || (answer !== undefined && typeof answer !== 'string')) {
+      throw httpError(400, 'id and answer must be text');
+    }
+    // One that is gone (the connect ended) is no error.
+    prompts.answer(id, answer);
+    return {};
+  });
   /** What a body says the user gave for connecting. */
   const answersIn = (body: Record<string, unknown>): ConnectAnswers => ({
     ...secretsIn(body),

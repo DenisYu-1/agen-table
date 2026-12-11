@@ -7,6 +7,7 @@ import { DRIVERS } from './drivers/index.ts';
 import { httpError } from './jsonFile.ts';
 import type { KnownHosts } from './knownHosts.ts';
 import { boundAlike, sshSecretOf, type passwordsIn, type SecretKind } from './passwords.ts';
+import type { SshPrompts } from './sshPrompts.ts';
 import { HostKeyError, needsPassphrase, openTunnel, type Tunnel } from './ssh.ts';
 
 /** How long signing in may take: to the SSH server, and to the database. */
@@ -91,11 +92,14 @@ export interface SessionDependencies {
   /** Aborted, it closes every session and tunnel, open or still on its way. */
   signal: AbortSignal;
   signInTimeoutMs?: number;
+  /** Where the system `ssh`'s questions go. */
+  prompts?: SshPrompts;
 }
 
 /** The one way from a saved Connection to an open session. */
 export function sessionsFor(dependencies: SessionDependencies) {
-  const { fileOf, passwords, knownHosts, allowedFiles, signal, signInTimeoutMs = SIGN_IN_TIMEOUT_MS } = dependencies;
+  const { fileOf, passwords, knownHosts, allowedFiles, signal, signInTimeoutMs = SIGN_IN_TIMEOUT_MS, prompts } =
+    dependencies;
 
   function linkTo(target: ConnectionInput, { password, sshSecret, trustHostKey }: ConnectAnswers): Link {
     const server = target.engine === 'sqlite' ? undefined : target;
@@ -121,7 +125,7 @@ export function sessionsFor(dependencies: SessionDependencies) {
     return {
       ...(server?.sshHost && {
         openTunnel: async () => {
-          const options = { secret: sshSecret, timeoutMs: signInTimeoutMs, knownHosts, trustHostKey, signal };
+          const options = { secret: sshSecret, timeoutMs: signInTimeoutMs, knownHosts, trustHostKey, signal, prompts };
           tunnel = unlessClosed(await openTunnel(server, options));
         },
       }),
@@ -218,7 +222,8 @@ export function sessionsFor(dependencies: SessionDependencies) {
     let problem: string | undefined;
     try {
       if (link.openTunnel) {
-        await inTime(link.openTunnel(), limit);
+        // The system `ssh` waits for the user, whose time is not part of it; it limits itself otherwise.
+        await (target.engine !== 'sqlite' && target.sshAuth === 'system' ? link.openTunnel() : inTime(link.openTunnel(), limit));
         passed.tunnel = true;
       }
       session = await inTime(link.signIn(), limit);

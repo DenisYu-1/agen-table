@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import {
   isBelow,
   safetyOf,
+  sshTakesSecret,
   TLS_MODES,
   type ConnectionInput,
   type ConnectionRef,
@@ -76,7 +77,7 @@ export const boundAlike = (a: ConnectionInput, b: ConnectionInput, kind: SecretK
 
 /** Which secret the Connection's tunnel signs in with, if it takes one. */
 export function sshSecretOf(connection: ConnectionInput): SecretKind | undefined {
-  if (connection.engine === 'sqlite' || !connection.sshHost || connection.sshAuth === 'agent') return undefined;
+  if (connection.engine === 'sqlite' || !connection.sshHost || !sshTakesSecret(connection.sshAuth)) return undefined;
   return connection.sshAuth === 'key' ? 'ssh-passphrase' : 'ssh-password';
 }
 

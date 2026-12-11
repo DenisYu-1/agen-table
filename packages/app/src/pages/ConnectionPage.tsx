@@ -3,6 +3,7 @@ import {
   ENGINES,
   SSH_AUTHS,
   safetyOf,
+  sshTakesSecret,
   TIER_DEFAULTS,
   TLS_MODES,
   type Connection,
@@ -202,6 +203,7 @@ function Details({
       sshUser: server?.sshUser ?? '',
       sshAuth: server?.sshAuth ?? 'key',
       sshKey: server?.sshKey ?? '',
+      sshPath: server?.sshPath ?? '',
     };
   });
   const [tunnel, setTunnel] = useState(
@@ -270,7 +272,9 @@ function Details({
   };
   const sshInput = (): SshSettings => {
     if (!tunnel) return {};
-    const { sshHost, sshPort, sshUser, sshAuth, sshKey } = values;
+    const { sshHost, sshPort, sshUser, sshAuth, sshKey, sshPath } = values;
+    // The alias says port, user and key.
+    if (sshAuth === 'system') return { sshHost, sshAuth: 'system', ...(sshPath.trim() && { sshPath }) };
     return {
       sshHost,
       sshPort: Number(sshPort),
@@ -280,7 +284,7 @@ function Details({
       ...(sshAskSecret && { sshAskSecret }),
     };
   };
-  const typedSshSecret = () => (tunnel && values.sshAuth !== 'agent' && sshSecret) || undefined;
+  const typedSshSecret = () => (tunnel && sshTakesSecret(values.sshAuth) && sshSecret) || undefined;
 
   const save = (event: FormEvent) => {
     event.preventDefault();
@@ -471,7 +475,7 @@ export type FieldProps = InputHTMLAttributes<HTMLInputElement> & {
   onBrowse?: () => void;
 };
 
-const SSH_AUTH_NAMES: Record<SshAuth, string> = { key: 'Key file', agent: 'Agent', password: 'Password' };
+const SSH_AUTH_NAMES: Record<SshAuth, string> = { key: 'Key file', agent: 'Agent', password: 'Password', system: 'System ssh' };
 
 /** The design's SSH tunnel section. */
 export function SshSection({
@@ -487,7 +491,7 @@ export function SshSection({
   onAskSecret,
   saved,
 }: {
-  bind: (field: 'sshHost' | 'sshPort' | 'sshUser') => Omit<FieldProps, 'label'>;
+  bind: (field: 'sshHost' | 'sshPort' | 'sshUser' | 'sshPath') => Omit<FieldProps, 'label'>;
   bindFile: (field: 'sshKey') => Omit<FieldProps, 'label'>;
   on: boolean;
   onToggle: (on: boolean) => void;
@@ -513,9 +517,13 @@ export function SshSection({
       </span>
       {on && (
         <div className="frow">
-          <Field label="SSH host" mono required {...bind('sshHost')} />
-          <Field label="SSH port" mono required type="number" min={1} max={65535} {...bind('sshPort')} />
-          <Field label="SSH user" mono required {...bind('sshUser')} />
+          <Field label={auth === 'system' ? 'SSH alias' : 'SSH host'} mono required {...bind('sshHost')} />
+          {auth !== 'system' && (
+            <>
+              <Field label="SSH port" mono required type="number" min={1} max={65535} {...bind('sshPort')} />
+              <Field label="SSH user" mono required {...bind('sshUser')} />
+            </>
+          )}
           <span id={id} className="lbl">
             Authentication
           </span>
@@ -526,8 +534,17 @@ export function SshSection({
               </button>
             ))}
           </div>
+          {auth === 'system' && (
+            <Field
+              label="ssh program"
+              mono
+              placeholder="ssh"
+              help="Optional: a path, when it is not the ssh on the server's PATH."
+              {...bind('sshPath')}
+            />
+          )}
           {auth === 'key' && <Field label="Private key" mono required {...bindFile('sshKey')} />}
-          {auth !== 'agent' && (
+          {sshTakesSecret(auth) && (
             <>
               <Field
                 label={auth === 'key' ? 'Passphrase' : 'SSH password'}

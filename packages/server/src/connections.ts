@@ -21,7 +21,7 @@ const VERSION = 1;
 const PATH_FIELDS = ['file', ...KEY_FILE_FIELDS] as const;
 
 /** The fields of a `ConnectionInput`, of any Engine. An edit replaces them as a whole. */
-const SSH_FIELDS = ['sshHost', 'sshPort', 'sshUser', 'sshAuth', 'sshKey', 'sshAskSecret'];
+const SSH_FIELDS = ['sshHost', 'sshPort', 'sshUser', 'sshAuth', 'sshKey', 'sshPath', 'sshAskSecret'];
 const SAFETY_FIELDS = ['tier', 'color', 'readOnly', 'confirmWrites'];
 /**
  * Only what a time zone's name or offset is made of, and no quote: the name is written into the SQL that sets it
@@ -112,10 +112,21 @@ export function inputOf(value: unknown): ConnectionInput {
     if (value.sshHost === undefined) return {};
     // An empty one is a tunnel that was asked for and is not filled in, not none.
     const sshHost = required('sshHost');
+    if (/^-|[\s\p{Cc}]/u.test(sshHost)) throw new Error('sshHost must not start with - or contain spaces or control characters');
     const sshAuth = SSH_AUTHS.find((auth) => auth === value.sshAuth);
     if (!sshAuth) throw new Error(`sshAuth must be one of ${SSH_AUTHS.join(', ')}`);
+    const sshPath = optional('sshPath');
+    if (sshPath && sshAuth !== 'system') throw new Error('sshPath is for system ssh only');
     const { sshAskSecret = false } = value;
     if (typeof sshAskSecret !== 'boolean') throw new Error('sshAskSecret must be true or false');
+    if (sshAuth === 'system') {
+      // `ssh` resolves these from its own configuration.
+      for (const field of ['sshPort', 'sshUser', 'sshKey']) {
+        // The form sends empty ones for what it does not show.
+        if (value[field] !== undefined && value[field] !== null && value[field] !== '') throw new Error(`${field} must be left out with system ssh: the alias says it`);
+      }
+      return { sshHost, sshAuth, ...(sshPath && { sshPath }) };
+    }
     return {
       sshHost,
       sshPort: portNumber('sshPort', value.sshPort ?? 22),

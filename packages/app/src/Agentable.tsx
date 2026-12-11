@@ -4,6 +4,7 @@ import { errorText, type FetchJson } from './api.ts';
 import { ConnectionPage } from './pages/ConnectionPage.tsx';
 import { HomePage } from './pages/HomePage.tsx';
 import type { PickPath } from './paths.ts';
+import { SshPromptDialog } from './components/SshPromptDialog.tsx';
 import { SettingsPage } from './pages/SettingsPage.tsx';
 import { WorkbenchPage, type WorkbenchRequest } from './pages/WorkbenchPage.tsx';
 import { useTheme } from './theme.ts';
@@ -127,6 +128,7 @@ export function Agentable({ fetchJson, pickFile, pickFolder, onTransactions, the
           onTransactions={onTransactions}
         />
       )}
+      <SshPromptDialog fetchJson={fetchJson} />
     </div>
   );
 }

@@ -109,6 +109,52 @@ describe('Personal connections', () => {
     expect(onDisk()).toEqual({ version: 1, connections: [body], note: 'mine' });
   });
 
+  it('refuses an ssh host that ssh would read as an option', async () => {
+    const api = await launch();
+    for (const sshHost of ['-oProxyCommand=touch /tmp/x', '-F/etc/passwd', 'a b']) {
+      expect(await api.create({ ...mysql, sshHost, sshAuth: 'system' })).toMatchObject({
+        status: 400,
+        body: { message: expect.stringContaining('sshHost must not start with -') },
+      });
+    }
+  });
+
+  it('takes a system ssh tunnel with just its alias, and refuses the fields that belong to other ways', async () => {
+    const api = await launch();
+    const system = { ...mysql, sshHost: 'bastion', sshAuth: 'system' };
+    expect(await api.create(system)).toMatchObject({ status: 200, body: system });
+    for (const extra of [{ sshPort: 22 }, { sshUser: 'deploy' }, { sshKey: '/home/me/.ssh/id' }]) {
+      const [field] = Object.keys(extra);
+      expect(await api.create({ ...system, ...extra })).toMatchObject({
+        status: 400,
+        body: { message: expect.stringContaining(`${field} must be left out`) },
+      });
+    }
+  });
+
+  it('takes an empty or null port, user and key of a system ssh tunnel as left out', async () => {
+    const api = await launch();
+    const system = { ...mysql, sshHost: 'bastion', sshAuth: 'system' };
+    const made = await api.create({ ...system, sshPort: '', sshUser: null, sshKey: '' });
+    expect(made).toMatchObject({ status: 200, body: system });
+    expect(made.body).not.toHaveProperty('sshUser');
+  });
+
+  it('keeps the ssh path of a system ssh tunnel, through edit and duplicate, and refuses it elsewhere', async () => {
+    const api = await launch();
+    const system = { ...mysql, sshHost: 'bastion', sshAuth: 'system', sshPath: '/opt/ssh/bin/ssh' };
+    const { body: made } = await api.create(system);
+    expect(made).toMatchObject(system);
+    expect((await api.duplicate(made.id)).body).toMatchObject({ ...system, name: 'Shop copy' });
+    const { body: edited } = await api.update(made.id, { ...system, sshPath: 'ssh-9' });
+    expect(edited.sshPath).toBe('ssh-9');
+    expect((await api.update(made.id, { ...system, sshPath: undefined })).body).not.toHaveProperty('sshPath');
+    expect(await api.create({ ...mysql, sshHost: 'h', sshUser: 'u', sshAuth: 'agent', sshPath: 'ssh' })).toMatchObject({
+      status: 400,
+      body: { message: expect.stringContaining('sshPath') },
+    });
+  });
+
   it('duplicates a connection under a new id, with everything it holds', async () => {
     writeHand();
     const api = await launch();

@@ -79,6 +79,7 @@ interface Values {
   sshUser: string;
   sshAuth: SshAuth;
   sshKey: string;
+  sshPath: string;
   timeZone: string;
   rowsPerPage: string;
   statementTimeout: string;
@@ -146,6 +147,7 @@ function draftOf(engine: Engine, start: Partial<ConnectionInput> & { name: strin
     sshUser: text(server?.sshUser),
     sshAuth: server?.sshAuth ?? 'key',
     sshKey: text(server?.sshKey),
+    sshPath: text(server?.sshPath),
     timeZone: text(start.timeZone),
     rowsPerPage: text(start.rowsPerPage),
     statementTimeout: text(start.statementTimeout),
@@ -200,7 +202,9 @@ function inputOf(draft: Draft): ConnectionInput {
   if (engine === 'sqlite') return { name, engine, file, ...marked };
   const ssh = (): SshSettings => {
     if (!tunnel) return {};
-    const { sshHost, sshPort, sshUser, sshAuth, sshKey } = values;
+    const { sshHost, sshPort, sshUser, sshAuth, sshKey, sshPath } = values;
+    // The alias says port, user and key.
+    if (sshAuth === 'system') return { sshHost, sshAuth: 'system', ...(sshPath.trim() && { sshPath }) };
     return {
       sshHost,
       sshPort: Number(sshPort),
@@ -214,7 +218,7 @@ function inputOf(draft: Draft): ConnectionInput {
   return { name, engine, ...server, tlsMode, tlsCa, tlsCert, tlsKey, ...marked, ...ssh() };
 }
 
-const typedSshSecret = (draft: Draft) => (draft.tunnel && draft.values.sshAuth !== 'agent' && draft.sshSecret) || undefined;
+const typedSshSecret = (draft: Draft) => (draft.tunnel && draft.values.sshAuth !== 'agent' && draft.values.sshAuth !== 'system' && draft.sshSecret) || undefined;
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? '' : 's'}`;
 

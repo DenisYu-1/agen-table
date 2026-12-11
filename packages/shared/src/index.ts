@@ -25,6 +25,12 @@ export const API_PATHS = {
   /** `POST` a `TestConnectionRequest`. */
   testConnection: '/api/test-connection',
   /**
+   * What the system `ssh` is asking while a connect is under way. `GET <this>?shown=<id>` answers an
+   * `SshPromptState` once it differs from the prompt `shown` (none, at first), or after a while with the same;
+   * `POST` an `SshPromptAnswer` answers or cancels one.
+   */
+  sshPrompt: '/api/ssh-prompt',
+  /**
    * `POST` answers the Personal connection to the sample SQLite database in the data folder, a `SavedConnection`;
    * the file and the Connection are made if they are not there.
    */
@@ -182,18 +188,27 @@ export interface TlsSettings {
   tlsKey?: string;
 }
 
-/** How the SSH tunnel is signed in to: a key file, the running SSH agent, or a password. */
-export const SSH_AUTHS = ['key', 'agent', 'password'] as const;
+/**
+ * How the SSH tunnel is signed in to: a key file, the running SSH agent, a password, or the system `ssh`, which
+ * reads the user's own configuration (`ProxyJump`, FIDO keys).
+ */
+export const SSH_AUTHS = ['key', 'agent', 'password', 'system'] as const;
 export type SshAuth = (typeof SSH_AUTHS)[number];
+
+/** Whether the tunnel signs in with a passphrase or password of the user's: an agent and the system `ssh` hold their own. */
+export const sshTakesSecret = (auth: SshAuth | undefined) => auth !== 'agent' && auth !== 'system';
 
 /** The SSH tunnel of a server Connection. There is one when `sshHost` is there; the rest then belong to it. */
 export interface SshSettings {
+  /** For `system`: the alias, or any `[user@]host` that `ssh` accepts; `sshPort`, `sshUser` and `sshKey` are then left out. */
   sshHost?: string;
   sshPort?: number;
   sshUser?: string;
   sshAuth?: SshAuth;
   /** For `key`: the absolute path of the private key file on the server's machine; the file stays there. */
   sshKey?: string;
+  /** For `system`: the `ssh` program to run, a path or a command name, when it is not the one on the server's `PATH`. */
+  sshPath?: string;
   /** The key's passphrase, or the SSH password, is asked for on each connect, and never stored. */
   sshAskSecret?: true;
 }
@@ -385,6 +400,26 @@ export interface ImportRequest {
   project: string;
   /** What is to be saved: in the Project, or else only on this machine. The rest is skipped. */
   accept: { key: string; inProject: boolean }[];
+}
+
+/** Something the system `ssh` asks while signing in, for the user to answer in the dialog. */
+export interface SshPrompt {
+  id: string;
+  /** `secret`: a PIN, passphrase or password, asked on each connect and never stored. `touch`: waiting for a key to be touched. */
+  kind: 'secret' | 'touch';
+  /** What `ssh` said. */
+  text: string;
+}
+
+/** The prompt the system `ssh` is waiting on, if any. */
+export interface SshPromptState {
+  prompt?: SshPrompt;
+}
+
+/** The user's answer to a `secret` prompt; left out, they gave up and the connect ends. */
+export interface SshPromptAnswer {
+  id: string;
+  answer?: string;
 }
 
 /** What the user gives, beyond the saved Connection, for it to be connected to. */

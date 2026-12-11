@@ -1,6 +1,7 @@
 import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
+import { fakeSsh } from '../packages/server/test/fakeSsh.ts';
 import { expect, type Page } from '@playwright/test';
 import { test } from './hostFixture.ts';
 
@@ -225,4 +226,28 @@ test('a Console with SQL not saved as a query asks before the host closes it; on
   await expect(heard(page)).toContainText('saved console');
   await page.getByRole('button', { name: 'Close console' }).click();
   await expect(heard(page)).toContainText('closed console');
+});
+
+test("shows ssh's PIN prompt when the Explorer connects through the system ssh", async ({ page, host, request }, testInfo) => {
+  mkdirSync(testInfo.outputDir, { recursive: true });
+  fakeSsh(testInfo.outputDir);
+  const headers = { [TOKEN_HEADER]: host.token };
+  const data = { name: 'Over ssh', engine: 'postgresql', host: 'db', port: 5432, user: 'app', sshHost: 'bastion', sshAuth: 'system' };
+  expect((await request.post(host.api + API_PATHS.connections, { headers, data })).ok()).toBe(true);
+  await open(page, host.url, host);
+  // The handler runs in this process, so it finds the stubbed `ssh` first, as the user's terminal would a real one.
+  const path = process.env.PATH;
+  process.env.PATH = `${testInfo.outputDir}:${path}`;
+  try {
+    await explorer(page).getByRole('button', { name: 'Connect Over ssh', exact: true }).click();
+    const password = page.getByRole('dialog', { name: 'Password for app@db' });
+    await password.getByLabel('Password').fill('secret');
+    await password.getByRole('button', { name: 'Connect' }).click();
+    const pin = page.getByRole('dialog', { name: 'Enter PIN for ED25519-SK key' });
+    await expect(pin).toContainText('never stored');
+    await pin.getByRole('button', { name: 'Cancel' }).click();
+    await expect(pin).toHaveCount(0);
+  } finally {
+    process.env.PATH = path;
+  }
 });
