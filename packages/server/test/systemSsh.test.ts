@@ -109,12 +109,14 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
   });
 
   it('fails a stream to a host the SSH server cannot reach', async () => {
+    const before = sockets();
     const tunnel = await openTunnel(target('db'), options());
     try {
       const stream = await tunnel.open('no-such-host.invalid', 5432);
       await expect(firstChunk(stream)).rejects.toThrow();
     } finally {
       tunnel.close();
+      await settled(() => expect(sockets().filter((name) => !before.includes(name))).toEqual([]));
     }
   });
 });
