@@ -20,6 +20,12 @@ export const API_PATHS = {
   /** `POST` a `TestConnectionRequest`. */
   testConnection: '/api/test-connection',
   /**
+   * What the system `ssh` is asking while a connect is under way. `GET <this>?shown=<id>` answers an
+   * `SshPromptState` once it differs from the prompt `shown` (none, at first), or after a while with the same;
+   * `POST` an `SshPromptAnswer` answers or cancels one.
+   */
+  sshPrompt: '/api/ssh-prompt',
+  /**
    * `POST` answers the Personal connection to the sample SQLite database in the data folder, a `SavedConnection`;
    * the file and the Connection are made if they are not there.
    */
@@ -341,6 +347,26 @@ export interface ImportRequest {
   project: string;
   /** What is to be saved: in the Project, or else only on this machine. The rest is skipped. */
   accept: { key: string; inProject: boolean }[];
+}
+
+/** Something the system `ssh` asks while signing in, for the user to answer in the dialog. */
+export interface SshPrompt {
+  id: string;
+  /** `secret`: a PIN, passphrase or password, asked on each connect and never stored. `touch`: waiting for a key to be touched. */
+  kind: 'secret' | 'touch';
+  /** What `ssh` said. */
+  text: string;
+}
+
+/** The prompt the system `ssh` is waiting on, if any. */
+export interface SshPromptState {
+  prompt?: SshPrompt;
+}
+
+/** The user's answer to a `secret` prompt; left out, they gave up and the connect ends. */
+export interface SshPromptAnswer {
+  id: string;
+  answer?: string;
 }
 
 /** What the user gives, beyond the saved Connection, for it to be connected to. */

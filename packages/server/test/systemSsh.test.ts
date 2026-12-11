@@ -2,10 +2,16 @@ import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { API_PATHS, TOKEN_HEADER, type SshPromptState, type TestConnectionResult } from '@agentable/shared';
 import type { Duplex } from 'node:stream';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { SSH, sshKeys } from '../../../test/engines.ts';
+import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
 import { openTunnel, type TunnelOptions } from '../src/ssh.ts';
+import { fakeSsh } from './fakeSsh.ts';
+import { sshPromptRelay } from '../src/sshPrompts.ts';
 import { knownHostsFile } from '../src/knownHosts.ts';
 
 /** Wait for the first bytes of a stream, or for its end. */
@@ -31,7 +37,10 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'ignore'],
     });
-    const [, type, key] = scanned.split('\n').find((line) => !line.startsWith('#'))!.split(/\s+/);
+    const [, type, key] = scanned
+      .split('\n')
+      .find((line) => !line.startsWith('#'))!
+      .split(/\s+/);
     const known = join(dir, 'known_hosts');
     // The alias `db` is reached through `jump`: the same server, whose own sshd listens on 2222 inside.
     writeFileSync(known, `[127.0.0.1]:${SSH.port} ${type} ${key}\n[127.0.0.1]:2222 ${type} ${key}\n`);
@@ -59,7 +68,15 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
     sshArgs: ['-F', file],
     ...change,
   });
-  const target = (sshHost: string) => ({ name: 'db', engine: 'postgresql', host: 'postgresql', port: 5432, sshHost, sshAuth: 'system' }) as const;
+  const target = (sshHost: string) =>
+    ({
+      name: 'db',
+      engine: 'postgresql',
+      host: 'postgresql',
+      port: 5432,
+      sshHost,
+      sshAuth: 'system',
+    }) as const;
   const sockets = () => readdirSync('/tmp').filter((name) => name.startsWith('agentable-ssh-'));
 
   it('carries a stream through a ProxyJump alias to what the SSH server reaches', async () => {
@@ -99,12 +116,16 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
   });
 
   it('says which ssh it tried when it cannot start', async () => {
-    await expect(openTunnel(target('db'), options({ sshPath: '/nonexistent/ssh' }))).rejects.toThrow(/\/nonexistent\/ssh/);
+    await expect(openTunnel(target('db'), options({ sshPath: '/nonexistent/ssh' }))).rejects.toThrow(
+      /\/nonexistent\/ssh/,
+    );
   });
 
   it('refuses an ssh older than 8.4, naming the version found', async () => {
     const old = join(dir, 'old-ssh');
-    writeFileSync(old, '#!/bin/sh\necho "OpenSSH_8.3p1, OpenSSL 1.1.1" >&2\n', { mode: 0o755 });
+    writeFileSync(old, '#!/bin/sh\necho "OpenSSH_8.3p1, OpenSSL 1.1.1" >&2\n', {
+      mode: 0o755,
+    });
     await expect(openTunnel(target('db'), options({ sshPath: old }))).rejects.toThrow(/8\.4.*8\.3|8\.3.*8\.4/);
   });
 
@@ -118,6 +139,179 @@ describe.skipIf(process.platform === 'win32')('System ssh tunnel', () => {
       tunnel.close();
       await settled(() => expect(sockets().filter((name) => !before.includes(name))).toEqual([]));
     }
+  });
+});
+
+/**
+ * An `ssh` that signs in by asking its askpass for a PIN (right one: 1234), after a touch notice if told, and
+ * keeps the master's socket until it ends.
+ */
+describe.skipIf(process.platform === 'win32')('System ssh prompts', () => {
+  let dir: string;
+  let stub: string;
+  beforeAll(() => {
+    dir = mkdtempSync(join(tmpdir(), 'agentable-askpass-'));
+    stub = fakeSsh(dir);
+  });
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  const target = {
+    name: 'db',
+    engine: 'postgresql',
+    host: 'db',
+    port: 5432,
+    sshHost: 'alias',
+    sshAuth: 'system',
+  } as const;
+  const open = (relay: ReturnType<typeof sshPromptRelay>, signal = new AbortController().signal) =>
+    openTunnel(target, {
+      timeoutMs: 3000,
+      knownHosts: knownHostsFile(join(dir, 'known.json')),
+      signal,
+      sshPath: stub,
+      prompts: relay,
+    });
+  const shown = async (relay: ReturnType<typeof sshPromptRelay>) => {
+    await settled(() => expect(relay.current()).toBeDefined());
+    return relay.current()!;
+  };
+
+  it('asks the dialog for the PIN and signs in with the answer', async () => {
+    const relay = sshPromptRelay();
+    const opening = open(relay);
+    const prompt = await shown(relay);
+    expect(prompt).toMatchObject({
+      kind: 'secret',
+      text: 'Enter PIN for ED25519-SK key: ',
+    });
+    relay.answer(prompt.id, '1234');
+    (await opening).close();
+    expect(relay.current()).toBeUndefined();
+  });
+
+  it('shows a touch notice until ssh goes on, then asks for the PIN', async () => {
+    process.env.STUB_TOUCH = '1';
+    try {
+      const relay = sshPromptRelay();
+      const opening = open(relay);
+      expect((await shown(relay)).kind).toBe('touch');
+      await settled(() => expect(relay.current()?.kind).toBe('secret'));
+      relay.answer(relay.current()!.id, '1234');
+      (await opening).close();
+    } finally {
+      delete process.env.STUB_TOUCH;
+    }
+  });
+
+  it('shows ssh its own error after a wrong PIN, which is asked again first', async () => {
+    const relay = sshPromptRelay();
+    const opening = open(relay);
+    opening.catch(() => {});
+    relay.answer((await shown(relay)).id, 'wrong');
+    await settled(() => expect(relay.current()).toBeDefined());
+    relay.answer(relay.current()!.id, 'wrong');
+    await expect(opening).rejects.toThrow(/Permission denied \(publickey\)/);
+  });
+
+  it('ends the master when the user cancels', async () => {
+    const relay = sshPromptRelay();
+    const opening = open(relay);
+    opening.catch(() => {});
+    relay.answer((await shown(relay)).id, undefined);
+    await expect(opening).rejects.toThrow(/cancel/i);
+  });
+
+  it('withdraws the prompt and ends when aborted while asking', async () => {
+    const relay = sshPromptRelay();
+    const abort = new AbortController();
+    const opening = open(relay, abort.signal);
+    opening.catch(() => {});
+    await shown(relay);
+    abort.abort();
+    await expect(opening).rejects.toThrow();
+    await settled(() => expect(relay.current()).toBeUndefined());
+  });
+
+  it('does not count the time the user takes to type against the sign-in time', async () => {
+    const relay = sshPromptRelay();
+    const opening = open(relay);
+    const prompt = await shown(relay);
+    await new Promise((resolve) => setTimeout(resolve, 3500));
+    relay.answer(prompt.id, '1234');
+    (await opening).close();
+  });
+});
+
+// In this file, as the tunnel tests count the socket folders in /tmp and would see those of another file.
+describe.skipIf(process.platform === 'win32')('SSH prompts over the API', () => {
+  let root: string;
+  let handler: Handler;
+  let server: Server;
+  let origin: string;
+  let path: string | undefined;
+
+  beforeAll(async () => {
+    root = mkdtempSync(join(tmpdir(), 'agentable-prompt-route-'));
+    handler = createHandler({
+      token: 'secret',
+      dataDir: join(root, 'data'),
+      homeDir: root,
+      store: { id: 'test', label: 'Test', projectFolder: '.test' },
+      secrets: memorySecrets(),
+    });
+    server = createServer((req, res) => handler(req, res));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    // The fake `ssh` is the one found first.
+    path = process.env.PATH;
+    process.env.PATH = `${root}:${path}`;
+    fakeSsh(root);
+  });
+
+  afterAll(async () => {
+    process.env.PATH = path;
+    server.close();
+    await handler.close();
+    rmSync(root, { recursive: true, force: true });
+  });
+
+  const send = (route: string, body?: unknown) =>
+    fetch(origin + route, {
+      method: body === undefined ? 'GET' : 'POST',
+      headers: { [TOKEN_HEADER]: 'secret', 'content-type': 'application/json' },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const test = async (answers: object = {}) =>
+    (await (
+      await send(API_PATHS.testConnection, {
+        connection: { engine: 'postgresql', host: 'db', port: 5432, sshHost: 'localhost', sshAuth: 'system' },
+        ...answers,
+      })
+    ).json()) as TestConnectionResult;
+
+  it('relays the PIN prompt of a test to the dialog and the answer back to ssh', async () => {
+    const testing = test();
+    const state = (await (await send(API_PATHS.sshPrompt)).json()) as SshPromptState;
+    expect(state.prompt).toMatchObject({ kind: 'secret', text: 'Enter PIN for ED25519-SK key: ' });
+    expect((await send(API_PATHS.sshPrompt, { id: state.prompt!.id, answer: '1234' })).status).toBe(200);
+    const { steps } = await testing;
+    expect(steps.find(({ id }) => id === 'tunnel')).toMatchObject({
+      status: 'ok',
+      detail: 'signed in with system ssh',
+    });
+    // Nothing is asked afterwards, and the answer is nowhere in the data folder's reach of the response.
+    expect(JSON.stringify(await testing)).not.toContain('1234');
+  });
+
+  it("fails the tunnel step with ssh's own error when the user cancels", async () => {
+    const testing = test();
+    const { prompt } = (await (await send(API_PATHS.sshPrompt)).json()) as SshPromptState;
+    await send(API_PATHS.sshPrompt, { id: prompt!.id });
+    const { steps } = await testing;
+    expect(steps.find(({ id }) => id === 'tunnel')).toMatchObject({
+      status: 'failed',
+      detail: expect.stringMatching(/cancel/i),
+    });
   });
 });
 

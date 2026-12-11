@@ -7,7 +7,7 @@ import { inTime, reason, SIGN_IN_TIMEOUT_MS as TIMEOUT_MS, type Link } from './o
 import { HostKeyError } from './ssh.ts';
 
 /** A step and what runs it; the text it returns is what it found. */
-type Run = [TestStepId, () => Promise<string | undefined>];
+type Run = [TestStepId, () => Promise<string | undefined>, unlimited?: boolean];
 
 /** Opens a TCP connection and drops it: whether anything listens there, before the Engine's protocol. */
 async function reach(host: string, port: number) {
@@ -39,7 +39,12 @@ export async function testConnection(target: ConnectionInput, link: Link): Promi
   else {
     runs.push(['resolve', () => resolve(server.sshHost ?? server.host)]);
     if (openTunnel) {
-      runs.push(['tunnel', async () => (await openTunnel(), `signed in with ${SIGNED_IN_WITH[server.sshAuth!]}`)]);
+      // The system `ssh` waits for the user, whose time is not part of it; it limits itself otherwise.
+      runs.push([
+        'tunnel',
+        async () => (await openTunnel(), `signed in with ${SIGNED_IN_WITH[server.sshAuth!]}`),
+        server.sshAuth === 'system',
+      ]);
     }
     runs.push([
       'reach',
@@ -52,7 +57,7 @@ export async function testConnection(target: ConnectionInput, link: Link): Promi
   const steps: TestStep[] = [];
   let hostKey: TestConnectionResult['hostKey'];
   let failed = false;
-  for (const [id, run] of runs) {
+  for (const [id, run, unlimited] of runs) {
     if (failed) {
       steps.push({ id, status: 'skipped' });
       continue;
@@ -60,12 +65,12 @@ export async function testConnection(target: ConnectionInput, link: Link): Promi
     const started = Date.now();
     try {
       // The Drivers give up by themselves; this is for what has no timeout of its own, such as a DNS lookup.
-      const detail = await inTime(run(), TIMEOUT_MS + 1000);
+      const detail = await (unlimited ? run() : inTime(run(), TIMEOUT_MS + 1000));
       steps.push({ id, status: 'ok', ...(detail !== undefined && { detail }) });
     } catch (error) {
       failed = true;
       // Each library words its timeout its own way.
-      const timedOut = Date.now() - started >= TIMEOUT_MS - 100;
+      const timedOut = !unlimited && Date.now() - started >= TIMEOUT_MS - 100;
       const detail = timedOut ? `no answer within ${TIMEOUT_MS / 1000} seconds` : reason(error);
       steps.push({ id, status: 'failed', detail });
       if (error instanceof HostKeyError) hostKey = error.hostKey;

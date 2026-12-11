@@ -3,21 +3,27 @@ import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Duplex } from 'node:stream';
+import { installAskpass, serveAskpass } from './askpass.ts';
 import type { Tunnel, TunnelOptions } from './tunnel.ts';
 
 const MIN_VERSION = [8, 4] as const;
 
+type Askpass = { script: string; socket: string };
+
 /**
- * The environment `ssh` runs in. The one place to add what ssh needs to ask the user without a terminal
- * (`SSH_ASKPASS`, `SSH_ASKPASS_REQUIRE`, `SSH_ASKPASS_PROMPT`).
+ * The environment `ssh` runs in. With an askpass it asks the user through that, with no terminal:
+ * `SSH_ASKPASS_REQUIRE=force` makes it use it, and it sets `SSH_ASKPASS_PROMPT` for each question.
  */
-function sshEnv(): NodeJS.ProcessEnv {
-  return { ...process.env };
+function sshEnv(askpass?: Askpass): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  delete env.SSH_ASKPASS_PROMPT;
+  if (!askpass) return env;
+  return { ...env, SSH_ASKPASS: askpass.script, SSH_ASKPASS_REQUIRE: 'force', AGENTABLE_ASKPASS_SOCKET: askpass.socket };
 }
 
 /** Runs `ssh` with no terminal of its own: stdin and stdout are the caller's, stderr is kept for the error. */
-function runSsh(path: string, args: string[]) {
-  const child = spawn(path, args, { env: sshEnv(), stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
+function runSsh(path: string, args: string[], askpass?: Askpass) {
+  const child = spawn(path, args, { env: sshEnv(askpass), stdio: ['pipe', 'pipe', 'pipe'], detached: process.platform !== 'win32' });
   let stderr = '';
   child.stderr.setEncoding('utf8').on('data', (text: string) => (stderr += text));
   // Without a listener, a binary that is not there would end the process.
@@ -52,7 +58,7 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** A tunnel made of the system `ssh`: one ControlMaster that signs in, and a `-W` process per stream. */
 export async function openSystemTunnel(
   alias: string,
-  { timeoutMs, signal, sshPath = 'ssh', sshArgs = [] }: TunnelOptions,
+  { timeoutMs, signal, sshPath = 'ssh', sshArgs = [], prompts }: TunnelOptions,
 ): Promise<Tunnel> {
   signal.throwIfAborted();
   if (process.platform === 'win32') {
@@ -64,21 +70,40 @@ export async function openSystemTunnel(
   // Short, as socket paths are limited (about 104 characters on macOS); /tmp rather than a long per-user one.
   const folder = mkdtempSync(join(existsSync('/tmp') ? '/tmp' : tmpdir(), 'agentable-ssh-'));
   const socket = join(folder, 'm');
+  const askpass = installAskpass(folder);
+  const gone = new AbortController();
+  // What `ssh` asks the user is theirs to answer in their own time: it is not part of the sign-in time.
+  let waiting = 0;
+  let waitingSince = 0;
+  let deadline = Date.now() + timeoutMs;
+  let cancelled = false;
+  const askpassServer = serveAskpass(askpass.socket, {
+    prompts,
+    gone: gone.signal,
+    onCancel: () => {
+      cancelled = true;
+      master.child.kill();
+    },
+    waiting(change) {
+      if (waiting === 0) waitingSince = Date.now();
+      waiting += change;
+      if (waiting === 0) deadline += Date.now() - waitingSince;
+    },
+  });
   const common = [...sshArgs, '-o', 'ClearAllForwardings=yes', '-S', socket];
-  const master = runSsh(sshPath, [
-    ...common,
-    '-M',
-    '-N',
-    '-o',
-    `ConnectTimeout=${Math.max(1, Math.ceil(timeoutMs / 1000))}`,
-    alias,
-  ]);
+  const master = runSsh(
+    sshPath,
+    [...common, '-M', '-N', '-o', `ConnectTimeout=${Math.max(1, Math.ceil(timeoutMs / 1000))}`, alias],
+    askpass,
+  );
   const streams = new Set<ChildProcess>();
   let closing: Promise<void> | undefined;
 
   const cleanup = () => {
     process.off('exit', cleanup);
     signal.removeEventListener('abort', cleanup);
+    gone.abort();
+    askpassServer.close();
     for (const child of [master.child, ...streams]) child.kill();
     rmSync(folder, { recursive: true, force: true });
   };
@@ -88,12 +113,11 @@ export async function openSystemTunnel(
 
   let exited = false;
   master.child.once('close', () => (exited = true));
-  const deadline = Date.now() + timeoutMs;
   try {
     for (;;) {
-      if (exited) throw new Error(explain(sshPath, master.stderr()));
+      if (exited) throw new Error(cancelled ? `signing in to ${alias} was cancelled` : explain(sshPath, master.stderr()));
       signal.throwIfAborted();
-      if (Date.now() > deadline) throw new Error(`ssh did not sign in to ${alias} in time`);
+      if (waiting === 0 && Date.now() > deadline) throw new Error(`ssh did not sign in to ${alias} in time`);
       const check = runSsh(sshPath, [...common, '-O', 'check', alias]);
       const code = await new Promise((resolve) => {
         check.child.once('error', () => resolve(-1));
@@ -113,6 +137,8 @@ export async function openSystemTunnel(
       const { child, stderr } = runSsh(sshPath, [...common, '-W', `${host}:${port}`, alias]);
       streams.add(child);
       const stream = Duplex.from({ readable: child.stdout, writable: child.stdin });
+      // Destroyed by whoever is done with it, which then has no use for the abort that says so.
+      stream.on('error', () => {});
       child.once('close', (code) => {
         streams.delete(child);
         if (code) stream.destroy(new Error(`the SSH server could not reach ${host}:${port}: ${explain(sshPath, stderr())}`));

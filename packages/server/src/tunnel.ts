@@ -1,5 +1,6 @@
 import type { Duplex } from 'node:stream';
 import type { KnownHosts } from './knownHosts.ts';
+import type { SshPrompts } from './sshPrompts.ts';
 
 /** A signed in SSH connection that carries streams to what the SSH server can reach. */
 export interface Tunnel {
@@ -21,4 +22,6 @@ export interface TunnelOptions {
   sshPath?: string;
   /** System ssh: arguments ahead of the rest, such as `-F <config>`. */
   sshArgs?: string[];
+  /** System ssh: where its questions go; left out, a secret it asks for is refused. */
+  prompts?: SshPrompts;
 }
