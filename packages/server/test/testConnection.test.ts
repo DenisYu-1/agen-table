@@ -1,11 +1,13 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
+import { execFileSync } from 'node:child_process';
+import { chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER, type TestStep } from '@agentable/shared';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { createWorkerDatabases, type WorkerDatabases } from '../../../test/engines.ts';
+import { createWorkerDatabases, SSH, sshKeys, type WorkerDatabases } from '../../../test/engines.ts';
 import { createHandler, memorySecrets, type Handler } from '../src/index.ts';
 
 describe('Test connection', () => {
@@ -101,6 +103,50 @@ describe('Test connection', () => {
       expect(body.steps[2]!.detail).toMatch(/password/i);
     });
   });
+
+  // The alias lives in a private ssh_config that only the Connection's own `ssh` path (a wrapper) knows of.
+  it.skipIf(process.platform === 'win32')('goes through a system ssh tunnel run from the Connection\'s ssh path', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'agentable-test-system-ssh-'));
+    try {
+      const keys = sshKeys(dir);
+      const scanned = execFileSync('ssh-keyscan', ['-t', 'ed25519', '-p', String(SSH.port), SSH.host], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const [, type, key] = scanned.split('\n').find((line) => !line.startsWith('#'))!.split(/\s+/);
+      const known = join(dir, 'known_hosts');
+      writeFileSync(known, `[${SSH.host}]:${SSH.port} ${type} ${key}\n`);
+      const config = join(dir, 'ssh_config');
+      writeFileSync(
+        config,
+        `Host *\n  UserKnownHostsFile ${known}\n  GlobalKnownHostsFile /dev/null\n  StrictHostKeyChecking yes\n` +
+          `Host mybastion\n  HostName ${SSH.host}\n  Port ${SSH.port}\n  User ${SSH.user}\n  IdentityFile ${keys.plain}\n  IdentitiesOnly yes\n`,
+      );
+      const wrapper = join(dir, 'my-ssh');
+      writeFileSync(wrapper, `#!/bin/sh\nexec ssh -F '${config}' "$@"\n`);
+      chmodSync(wrapper, 0o755);
+      const { database, user, password } = databases.postgresql;
+      const connection = {
+        engine: 'postgresql',
+        host: 'postgresql',
+        port: 5432,
+        user,
+        database,
+        tlsMode: 'disable',
+        sshHost: 'mybastion',
+        sshAuth: 'system',
+      };
+      const { body } = await send({ connection: { ...connection, sshPath: wrapper }, password });
+      expect(outcome(body.steps)).toEqual(['tunnel ok', 'reach ok', 'signIn ok', 'version ok']);
+      expect(body.steps[0]!.detail).toBe('signed in with system ssh');
+      // The alias is not a name to look up, and without the wrapper `ssh` does not know it.
+      const bad = await send({ connection: { ...connection, sshPath: join(dir, 'no-such-ssh') }, password });
+      expect(outcome(bad.body.steps)[0]).toBe('tunnel failed');
+      expect(bad.body.steps[0]!.detail).toContain('no-such-ssh');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 
   // A server that takes the connection and then says nothing, which is how a stuck one looks.
   it.each(['mysql', 'postgresql'] as const)(

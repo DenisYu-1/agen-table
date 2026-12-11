@@ -122,6 +122,21 @@ describe('Personal connections', () => {
     }
   });
 
+  it('keeps the ssh path of a system ssh tunnel, through edit and duplicate, and refuses it elsewhere', async () => {
+    const api = await launch();
+    const system = { ...mysql, sshHost: 'bastion', sshAuth: 'system', sshPath: '/opt/ssh/bin/ssh' };
+    const { body: made } = await api.create(system);
+    expect(made).toMatchObject(system);
+    expect((await api.duplicate(made.id)).body).toMatchObject({ ...system, name: 'Shop copy' });
+    const { body: edited } = await api.update(made.id, { ...system, sshPath: 'ssh-9' });
+    expect(edited.sshPath).toBe('ssh-9');
+    expect((await api.update(made.id, { ...system, sshPath: undefined })).body).not.toHaveProperty('sshPath');
+    expect(await api.create({ ...mysql, sshHost: 'h', sshUser: 'u', sshAuth: 'agent', sshPath: 'ssh' })).toMatchObject({
+      status: 400,
+      body: { message: expect.stringContaining('sshPath') },
+    });
+  });
+
   it('duplicates a connection under a new id, with everything it holds', async () => {
     writeHand();
     const api = await launch();
