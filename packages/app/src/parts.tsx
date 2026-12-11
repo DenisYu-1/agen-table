@@ -541,7 +541,10 @@ interface TabProps extends PartProps {
 export interface TableTabProps extends TabProps {
   schema: string;
   table: string;
-  /** What narrows the rows when the tab first opens, such as where a foreign key was followed to. */
+  /**
+   * What narrows the rows, such as where a foreign key was followed to. A new value while the tab is mounted
+   * replaces its filter; Pending changes are kept.
+   */
   where?: string;
   /** A foreign key is followed: the referenced table, narrowed to the row. */
   onOpenTable?: OpenTableCallback;
@@ -599,6 +602,7 @@ export function TableTab(props: TableTabProps) {
           onState={onState}
           onPending={onPending}
           onGuard={onGuard}
+          onReconnected={() => store.connectionsChanged()}
           onOpenTable={onOpenTable && ((to, toSchema, toTable, toWhere) => onOpenTable(to.connection.id, toSchema, toTable, toWhere))}
           onAskAgent={onAskAgent}
           onShowInExplorer={() => {
@@ -706,6 +710,7 @@ export function Console(props: ConsoleProps) {
             save({ manual: next });
           }}
           onTransaction={onTransaction}
+          onReconnected={() => store.connectionsChanged()}
         />
       )}
       {closing && (
