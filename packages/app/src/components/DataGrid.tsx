@@ -243,6 +243,10 @@ interface Props {
   query?: string;
   /** Follow the foreign key of a column (by its index), from a row. */
   onFollow?: (row: Value[], column: number) => void;
+  /** Left out, the cell menu does not filter. The condition that finds the rows with a cell's value, from the row as it was read. */
+  conditionOf?: (row: Value[], column: number) => string | undefined;
+  /** Narrow the rows by a condition: added to the filter, or in its place. */
+  onFilter?: (condition: string, add: boolean) => void;
   /** It changes whenever what `rowAt` answers does, so that the rows in view are drawn again. */
   version?: unknown;
   /** Left out, the cells cannot be changed. */
@@ -253,7 +257,7 @@ interface Props {
  * Rows in a table, of which only those in view are drawn: a large table scrolls as smoothly as a small one.
  * It is the one grid of Console results and of tables.
  */
-export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, editing }: Props) {
+export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, conditionOf, onFilter, editing }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: GUESSED_HEIGHT });
   const [selection, setSelection] = useState<Selection>();
@@ -483,6 +487,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const cursorRow = cursor && rowAt(cursor.row);
   const cursorColumn = cursor && columns[cursor.col];
   const shownValue = cursorRow && cursor ? cursorRow[cursor.col] : undefined;
+  const condition = menu && !onNewRow && cursorRow && cursor ? conditionOf?.(cursorRow, cursor.col) : undefined;
   const viewed = shownValue === undefined ? undefined : valueView(shownValue, cursorColumn?.uuid);
 
   const rows = [];
@@ -573,6 +578,14 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
       {menu && (
         <CellMenu {...menu} onClose={closeMenu}>
           <CellMenuItem onChoose={() => void copy()}>Copy</CellMenuItem>
+          {condition !== undefined && (
+            <>
+              <div className="msep" />
+              <div className="mcond">{condition.slice(0, SHOWN)}</div>
+              <CellMenuItem onChoose={() => onFilter?.(condition, true)}>Add to filter</CellMenuItem>
+              <CellMenuItem onChoose={() => onFilter?.(condition, false)}>Filter by this</CellMenuItem>
+            </>
+          )}
         </CellMenu>
       )}
       <div className="flex h-7 flex-none items-center gap-2 border-t border-divider px-2">

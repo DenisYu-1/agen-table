@@ -266,6 +266,7 @@
 .agentable .mi { display: flex; flex: none; align-items: center; gap: 8px; height: 27px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; text-align: left; font: inherit; font-size: 13px; color: var(--color-text); cursor: pointer; white-space: nowrap; }
 .agentable .mi:hover, .agentable .mi[aria-current='true'] { background: var(--color-accent-100); }
 .agentable .msep { height: 1px; flex: none; background: var(--color-divider); margin: 4px 8px; }
+.agentable .mcond { flex: none; max-width: 360px; padding: 3px 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--font-mono); font-size: 11.5px; color: var(--color-neutral-600); }
 
 /* Below the explorer's tree: what is selected there. */
 .agentable .search.small { height: 26px; }
