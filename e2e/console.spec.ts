@@ -151,6 +151,12 @@ test('keeps several Consoles, each with its Connection, text, result and session
   await expect(tabs(page)).toHaveText(['console Shop', 'console 2 Live']);
   await expect(tabs(page).nth(1)).toHaveAttribute('aria-selected', 'true');
   await expect(tabs(page).nth(1).locator('..')).toHaveAttribute('data-color', 'red');
+  // Each tab's background is washed with its own Connection's color, whichever is selected.
+  const backgrounds = () =>
+    tabs(page).evaluateAll((all) => all.map((tab) => getComputedStyle(tab.parentElement!).backgroundColor));
+  const [shop, live] = await backgrounds();
+  expect(shop).not.toBe('rgba(0, 0, 0, 0)');
+  expect(live).not.toBe(shop);
   await expect(editor(page)).toHaveText('');
   await run(page, `DELETE FROM ${TABLE}`);
   await expect(page.getByRole('alert')).toContainText(/read only/i);
