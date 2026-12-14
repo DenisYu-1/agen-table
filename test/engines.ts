@@ -134,6 +134,8 @@ export async function createWorkerDatabases(
   const name = `e2e_w${index}_${run}`;
   const dir = mkdtempSync(join(tmpdir(), `${name}-`));
   const file = join(dir, `${name}.sqlite`);
+  // It exists from the start, as the other engines' databases do: a test may open it before anything has queried it.
+  new DatabaseSync(file).close();
   const created: ServerEngine[] = [];
 
   const drop = async () => {

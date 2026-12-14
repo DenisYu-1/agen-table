@@ -222,7 +222,11 @@ export async function openSystemTunnel(
       streams.add(child);
       // Ends only once the process has, so its error (read from stderr then) wins over a bare end of stdout.
       const readable = child.stdout.pipe(new PassThrough(), { end: false });
-      const stream = Duplex.from({ readable, writable: child.stdin });
+      // Not child.stdin itself: it closes as the process exits, and the stream would fail with a bare "Premature close" first.
+      const writable = new PassThrough();
+      writable.pipe(child.stdin);
+      child.stdin.on('error', () => {});
+      const stream = Duplex.from({ readable, writable });
       // Destroyed by whoever is done with it, which then has no use for the abort that says so.
       stream.on('error', () => {});
       child.once('close', (code) => {

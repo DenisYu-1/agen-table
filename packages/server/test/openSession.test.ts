@@ -93,6 +93,17 @@ describe('opening a session for a saved Connection', () => {
       await expect(session.query('SELECT 1')).rejects.toThrow();
     });
 
+    it('runs what the Connection says to run on connect, before anything else', async () => {
+      const { opened, save } = install();
+      const session = await opened(save({ ...file(), runOnConnect: 'CREATE TEMP VIEW answer AS SELECT 42 AS n' }));
+      expect(await session.query('SELECT n FROM answer')).toEqual([{ n: 42 }]);
+    });
+
+    it('fails to open when what runs on connect fails', async () => {
+      const { open, save } = install();
+      await expect(open(save({ ...file(), runOnConnect: 'SELECT * FROM nowhere' }))).rejects.toThrow('nowhere');
+    });
+
     it('opens nothing once the handler has closed', async () => {
       const { open, save } = install();
       const ref = save(file());
@@ -175,6 +186,33 @@ describe('opening a session for a saved Connection', () => {
         const queued = expect(session.query('SELECT 1')).rejects.toThrow();
         await session.close();
         await Promise.all([waiting, queued]);
+      },
+      20_000,
+    );
+
+    const NOW_ZONE = {
+      mysql: "SELECT @@session.time_zone AS zone",
+      mariadb: "SELECT @@session.time_zone AS zone",
+      postgresql: "SELECT current_setting('TimeZone') AS zone",
+    };
+
+    it.each(['mysql', 'mariadb', 'postgresql'] as const)('sets the time zone of a session on %s', async (engine) => {
+      const { opened, save } = install();
+      const session = await opened(save({ ...server(engine), timeZone: '+02:00' }), { password: databases[engine].password });
+      const [row] = (await session.query(NOW_ZONE[engine])) as { zone: string }[];
+      // PostgreSQL turns an offset into a POSIX one, with the sign the other way round.
+      expect(row?.zone).toMatch(engine === 'postgresql' ? /02:00/ : /^\+02:00$/);
+    });
+
+    it.each(['mysql', 'postgresql'] as const)(
+      'gives up a statement on %s that takes longer than the statement timeout',
+      async (engine) => {
+        const { opened, save } = install();
+        const ref = save({ ...server(engine), statementTimeout: 1 });
+        const session = await opened(ref, { password: databases[engine].password });
+        const started = Date.now();
+        await expect(session.query(SLEEP[engine])).rejects.toThrow();
+        expect(Date.now() - started).toBeLessThan(2500);
       },
       20_000,
     );

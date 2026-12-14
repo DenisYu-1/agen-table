@@ -25,6 +25,7 @@ import {
 import type { FastifyInstance } from 'fastify';
 import { httpError, MAX_BYTES, readText } from './jsonFile.ts';
 import type { projectsIn } from './projects.ts';
+import { stepsOf } from './stores.ts';
 
 const EXTENSION = '.sql';
 /** How much of a file is read for its line in the list. */
@@ -150,7 +151,7 @@ export function savedQueryRoutes(app: FastifyInstance, { dataDir, projects, proj
     if (project === undefined) return queriesFolder(dataDir, ['queries'], false);
     // Refuses a Project that is not open.
     projects.file(project);
-    return queriesFolder(project as string, [projectFolder, 'queries'], true);
+    return queriesFolder(project as string, [...stepsOf(projectFolder), 'queries'], true);
   }
 
   function list(): SavedQueryList {

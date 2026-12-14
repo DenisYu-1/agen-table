@@ -113,12 +113,26 @@ const without = <T>(record: Record<string, T>, key: string) => {
   return rest;
 };
 
+/** What an Embedding host shows: the Personal connections, and those of one Project or of none. */
+export interface Scope {
+  /** The Project's path as the server knows it; left out, Personal connections only. */
+  project?: string;
+}
+
 /**
  * `shown`: the workbench is on screen. Each time it comes to be, what may have changed is read again.
  * `searching`: every connected Connection's tables are wanted, whatever the tree has open.
+ * `scope`: left out, the Connections of every opened Project are shown.
  */
-export function useExplorer(fetchJson: FetchJson, shown: boolean, searching: boolean) {
-  const [list, setList] = useState<ConnectionList>();
+export function useExplorer(fetchJson: FetchJson, shown: boolean, searching: boolean, scope?: Scope) {
+  const [read, setList] = useState<ConnectionList>();
+  const scoped = scope !== undefined;
+  const project = scope?.project;
+  const list = useMemo(
+    () =>
+      read && scoped ? { ...read, projects: read.projects.filter(({ path }) => path === project) } : read,
+    [read, scoped, project],
+  );
   const [connected, setConnected] = useState<Record<string, Live>>({});
   const [attempts, setAttempts] = useState<Record<string, Attempt>>({});
   /** Only what the user opened or closed; the rest is as `isOpen` is told. */
@@ -331,6 +345,10 @@ export function useExplorer(fetchJson: FetchJson, shown: boolean, searching: boo
 
   return {
     list,
+    /** All that was read, beyond the scope. */
+    read,
+    /** Reads the Connections again, and what is connected. */
+    reload: load,
     items,
     connected,
     attempts,

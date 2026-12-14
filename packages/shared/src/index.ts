@@ -15,6 +15,11 @@ export const API_PATHS = {
    * saves nothing; `POST` an `ImportRequest` saves what was accepted and answers a `PasswordOutcome`.
    */
   importEnv: '/api/import/env',
+  /**
+   * `GET <this>?file=<absolute path>` answers an `EnvFileScan`: the Connections that one `.env` file describes,
+   * with their passwords, for a new Connection to start from. Nothing is saved.
+   */
+  importEnvFile: '/api/import/env-file',
   /** The same for that Project's PhpStorm data sources. */
   importPhpStorm: '/api/import/phpstorm',
   /** `POST` a `TestConnectionRequest`. */
@@ -98,6 +103,11 @@ export const API_PATHS = {
   /** The open Console tabs, to be there again after a restart. `GET` and `PUT` carry `OpenConsoles`. */
   consoleTabs: '/api/consoles/tabs',
   /**
+   * What an Embedding host's Table tabs and Consoles hold, by session key and tab id. `GET <this>?session=`
+   * answers `TabStates`; `PUT <this>?session=&tab=` with any JSON object keeps it; `DELETE` the same forgets it.
+   */
+  tabStates: '/api/tab-states',
+  /**
    * `POST` a `ConsoleRunRequest` of one statement, which answers a `ConsoleExplainResult`: its plan, in the
    * Console's session. The statement is not run.
    */
@@ -129,9 +139,16 @@ export const TOKEN_HEADER = 'x-agentable-token';
 /** The browser receives the token once, as this query parameter of the page URL. */
 export const TOKEN_QUERY_PARAM = 'token';
 
+/** What the tabs of one session hold, by tab id. */
+export interface TabStates {
+  tabs: Record<string, Record<string, unknown>>;
+}
+
 export interface AppInfo {
   name: string;
   version: string;
+  /** `false`: the host turned off the Cross-check when the app starts. */
+  launchCrossCheck?: false;
 }
 
 export const THEMES = ['system', 'light', 'dark'] as const;
@@ -235,8 +252,21 @@ export function safetyOf({ tier = 'local', readOnly, confirmWrites, tlsMode }: S
   };
 }
 
+/** A note, and what each session on the Connection starts with. */
+export interface SessionSettings {
+  comment?: string;
+  /** The session's time zone, as the Engine names it (`UTC`, `Europe/Berlin`, `+02:00`). SQLite has none. */
+  timeZone?: string;
+  /** How many rows a Table tab reads at a time. Left out, the app's own number. */
+  rowsPerPage?: number;
+  /** How many seconds one statement may take before it is given up. Left out, there is no limit. */
+  statementTimeout?: number;
+  /** SQL run once each session has signed in, before anything else. */
+  runOnConnect?: string;
+}
+
 /** What the user decides about a Connection. It never carries a password. */
-export type ConnectionInput = SafetySettings & { name: string } & (
+export type ConnectionInput = SafetySettings & SessionSettings & { name: string } & (
   | (TlsSettings & SshSettings & {
       engine: (typeof SERVER_ENGINES)[number];
       host: string;
@@ -344,6 +374,24 @@ export interface ImportScan {
   candidates: ImportCandidate[];
   skipped: ImportSkipped[];
   /** Files that could not be read. */
+  problems: string[];
+}
+
+/** A Connection one `.env` file describes, to start a new one from. */
+export interface EnvDraft {
+  /** The file it was read from. */
+  source: string;
+  connection: ConnectionInput;
+  /** What the file says the password is. */
+  password?: string;
+  /** What was found but is not taken over. */
+  note?: string;
+}
+
+export interface EnvFileScan {
+  drafts: EnvDraft[];
+  skipped: ImportSkipped[];
+  /** The file could not be read. */
   problems: string[];
 }
 

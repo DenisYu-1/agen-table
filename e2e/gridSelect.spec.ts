@@ -130,11 +130,12 @@ for (const engine of ENGINES) {
     await expect(followed.getByLabel('WHERE')).toHaveValue(/id.* = '2'/);
     await expect(grid(page, PARENTS).locator('tbody td:not(.rn)')).toHaveText(['2', 'two']);
 
-    // Ctrl/Cmd+click does the same.
+    // The click left the cell selected (its tab is hidden behind the followed one until then).
     await page.getByRole('tab', { name: new RegExp(TABLE) }).click();
     await expect(currentRow(page)).toContainText('alpha');
-    // The click leaves the cell selected.
     await expect(cell(page, 0, 3)).toHaveClass(/\bcur\b/);
+
+    // Ctrl/Cmd+click does the same.
     await cell(page, 2, 3).click({ modifiers: ['ControlOrMeta'] });
     await expect(grid(page, PARENTS).locator('tbody td:not(.rn):visible')).toHaveText(['1', 'one']);
     await expect(currentRow(page, PARENTS)).toHaveCount(0);

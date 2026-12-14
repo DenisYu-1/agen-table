@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { createServer as createTcp, type AddressInfo, type Server as TcpServer } from 'node:net';
@@ -441,18 +441,19 @@ console.log('ready');
 setInterval(() => {}, 1000);
 `,
     );
-    const before = readdirSync('/tmp').filter((name) => name.startsWith('agentable-ssh-'));
     const child = spawn(process.execPath, ['--import', 'tsx', script], { stdio: ['ignore', 'pipe', 'inherit'] });
     await new Promise<void>((resolve, reject) => {
       child.stdout.once('data', () => resolve());
       child.once('exit', () => reject(new Error('ended before it was signed in')));
     });
-    const folders = () => readdirSync('/tmp').filter((name) => name.startsWith('agentable-ssh-') && !before.includes(name));
-    const masters = () =>
+    const lines = () =>
       execFileSync('ps', ['-axo', 'pid=,args='], { encoding: 'utf8' })
         .split('\n')
-        .filter((line) => line.includes(join(root, 'ssh')) && line.includes(' -M '))
-        .map((line) => Number(line.trim().split(/\s+/)[0]));
+        .filter((line) => line.includes(join(root, 'ssh')) && line.includes(' -M '));
+    const masters = () => lines().map((line) => Number(line.trim().split(/\s+/)[0]));
+    // Only this server's folder: other tests of the run make their own in /tmp meanwhile. Found from its master's -S socket.
+    const own = lines().map((line) => dirname(/ -S (\S+)/.exec(line)?.[1] ?? '')).filter((dir) => dir.includes('agentable-ssh-'));
+    const folders = () => own.filter((dir) => existsSync(dir));
     return { child, folders, masters };
   }
 

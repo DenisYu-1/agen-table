@@ -37,8 +37,10 @@ export function useGridEditing(
   binary: boolean[] = [],
   /** Which of those are UUID columns, which are typed as UUIDs. */
   uuid: boolean[] = [],
+  /** What was pending when the grid was last shown. */
+  initial: Pending = NO_CHANGES,
 ) {
-  const [pending, setPending] = useState<Pending>(NO_CHANGES);
+  const [pending, setPending] = useState<Pending>(initial);
   const [active, setActive] = useState<{ target: number; column: number }>();
   const [typing, setTyping] = useState<{ target: number; column: number; text: string; initial: string; invalid?: boolean }>();
 
@@ -111,6 +113,8 @@ export function useGridEditing(
     count: pendingCount(pending),
     /** A cell is open with text that is not among the changes yet. */
     typed,
+    /** As it is now, to be kept. */
+    pending,
     changes: () => (editable?.editable ? changesOf(pending, columns, editable.key) : []),
     hasActive: active !== undefined,
     deactivate,

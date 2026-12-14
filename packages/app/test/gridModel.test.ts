@@ -4,6 +4,7 @@ import {
   addToFilter,
   cellCondition,
   constraintsOf,
+  followedQuery,
   followWhere,
   moveSelection,
   selectedRange,
@@ -280,5 +281,16 @@ describe('adding a condition to a filter', () => {
   });
   it('knows a condition after a BETWEEN', () => {
     expect(addToFilter('mysql', 'a BETWEEN 1 AND 5 AND b = 2', 'b = 2')).toBe('a BETWEEN 1 AND 5 AND b = 2');
+  });
+});
+
+describe('following a foreign key into an open table', () => {
+  const current = { where: "id = '1'", orderBy: '`name`' };
+  it('narrows by the new where and keeps the order', () => {
+    expect(followedQuery(current, "id = '1'", "id = '2'")).toEqual({ where: "id = '2'", orderBy: '`name`' });
+  });
+  it('does nothing while the where is the same, or none is given', () => {
+    expect(followedQuery(current, "id = '2'", "id = '2'")).toBeUndefined();
+    expect(followedQuery(current, "id = '2'", undefined)).toBeUndefined();
   });
 });

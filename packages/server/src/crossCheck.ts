@@ -30,7 +30,7 @@ import { passwordsIn, secretsKeptBy, type SecretKind } from './passwords.ts';
 import type { projectsIn } from './projects.ts';
 import { queriesFolder } from './savedQueries.ts';
 import type { SecretStore } from './secrets.ts';
-import type { StoreEntry, storesFile } from './stores.ts';
+import { stepsOf, type StoreEntry, type storesFile } from './stores.ts';
 
 const VERSION = 1;
 
@@ -215,7 +215,7 @@ export function crossCheckRoutes(app: FastifyInstance, path: string, deps: Deps)
         if (project === undefined) return queriesFolder(root, ['queries'], false);
         // Refuses a Project that is gone: writing would make its folder again.
         if (own) projects.file(project);
-        return queriesFolder(project, [projectFolder, 'queries'], true);
+        return queriesFolder(project, [...stepsOf(projectFolder), 'queries'], true);
       };
       const side = (about: string, folder: () => Folder) =>
         attempt(about, () => ({ folder: folder(), names: new Set(folder().names()) }));

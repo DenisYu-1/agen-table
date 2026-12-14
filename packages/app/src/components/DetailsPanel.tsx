@@ -54,15 +54,21 @@ export function DetailsPanel({
   live,
   about,
   onSchemaChanged,
+  edit,
 }: {
   fetchJson: FetchJson;
   live?: Live;
   about: About;
+  /** The table's structure is to be edited, as soon as it is read. */
+  edit?: boolean;
   /** A table's structure was changed here. */
   onSchemaChanged?: () => void;
 }) {
   const { title, kind, facts, counted, ddl, engine } = about;
-  const [editing, setEditing] = useState(false);
+  const [editing, setEditing] = useState(!!edit);
+  useEffect(() => {
+    if (edit) setEditing(true);
+  }, [edit]);
   const ref = live && { id: live.id, project: live.project };
   const structure = useRead<TableStructure>(
     fetchJson,

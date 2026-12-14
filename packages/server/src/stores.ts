@@ -39,6 +39,15 @@ export function realPath(path: string): string {
 
 export const isFolderName = (name: string) => !/[/\\]|^\.\.?$/.test(name);
 
+/**
+ * A folder inside a Project, as a Store names its own: one or more plain folder names joined by `/`. Never
+ * absolute, never `..` or `.`, never an empty step, so that it cannot lead out of the Project.
+ */
+export const isFolderPath = (path: string) => path !== '' && path.split('/').every((name) => name !== '' && isFolderName(name));
+
+/** The steps of a Store's folder in a Project. */
+export const stepsOf = (projectFolder: string) => projectFolder.split('/');
+
 /** Keychain services of other programs are not for an entry to name. */
 export const KEYCHAIN_PREFIX = 'agentable:';
 
@@ -57,7 +66,7 @@ function entryOf(value: unknown): StoreEntry | string {
   if (missing) return `it needs a ${missing[0]}`;
   // Merely looking at a network path would reach out to its server.
   if (!isAbsolute(found.dataDir) || /^[\\/]{2}/.test(found.dataDir)) return 'its dataDir is not a full local path';
-  if (!isFolderName(found.projectFolder)) return 'its projectFolder is not one folder name';
+  if (!isFolderPath(found.projectFolder)) return 'its projectFolder is not a folder inside a Project';
   const dataDir = realPath(found.dataDir);
   if (keychainService === undefined) return { ...found, dataDir };
   if (typeof keychainService !== 'string' || !keychainService.startsWith(KEYCHAIN_PREFIX)) {

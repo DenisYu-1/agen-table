@@ -186,6 +186,15 @@
 .agentable .dialog.wide { width: min(560px, calc(100% - 32px)); }
 .agentable .dialog::backdrop { background: color-mix(in srgb, #0d0f11 38%, transparent); }
 
+/* The Connections dialog: its content fills it, so that a press on the dialog itself is one on the backdrop. */
+.agentable .dialog.connections { width: min(920px, calc(100vw - 80px)); height: min(640px, calc(100vh - 60px)); max-width: none; max-height: none; padding: 0; overflow: hidden; }
+.agentable .connopt { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 8px; border-radius: 4px; font-size: 13px; cursor: pointer; }
+.agentable .connopt:hover { background: color-mix(in srgb, var(--color-text) 7%, transparent); }
+.agentable .connopt[aria-selected='true'] { background: var(--color-accent-100); font-weight: 600; }
+.agentable .connopt .unsaved { width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--color-accent); }
+.agentable .sectab { height: 100%; padding: 0; border: 0; border-bottom: 2px solid transparent; background: transparent; font: inherit; font-size: 13px; color: var(--color-neutral-700); cursor: pointer; }
+.agentable .sectab[aria-selected='true'] { border-bottom-color: var(--color-accent); color: var(--color-text); }
+
 /* What the user should know, though nothing failed. */
 .agentable .banner-warn { padding: 8px 10px; border-radius: 6px; font-size: 12px; overflow-wrap: anywhere;
   border: 1px solid color-mix(in oklch, var(--color-warn) 40%, transparent); background: var(--color-warn-bg); color: var(--color-text); }
