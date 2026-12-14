@@ -1,6 +1,6 @@
 # 13: Add to filter and Filter by this
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/data-grid/spec.md` (stories 39-52).
 

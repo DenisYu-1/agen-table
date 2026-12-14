@@ -1,6 +1,6 @@
 # 11: Cell menu with Copy
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/data-grid/spec.md` (stories 27-31, and 38 for Copy).
 

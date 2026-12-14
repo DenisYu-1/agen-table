@@ -1,6 +1,6 @@
 # 12: Paste and Set NULL in the cell menu
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/data-grid/spec.md` (stories 32-37, and 38 for Paste).
 

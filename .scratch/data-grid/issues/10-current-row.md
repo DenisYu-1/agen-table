@@ -1,6 +1,6 @@
 # 10: Current row
 
-Status: ready-for-agent
+Status: ready-for-human
 
 Spec: `.scratch/data-grid/spec.md` (stories 20-26).
 
