@@ -15,10 +15,14 @@ function confine(contents: WebContents, origin: string) {
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
 }
 
-/** Electron grants what a page asks for unless told otherwise, and the app needs none of it. */
-function refusePermissions() {
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, allow) => allow(false));
-  session.defaultSession.setPermissionCheckHandler(() => false);
+/** Electron grants what a page asks for unless told otherwise. The app needs the clipboard, for its own pages only. */
+function limitPermissions(origin: string) {
+  const allowed = (permission: string, asking: string) =>
+    ['clipboard-read', 'clipboard-sanitized-write'].includes(permission) && URL.canParse(asking) && new URL(asking).origin === origin;
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, allow, { requestingUrl }) =>
+    allow(allowed(permission, requestingUrl)),
+  );
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, asking) => allowed(permission, asking));
 }
 
 /**
@@ -48,7 +52,6 @@ async function main() {
   // Closing the window quits, on macOS too: the server has no reason to outlive it.
   app.on('window-all-closed', () => app.quit());
   await app.whenReady();
-  refusePermissions();
 
   const homeDir = homedir();
   const dataDir = join(homeDir, '.agentable');
@@ -64,6 +67,8 @@ async function main() {
       .finally(() => app.exit());
   });
 
+  const { origin } = new URL(server.url);
+  limitPermissions(origin);
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
@@ -75,7 +80,6 @@ async function main() {
       preload: join(__dirname, 'preload.cjs'),
     },
   });
-  const { origin } = new URL(server.url);
   confine(window.webContents, origin);
   offerPickers(window, origin);
   // The page asks to stay while a transaction is open. Electron would just stay, without a word.

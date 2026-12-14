@@ -13,7 +13,8 @@ import {
   type MouseEvent,
 } from 'react';
 import { fromPickerValue, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
-import { moveSelection, selectedRange, toTsv, valueView, type Selection } from '../gridModel.ts';
+import { copied, moveSelection, selectedRange, toTsv, valueView, type Selection } from '../gridModel.ts';
+import { CellMenu, CellMenuItem } from './CellMenu.tsx';
 
 /** A value longer than this is cut on screen: a cell shows one line of it anyway. */
 const SHOWN = 1000;
@@ -26,6 +27,8 @@ const HEADER_HEIGHT = 28;
 const OVERSCAN = 8;
 /** Before the view has been measured. */
 const GUESSED_HEIGHT = 600;
+/** There a click with Ctrl held is a right-click. */
+const MAC = navigator.platform.startsWith('Mac');
 
 export interface GridColumn {
   name: string;
@@ -209,6 +212,8 @@ function NewRow({ target, columns, editing }: { target: number; columns: GridCol
             data-changed={changed || undefined}
             onClick={() => editing.onActivate(target, at)}
             onDoubleClick={() => editing.onEdit(target, at)}
+            // Before it bubbles to the grid, which opens the cell menu.
+            onContextMenu={() => editing.onActivate(target, at)}
           >
             {typing ? (
               <CellInput editing={editing} text={typing.text} invalid={typing.invalid} picker={picker} uuid={uuid} />
@@ -259,6 +264,9 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     setSelection(undefined);
   }
   const [panel, setPanel] = useState(false);
+  /** Where the cell menu is open. It acts on the selection, or on the cell of a new row that is acted on. */
+  const [menu, setMenu] = useState<{ x: number; y: number }>();
+  const [copyFailed, setCopyFailed] = useState(false);
   /** The cursor was put by the mouse. */
   const byMouse = useRef(false);
   // Stable, so that rows already drawn are not drawn again when the parent is.
@@ -328,7 +336,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   }, [cursor?.row, cursor?.col]);
 
   const onActivate = editing?.onActivate;
-  useEffect(() => {
+  // Before the next key can be pressed: Copy must not still mean the new row that was left.
+  useLayoutEffect(() => {
     if (cursor && onActivate) onActivate(cursor.row, cursor.col);
     // `selection` too: a click on the cursor's cell comes back to it from a new row.
   }, [selection, cursor?.row, cursor?.col, onActivate]);
@@ -338,9 +347,22 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     reveal(next.cursor.row);
   };
 
+  const openMenu = (x: number, y: number) => {
+    setCopyFailed(false);
+    setMenu({ x, y });
+  };
   const onKeyDown = (event: KeyboardEvent) => {
     // What is typed into a cell being edited is its own.
-    if (!live || (event.target as HTMLElement).tagName === 'INPUT') return;
+    if ((event.target as HTMLElement).tagName === 'INPUT') return;
+    if ((cursor || onNewRow) && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+      event.preventDefault();
+      // The cell may be scrolled away, and not drawn.
+      const cell = scroller.current!.querySelector(onNewRow ? 'td.act' : 'td.cur');
+      const { left, top, bottom } = (cell ?? scroller.current!).getBoundingClientRect();
+      openMenu(left, cell ? bottom : top);
+      return;
+    }
+    if (!live) return;
     if (editing && cursor && (event.key === 'F2' || (event.key === 'Enter' && !event.ctrlKey && !event.metaKey))) {
       const read = rowAt(cursor.row);
       if (read) {
@@ -390,7 +412,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     return { row: Number(td.dataset.r), ...(td.dataset.c !== undefined && { col: Number(td.dataset.c) }) };
   };
   const onMouseDown = (event: MouseEvent) => {
-    if (event.button !== 0 || !live) return;
+    if (event.button !== 0 || (MAC && event.ctrlKey) || !live) return;
     const found = cellOf(event);
     if (!found) return;
     byMouse.current = true;
@@ -418,10 +440,44 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     if (col !== undefined) setSelection({ anchor: active.anchor, cursor: { row: found.row, col } });
   };
 
-  const onCopy = (event: ClipboardEvent) => {
-    if (!active || (event.target as HTMLElement).tagName === 'INPUT') return;
+  const onContextMenu = (event: MouseEvent) => {
+    // A cell being typed into keeps the browser's own menu.
+    if ((event.target as HTMLElement).tagName === 'INPUT') return;
+    const { row, col } = cellOf(event) ?? {};
+    if (row !== undefined && col !== undefined) {
+      const inside = range && row >= range.fromRow && row <= range.toRow && col >= range.fromCol && col <= range.toCol;
+      if (!inside) byMouse.current = true;
+      // The range anew, so that its cursor is acted on again after a new row.
+      setSelection(inside ? { ...active! } : { anchor: { row, col }, cursor: { row, col } });
+    } else if (!(event.target as HTMLElement).closest('tr.new td:not(.rn)')) return;
     event.preventDefault();
-    event.clipboardData.setData('text/plain', toTsv(rowAt, active, columns.map(({ uuid }) => !!uuid)));
+    openMenu(event.clientX, event.clientY);
+  };
+  const closeMenu = () => {
+    setMenu(undefined);
+    scroller.current?.focus({ preventScroll: true });
+  };
+
+  const copyText = () => {
+    if (onNewRow) {
+      const { column } = editing!.active!;
+      return copied(editing!.cell(target, column).value, columns[column]?.uuid);
+    }
+    return active && toTsv(rowAt, active, columns.map(({ uuid }) => !!uuid));
+  };
+  const copy = async () => {
+    try {
+      // Missing where the page is not served securely.
+      await navigator.clipboard.writeText(copyText() ?? '');
+    } catch {
+      setCopyFailed(true);
+    }
+  };
+  const onCopy = (event: ClipboardEvent) => {
+    const text = copyText();
+    if (text === undefined || (event.target as HTMLElement).tagName === 'INPUT') return;
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', text);
   };
 
   const cursorRow = cursor && rowAt(cursor.row);
@@ -498,7 +554,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
               })}
             </tr>
           </thead>
-          <tbody onMouseDown={onMouseDown} onMouseOver={onMouseOver}>
+          <tbody onMouseDown={onMouseDown} onMouseOver={onMouseOver} onContextMenu={onContextMenu}>
             {added}
             {from > 0 && (
               <tr aria-hidden>
@@ -514,10 +570,20 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
           </tbody>
         </table>
       </div>
+      {menu && (
+        <CellMenu {...menu} onClose={closeMenu}>
+          <CellMenuItem onChoose={() => void copy()}>Copy</CellMenuItem>
+        </CellMenu>
+      )}
       <div className="flex h-7 flex-none items-center gap-2 border-t border-divider px-2">
         <button type="button" className="btn btn-sm" aria-pressed={panel} onClick={() => setPanel(!panel)}>
           <PanelBottom size={13} strokeWidth={1.75} aria-hidden /> Value
         </button>
+        {copyFailed && (
+          <span role="alert" className="help">
+            Not copied: the clipboard is refused here.
+          </span>
+        )}
       </div>
       {panel && (
         <section aria-label="Value panel" className="vp">

@@ -261,6 +261,8 @@
 .agentable .dot.txn { background: var(--color-warn); }
 .agentable .menu { position: absolute; z-index: 41; top: 32px; left: 0; width: 290px; max-height: 70vh; overflow: auto; padding: 4px; display: flex; flex-direction: column;
   background: var(--color-bg); border: 1px solid var(--color-neutral-400); border-radius: 6px; box-shadow: var(--shadow-lg); }
+/* Opened at a point of the window. */
+.agentable .menu.at { position: fixed; width: max-content; min-width: 180px; }
 .agentable .mi { display: flex; flex: none; align-items: center; gap: 8px; height: 27px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; text-align: left; font: inherit; font-size: 13px; color: var(--color-text); cursor: pointer; white-space: nowrap; }
 .agentable .mi:hover, .agentable .mi[aria-current='true'] { background: var(--color-accent-100); }
 .agentable .msep { height: 1px; flex: none; background: var(--color-divider); margin: 4px 8px; }

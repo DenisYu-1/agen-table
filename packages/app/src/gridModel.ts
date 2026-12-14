@@ -1,6 +1,6 @@
-import type { Engine, ForeignKeyInfo, TableStructure, Value } from '@agentable/shared';
+import type { CellValue, Engine, ForeignKeyInfo, TableStructure, Value } from '@agentable/shared';
 import { quoteName } from '@agentable/shared/sql';
-import { uuidText } from './gridEdits.ts';
+import { isDefault, uuidText } from './gridEdits.ts';
 
 /** A cell of the grid, by the index of its row and of its column. */
 export interface Cell {
@@ -83,9 +83,9 @@ export function selectedRange({ anchor, cursor }: Selection) {
   };
 }
 
-/** A value as it is copied: NULL is nothing, binary is hex. */
-function copied(value: Value | undefined, uuid?: boolean): string {
-  if (value === null || value === undefined) return '';
+/** A value as it is copied: NULL and what is left to the database are nothing, binary is hex. */
+export function copied(value: CellValue | undefined, uuid?: boolean): string {
+  if (value === null || value === undefined || isDefault(value)) return '';
   const text = typeof value === 'string' ? value : ((uuid && uuidText(value)) || `0x${value.hex}`);
   return /[\t\n\r"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }

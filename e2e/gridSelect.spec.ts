@@ -206,6 +206,148 @@ test('a Console result highlights the Current row', async ({ page, server, datab
   await expect(result.locator('tr[aria-current="true"]')).toHaveText('33gamma');
 });
 
+const menu = (page: Page) => page.getByRole('menu', { name: 'Cell' });
+const menuItem = (page: Page, name: string) => menu(page).getByRole('menuitem', { name, exact: true });
+
+test('a right-click on a cell opens a menu that copies the cell or the range', async ({ page, server, databases }) => {
+  await openTable(page, server, 'sqlite', databases);
+  await cell(page, 1, 1).click({ button: 'right' });
+  await expect(cell(page, 1, 1)).toHaveClass(/\bcur\b/);
+  await menuItem(page, 'Copy').click();
+  await expect(menu(page)).toHaveCount(0);
+  await expect.poll(() => clipboard(page)).toBe('beta');
+
+  // Inside a range the range stays; outside, the cell pointed at is taken alone.
+  await cell(page, 0, 0).click();
+  await cell(page, 1, 1).click({ modifiers: ['Shift'] });
+  await cell(page, 0, 1).click({ button: 'right' });
+  await expect(grid(page).locator('td[data-selected]')).toHaveCount(4);
+  await menuItem(page, 'Copy').click();
+  await expect.poll(() => clipboard(page)).toBe('1\talpha\n2\tbeta');
+  await cell(page, 2, 1).click({ button: 'right' });
+  await expect(grid(page).locator('td[data-selected]')).toHaveText(['gamma']);
+  await page.keyboard.press('Escape');
+});
+
+test('the cell menu works by keyboard, stays inside the window and gives the focus back', async ({ page, server, databases }) => {
+  await openTable(page, server, 'sqlite', databases);
+  const cells = page.getByLabel(`Rows of ${TABLE}, cells`);
+  await cell(page, 0, 1).click();
+  await page.keyboard.press('Shift+F10');
+  await expect(menuItem(page, 'Copy')).toBeFocused();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('ArrowUp');
+  await expect(menuItem(page, 'Copy')).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(menu(page)).toHaveCount(0);
+  await expect.poll(() => clipboard(page)).toBe('alpha');
+  await expect(cells).toBeFocused();
+
+  await page.keyboard.press('ContextMenu');
+  await expect(menu(page)).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);
+  // The keys are the Grid's again.
+  await page.keyboard.press('ArrowDown');
+  await expect(currentRow(page)).toContainText('beta');
+
+  // A click elsewhere, and scrolling.
+  await cell(page, 0, 1).click({ button: 'right' });
+  await cell(page, 2, 1).click();
+  await expect(menu(page)).toHaveCount(0);
+  await expect(currentRow(page)).toContainText('gamma');
+  await cells.evaluate((box) => (box.style.maxHeight = '60px'));
+  await cell(page, 0, 1).click({ button: 'right' });
+  await expect(menu(page)).toBeVisible();
+  await cells.evaluate((box) => box.scrollBy(0, 20));
+  await expect(menu(page)).toHaveCount(0);
+  await expect(cells).toBeFocused();
+
+  // At the edge of the window.
+  const { width, height } = page.viewportSize()!;
+  await cell(page, 0, 1).dispatchEvent('contextmenu', { clientX: width - 5, clientY: height - 5 });
+  const box = (await menu(page).boundingBox())!;
+  expect(box.x + box.width).toBeLessThanOrEqual(width);
+  expect(box.y + box.height).toBeLessThanOrEqual(height);
+});
+
+test('the cell menu copies from a new row, and leaves a cell being typed into to the browser', async ({ page, server, databases }) => {
+  await openTable(page, server, 'sqlite', databases);
+  await cell(page, 0, 1).click();
+  await button(page, 'Add row').click();
+  const added = grid(page).locator('tr.new td');
+  await added.nth(2).dblclick();
+  const input = page.getByRole('textbox', { name: 'Edit cell' });
+  await input.fill('fresh');
+  const prevented = input.evaluate(
+    (box) => new Promise((resolve) => document.addEventListener('contextmenu', (event) => resolve([event.target === box, event.defaultPrevented]), { once: true })),
+  );
+  await input.click({ button: 'right' });
+  expect(await prevented).toEqual([true, false]);
+  await expect(menu(page)).toHaveCount(0);
+  await input.press('Enter');
+
+  await cell(page, 0, 1).click();
+  await added.nth(2).click({ button: 'right' });
+  await expect(currentRow(page)).toContainText('fresh');
+  await menuItem(page, 'Copy').click();
+  await expect.poll(() => clipboard(page)).toBe('fresh');
+  // The keys agree.
+  await cell(page, 0, 1).click();
+  await page.keyboard.press('ControlOrMeta+c');
+  expect(await clipboard(page)).toBe('alpha');
+  await added.nth(2).click();
+  await page.keyboard.press('ControlOrMeta+c');
+  expect(await clipboard(page)).toBe('fresh');
+  // What is left to the database is copied as nothing.
+  await added.nth(1).click();
+  await page.keyboard.press('Shift+F10');
+  await menuItem(page, 'Copy').click();
+  await expect.poll(() => clipboard(page)).toBe('');
+  // Back on the cell the cursor was on before.
+  await cell(page, 0, 1).click({ button: 'right' });
+  await expect(currentRow(page)).toContainText('alpha');
+  await menuItem(page, 'Copy').click();
+  await expect.poll(() => clipboard(page)).toBe('alpha');
+});
+
+test('on a Mac, a click with Ctrl held is a right-click, also on a foreign key', async ({ page, server, databases }) => {
+  test.skip(process.platform !== 'darwin', 'elsewhere it follows the foreign key');
+  await openTable(page, server, 'sqlite', databases);
+  await cell(page, 0, 2).click();
+  await cell(page, 0, 3).click({ modifiers: ['Shift'] });
+  await cell(page, 0, 3).click({ modifiers: ['Control'] });
+  await expect(menu(page)).toBeVisible();
+  await expect(grid(page).locator('td[data-selected]')).toHaveCount(2);
+  await expect(page.getByRole('tab', { name: new RegExp(PARENTS) })).toHaveCount(0);
+});
+
+test('a Console result has the cell menu, which says when the clipboard is refused', async ({ page, server, databases }) => {
+  await openTable(page, server, 'sqlite', databases);
+  await button(page, 'New console tab').click();
+  await editor(page).fill(`SELECT id, name FROM ${TABLE} ORDER BY id`);
+  await editor(page).press('ControlOrMeta+Enter');
+  const result = page.getByRole('table', { name: 'Result' });
+  await result.getByText('beta').click({ button: 'right' });
+  await menuItem(page, 'Copy').click();
+  await expect.poll(() => clipboard(page)).toBe('beta');
+  await result.getByText('alpha').click();
+  await result.getByText('gamma').click({ modifiers: ['Shift'] });
+  await result.getByText('beta').click({ button: 'right' });
+  await menuItem(page, 'Copy').click();
+  await expect.poll(() => clipboard(page)).toBe('alpha\nbeta\ngamma');
+  await result.getByText('beta').click({ button: 'right' });
+  await page.keyboard.press('Escape');
+  await expect(menu(page)).toHaveCount(0);
+
+  await page.evaluate(() => (navigator.clipboard.writeText = () => Promise.reject(new Error('refused'))));
+  await result.getByText('beta').click({ button: 'right' });
+  await menuItem(page, 'Copy').click();
+  await expect(page.getByRole('alert')).toHaveText('Not copied: the clipboard is refused here.');
+  await result.getByText('beta').click({ button: 'right' });
+  await expect(page.getByRole('alert')).toHaveCount(0);
+});
+
 test('the value panel shows binary as hex', async ({ page, server, databases }) => {
   await databases.query('sqlite', 'DROP TABLE IF EXISTS dg2_bin');
   await databases.query('sqlite', 'CREATE TABLE dg2_bin (id INTEGER PRIMARY KEY, data BLOB)');
