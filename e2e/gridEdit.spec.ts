@@ -246,6 +246,8 @@ const pasteCell = (page: Page, row: number, column: number) =>
   page.getByRole('table', { name: `Rows of ${PASTE}` }).locator(`td[data-r="${row}"][data-c="${column}"]`);
 const toClipboard = (page: Page, text: string) => page.evaluate((copied) => navigator.clipboard.writeText(copied), text);
 const menu = (page: Page) => page.getByRole('menu', { name: 'Cell' });
+/** What a saved row's menu ends with. */
+const FILTERS = ['Add to filter', 'Filter by this'];
 const choose = async (page: Page, at: Locator, name: string) => {
   await at.click({ button: 'right' });
   await menu(page).getByRole('menuitem', { name, exact: true }).click();
@@ -369,16 +371,16 @@ test('the cell menu offers Paste and Set NULL only where they can work', async (
     await expect(items).toHaveText(names);
     await page.keyboard.press('Escape');
   };
-  await offers(pasteCell(page, 0, 1), ['Copy', 'Paste', 'Set NULL']);
-  await offers(pasteCell(page, 0, 2), ['Copy', 'Paste']);
-  await offers(pasteCell(page, 0, 3), ['Copy', 'Paste']);
+  await offers(pasteCell(page, 0, 1), ['Copy', 'Paste', 'Set NULL', ...FILTERS]);
+  await offers(pasteCell(page, 0, 2), ['Copy', 'Paste', ...FILTERS]);
+  await offers(pasteCell(page, 0, 3), ['Copy', 'Paste', ...FILTERS]);
   await choose(page, pasteCell(page, 0, 1), 'Set NULL');
-  await offers(pasteCell(page, 0, 1), ['Copy', 'Paste']);
+  await offers(pasteCell(page, 0, 1), ['Copy', 'Paste', ...FILTERS]);
   await button(page, 'Revert all').click();
 
   await pasteCell(page, 0, 1).click();
   await button(page, 'Delete row').click();
-  await offers(pasteCell(page, 0, 1), ['Copy']);
+  await offers(pasteCell(page, 0, 1), ['Copy', ...FILTERS]);
   await page.keyboard.press('ControlOrMeta+v');
   await expect(pending(page)).toHaveText('1 pending change');
   await expect(pasteCell(page, 0, 1)).toHaveText('a');
@@ -397,14 +399,14 @@ test('a read-only table, and one whose columns are not known yet, are not offere
   await page.route(structure, (route) => route.abort());
   await openPaste(page, server, 'sqlite', databases);
   await pasteCell(page, 0, 1).click({ button: 'right' });
-  await expect(menu(page).getByRole('menuitem')).toHaveText(['Copy', 'Paste']);
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Copy', 'Paste', ...FILTERS]);
 
   rmSync(join(server.dataDir, 'connections.json'), { force: true });
   await page.unroute(structure);
   await openPaste(page, server, 'sqlite', databases, { readOnly: true });
   await toClipboard(page, 'pasted');
   await pasteCell(page, 0, 1).click({ button: 'right' });
-  await expect(menu(page).getByRole('menuitem')).toHaveText(['Copy']);
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Copy', ...FILTERS]);
   await page.keyboard.press('Escape');
   await page.keyboard.press('ControlOrMeta+v');
   await expect(pasteCell(page, 0, 1)).toHaveText('a');

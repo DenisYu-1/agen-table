@@ -1,5 +1,5 @@
 import type { CellValue, Engine, ForeignKeyInfo, TableStructure, Value } from '@agentable/shared';
-import { quoteName } from '@agentable/shared/sql';
+import { quoteName, tokensOf } from '@agentable/shared/sql';
 import { isDefault, uuidText } from './gridEdits.ts';
 
 /** A cell of the grid, by the index of its row and of its column. */
@@ -160,9 +160,74 @@ function literal(engine: Engine, value: string | { hex: string }): string {
   if (typeof value !== 'string') {
     return engine === 'postgresql' ? `'\\x${value.hex}'::bytea` : `X'${value.hex}'`;
   }
-  const escaped = value.replaceAll("'", "''");
-  // MySQL reads a backslash in a string as an escape.
-  return `'${engine === 'mysql' || engine === 'mariadb' ? escaped.replaceAll('\\', '\\\\') : escaped}'`;
+  const quoted = `'${value.replaceAll("'", "''")}'`;
+  const mysqlLike = engine === 'mysql' || engine === 'mariadb';
+  // The WHERE field is one line, which drops line breaks: they are written as escapes.
+  const broken = /[\n\r]/.test(value);
+  if (engine === 'sqlite') {
+    return broken ? `(${quoted.replace(/[\n\r]/g, (found) => `' || char(${found.charCodeAt(0)}) || '`)})` : quoted;
+  }
+  // MySQL reads a backslash in a string as an escape, PostgreSQL only after an `E`.
+  if (!mysqlLike && !broken) return quoted;
+  return (mysqlLike ? '' : 'E') + quoted.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\r', '\\r');
+}
+
+/** The condition that finds the rows with the value a cell was read with. */
+export function cellCondition(
+  engine: Engine,
+  { name, type = '', numeric, uuid }: { name: string; type?: string; numeric?: boolean; uuid?: boolean },
+  value: Value,
+): string {
+  const column = quoteName(engine, name);
+  if (value === null) return `${column} IS NULL`;
+  if (typeof value !== 'string') {
+    // MariaDB compares a BIT with `X'…'` as with text, and with `0x…` as with a number.
+    const bytes = /^bit\b/i.test(type) ? `0x${value.hex}` : literal(engine, (uuid && uuidText(value)) || value);
+    return `${column} = ${bytes}`;
+  }
+  if (numeric && /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value)) return `${column} = ${value}`;
+  // As the server matches original values: types without an equality of their own are compared as text.
+  let compared = column;
+  if (engine === 'postgresql' && /^(jsonb?|xml|jsonpath|point|polygon)(\[\])?$/i.test(type)) compared = `${column}::text`;
+  // MySQL takes a date without a month or day from a column, and refuses it in a condition.
+  const zeroDate = /^(date|timestamp)/i.test(type) && /^\d{4}-(00|\d\d-00)/.test(value);
+  if (engine === 'mysql' && (zeroDate || /^json$/i.test(type))) compared = `CAST(${column} AS CHAR)`;
+  return `${compared} = ${literal(engine, value)}`;
+}
+
+/** Whether rows that match `where` match `condition` because it is written there, joined by AND. */
+function holds(engine: Engine, where: string, condition: string): boolean {
+  if (where.trim() === condition) return true;
+  // `||` is OR on MySQL and MariaDB, and joins text on the others.
+  const or = engine === 'mysql' || engine === 'mariadb' ? ['OR', 'XOR', '|'] : ['OR'];
+  const parts: string[] = [];
+  let depth = 0;
+  let from = 0;
+  /** Where the brackets last closed. */
+  let closed = 0;
+  for (const token of tokensOf(engine, where)) {
+    const text = where.slice(token.from, token.to).toUpperCase();
+    if (text === '(') depth++;
+    else if (text === ')' && --depth === 0) closed ||= token.to;
+    else if (depth === 0 && or.includes(text)) return false;
+    else if (depth === 0 && text === 'AND') {
+      parts.push(where.slice(from, token.from));
+      from = token.to;
+    }
+  }
+  if (parts.length) return [...parts, where.slice(from)].some((part) => holds(engine, part, condition));
+  // All of it in one pair of brackets.
+  const inner = where.trim();
+  return inner.startsWith('(') && closed === where.trimEnd().length && holds(engine, inner.slice(1, -1), condition);
+}
+
+/** The text of the WHERE field narrowed by one more condition. */
+export function addToFilter(engine: Engine, where: string, condition: string): string {
+  const there = where.trim();
+  if (!there) return condition;
+  if (holds(engine, there, condition)) return there;
+  // Also inside a string: the extra brackets do no harm.
+  return `${/\bx?or\b|\|\|/i.test(there) ? `(${there})` : there} AND ${condition}`;
 }
 
 /**

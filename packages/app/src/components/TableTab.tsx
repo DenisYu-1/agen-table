@@ -12,7 +12,7 @@ import { quoteName } from '@agentable/shared/sql';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Item } from '../home.ts';
-import { constraintsOf, followWhere, uuidFilter } from '../gridModel.ts';
+import { addToFilter, cellCondition, constraintsOf, followWhere, uuidFilter } from '../gridModel.ts';
 import { isBinaryType, isUuidType, pickerOf } from '../gridEdits.ts';
 import { DataGrid, type GridColumn } from './DataGrid.tsx';
 import { GridEditBar } from './GridEditBar.tsx';
@@ -290,6 +290,13 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
     if (where !== undefined) onOpenTable?.(item, key.references.schema, key.references.table, where);
   };
 
+  const filterBy = (condition: string, add: boolean) => {
+    if (!engine) return;
+    const query = { ...draft, where: add ? addToFilter(engine, draft.where, condition) : condition };
+    setDraft(query);
+    reapply(query);
+  };
+
   const submit = (event: KeyboardEvent) => {
     if (event.key !== 'Enter') return;
     // The dialog this may open takes the focus: the same key must not press its button.
@@ -351,6 +358,8 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
         sorted={sorted}
         query={`${applied.where}\n${applied.orderBy}`}
         onFollow={follow}
+        conditionOf={(row, at) => engine && cellCondition(engine, marked[at]!, row[at]!)}
+        onFilter={filterBy}
         version={version}
         editing={edits.editing}
       />
