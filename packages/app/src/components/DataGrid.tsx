@@ -1,6 +1,7 @@
 import type { CellValue, Value } from '@agentable/shared';
 import { ArrowDown, ArrowUp, KeyRound, Link2, PanelBottom } from 'lucide-react';
 import {
+  Fragment,
   memo,
   useCallback,
   useEffect,
@@ -16,7 +17,8 @@ import { moveSelection, selectedRange, toTsv, valueView, type Selection } from '
 
 /** A value longer than this is cut on screen: a cell shows one line of it anyway. */
 const SHOWN = 1000;
-/** Every row is this tall, in pixels: which rows are on screen follows from the scroll position. */
+const LINE_BREAK = /\r\n|[\n\r\u2028\u2029]/;
+/** Every row is this tall, in pixels, and the styles must keep it so: which rows are on screen follows from the scroll position. */
 export const ROW_HEIGHT = 25;
 /** The header is this tall, in pixels. */
 const HEADER_HEIGHT = 28;
@@ -64,7 +66,14 @@ function Cell({ value, uuid }: { value: CellValue | undefined; uuid?: boolean })
   if (value === null) return <span className="null">NULL</span>;
   if (typeof value === 'object' && 'default' in value) return <span className="null">DEFAULT</span>;
   const text = typeof value === 'string' ? value : ((uuid && uuidText(value)) || `0x${value.hex}`);
-  return text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text;
+  const shown = text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text;
+  // On one line: a row that grows past ROW_HEIGHT makes the grid jump at its end.
+  return shown.split(LINE_BREAK).map((line, at) => (
+    <Fragment key={at}>
+      {at > 0 && <span className="nl">↵</span>}
+      {line}
+    </Fragment>
+  ));
 }
 
 /** A row of the grid. Memoized: rows already shown are not drawn again as the view moves. */

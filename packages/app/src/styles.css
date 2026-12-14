@@ -305,9 +305,10 @@
 .agentable .dg th { position: sticky; top: 0; z-index: 1; background: var(--color-neutral-100); padding: 4px 10px; font-weight: 600; }
 .agentable.dark .dg th, .agentable.dark .dg td.rn { background: var(--color-neutral-200); }
 .agentable .dg .num { text-align: right; }
-.agentable .dg td.rn { text-align: right; padding: 3px 8px; color: var(--color-neutral-600); background: var(--color-neutral-100); }
+.agentable .dg td.rn { text-align: right; padding: 0 8px; color: var(--color-neutral-600); background: var(--color-neutral-100); }
 .agentable .dg tbody tr:hover td:not(.rn) { background: color-mix(in srgb, var(--color-accent) 5%, transparent); }
 .agentable .dg .null { font-style: italic; color: var(--color-neutral-600); }
+.agentable .dg .nl { color: var(--color-neutral-600); }
 .agentable .dg tbody td { height: 25px; box-sizing: border-box; padding-top: 0; padding-bottom: 0; line-height: 24px; }
 .agentable .dg tbody td.pad { padding: 0; border: 0; background: transparent; }
 .agentable .dg th { height: 28px; box-sizing: border-box; }

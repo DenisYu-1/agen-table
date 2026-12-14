@@ -42,7 +42,7 @@ const cells = (page: Page) => grid(page).locator('tbody td:not(.rn)');
 const count = (page: Page) => page.getByRole('status', { name: 'Row count' });
 const query = (page: Page) => page.getByLabel('Query', { exact: true });
 
-async function openTable(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases, change: object = {}) {
+async function openTable(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases, change: object = {}, table = TABLE) {
   const saved = await page.request.post(server.origin + API_PATHS.connections, {
     headers: { [TOKEN_HEADER]: server.token },
     data: { name: 'Shop', ...connectionTo(engine, databases), ...change },
@@ -56,8 +56,8 @@ async function openTable(page: Page, server: TestServer, engine: Engine, databas
     await dialog.getByLabel('Password').fill(databases[engine].password);
     await dialog.getByRole('button', { name: 'Connect' }).click();
   }
-  await item(page, TABLE).dblclick();
-  await expect(grid(page)).toBeVisible();
+  await item(page, table).dblclick();
+  await expect(page.getByRole('table', { name: `Rows of ${table}` })).toBeVisible();
 }
 
 for (const engine of ENGINES) {
@@ -132,4 +132,45 @@ test('a Read-only connection shows the rows of a table', async ({ page, server, 
   await field(page, 'WHERE').fill('');
   await field(page, 'WHERE').press('Enter');
   await expect(count(page)).toHaveText(`${ROWS} rows`);
+});
+
+test('every row is as tall as the grid counts on, so it stays still at its end', async ({ page, server, databases }) => {
+  const table = 'dg_lines';
+  await databases.query('sqlite', `DROP TABLE IF EXISTS ${table}`);
+  await databases.query('sqlite', `CREATE TABLE ${table} (id INTEGER PRIMARY KEY, note TEXT)`);
+  const values = Array.from({ length: ROWS }, (_, at) => `(${at + 1}, '${at % 3 ? 'one' : 'one\ntwo\nthree'}')`).join();
+  await databases.query('sqlite', `INSERT INTO ${table} VALUES ${values}`);
+  try {
+    await openTable(page, server, 'sqlite', databases, {}, table);
+    const rows = page.getByRole('table', { name: `Rows of ${table}` });
+    const scroller = rows.locator('xpath=..');
+    const heights = () =>
+      rows.locator('tbody tr:not([aria-hidden])').evaluateAll((all) => [...new Set(all.map((row) => row.getBoundingClientRect().height))]);
+    const note = rows.locator('td[data-r="0"][data-c="1"]');
+    await expect(note).toHaveText('one↵two↵three');
+    expect(await heights()).toEqual([25]);
+    await note.dblclick();
+    await expect(page.getByLabel('Edit cell')).toBeVisible();
+    expect(await heights()).toEqual([25]);
+    await page.keyboard.press('Escape');
+
+    // Whether rows of a wrong height make it jump depends on how tall the view is.
+    for (const height of [600, 607, 613, 620, 627]) {
+      await page.setViewportSize({ width: 1280, height });
+      await scroller.evaluate((box) => box.scrollTo(0, box.scrollHeight));
+      await expect(rows.locator('tbody td.rn:not(.pad)').last()).toHaveText(String(ROWS));
+      await expect(rows.locator('tbody td:has-text("…")')).toHaveCount(0);
+      const places = await scroller.evaluate(async (box) => {
+        const seen = new Set<number>();
+        for (let frame = 0; frame < 20; frame++) {
+          await new Promise(requestAnimationFrame);
+          seen.add(box.scrollTop);
+        }
+        return [...seen];
+      });
+      expect(places, `at a height of ${height}`).toHaveLength(1);
+    }
+  } finally {
+    await databases.query('sqlite', `DROP TABLE IF EXISTS ${table}`);
+  }
 });
