@@ -12,7 +12,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
-import { fromPickerValue, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
+import { fromPickerValue, insertOf, newRow, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
 import { copied, moveSelection, pasted, selectedRange, toTsv, valueView, type Selection } from '../gridModel.ts';
 import { CellMenu, CellMenuItem } from './CellMenu.tsx';
 
@@ -64,8 +64,11 @@ export interface GridEditing {
   onText: (text: string) => void;
   onCommit: () => void;
   onCancel: () => void;
-  /** Text for a cell, checked as typing is: what is refused shows as it does for typing. */
-  onPaste: (target: number, column: number, text: string) => void;
+  /**
+   * Text for a cell, checked as typing is: what is refused shows as it does for typing. `false` where it could not
+   * show: another cell is open with refused text.
+   */
+  onPaste: (target: number, column: number, text: string) => boolean;
   onSetNull: (target: number, column: number) => void;
 }
 
@@ -321,13 +324,14 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     row: Math.min(cell.row, last.row),
     col: Math.min(cell.col, last.col),
   });
-  const active: Selection | undefined =
+  const chosen: Selection | undefined =
     selection && live ? { anchor: held(selection.anchor), cursor: held(selection.cursor) } : undefined;
+  /** A new row has no place in the selection: while one is acted on, it is the Current row, and nothing else is selected. */
+  const target = editing?.active?.target;
+  const onNewRow = target !== undefined && target < 0;
+  const active = onNewRow ? undefined : chosen;
   const range = active && selectedRange(active);
   const cursor = active?.cursor;
-  /** A new row has no place in the selection: while one is acted on, it is the Current row. */
-  const target = editing?.active?.target;
-  const onNewRow = target !== undefined && target < 0 && -target <= editing!.added;
 
   /** Scrolls the rows so that the cursor's row shows; its column is brought in once its cell is drawn. */
   const reveal = (row: number) => {
@@ -358,9 +362,9 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const onActivate = editing?.onActivate;
   // Before the next key can be pressed: Copy must not still mean the new row that was left.
   useLayoutEffect(() => {
-    if (cursor && onActivate) onActivate(cursor.row, cursor.col);
-    // `selection` too: a click on the cursor's cell comes back to it from a new row.
-  }, [selection, cursor?.row, cursor?.col, onActivate]);
+    if (chosen && onActivate) onActivate(chosen.cursor.row, chosen.cursor.col);
+    // `selection` too: a click on the cursor's cell comes back to it from a new row. And so does a new row that is gone.
+  }, [selection, chosen?.cursor.row, chosen?.cursor.col, onActivate, target === undefined]);
 
   const pick = (next: Selection) => {
     setSelection(next);
@@ -371,9 +375,9 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     target < 0 ? { target, column, added: editing?.added } : { target, column, read: rowAt(target) };
   /** The cell the keys act on. */
   const acted = onNewRow ? changeCell(target, editing!.active!.column) : cursor && changeCell(cursor.row, cursor.col);
-  /** The cell can be changed, and is still where it was. */
-  const changeable = ({ target: at, read, added: count }: ChangeCell) =>
-    !!editing && (at < 0 ? count === editing.added : !!read && rowAt(at) === read) && !editing.deleted(at);
+  /** The cell is still where it was: its row was not replaced by another. */
+  const inPlace = ({ target: at, read, added: count }: ChangeCell) => (at < 0 ? count === editing?.added : rowAt(at) === read);
+  const changeable = (cell: ChangeCell) => !!editing && (cell.target < 0 || !!cell.read) && inPlace(cell) && !editing.deleted(cell.target);
 
   const openMenu = (x: number, y: number, cell: ChangeCell) => {
     setFailed(undefined);
@@ -390,16 +394,32 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
       openMenu(left, cell ? bottom : top, acted);
       return;
     }
-    if (!live) return;
-    if (editing && cursor && (event.key === 'F2' || (event.key === 'Enter' && !event.ctrlKey && !event.metaKey))) {
-      const read = rowAt(cursor.row);
-      if (read) {
+    const modified = event.ctrlKey || event.metaKey;
+    if (editing && acted && (event.key === 'F2' || (event.key === 'Enter' && !modified))) {
+      if (acted.target < 0 || acted.read) {
         event.preventDefault();
-        editing.onEdit(cursor.row, cursor.col, read);
+        editing.onEdit(acted.target, acted.column, acted.read);
       }
       return;
     }
-    const modified = event.ctrlKey || event.metaKey;
+    const height = scroller.current?.clientHeight ?? GUESSED_HEIGHT;
+    const page = Math.max(1, Math.floor((height - HEADER_HEIGHT) / ROW_HEIGHT) - 1);
+    if (onNewRow && !(modified && event.key === 'a')) {
+      // The new rows are above the rows read, the first one on top.
+      const { added, active: on, onActivate: activate } = editing!;
+      const at = { row: insertOf(target), col: on!.column };
+      const next = moveSelection({ anchor: at, cursor: at }, { key: event.key, shift: event.shiftKey, ctrl: modified }, { rows: added + rowCount, cols: columns.length, page })?.cursor;
+      if (!next) return;
+      event.preventDefault();
+      if (next.row >= added) {
+        const cell = { row: next.row - added, col: next.col };
+        return pick({ anchor: cell, cursor: cell });
+      }
+      activate(newRow(next.row), next.col);
+      scroller.current!.querySelectorAll('tr.new')[next.row]?.children[next.col + 1]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      return;
+    }
+    if (!live) return;
     if (modified && event.key === 'a') {
       event.preventDefault();
       pick({ anchor: { row: 0, col: 0 }, cursor: { row: last.row, col: last.col } });
@@ -421,8 +441,6 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
       }
       return;
     }
-    const height = scroller.current?.clientHeight ?? GUESSED_HEIGHT;
-    const page = Math.max(1, Math.floor((height - HEADER_HEIGHT) / ROW_HEIGHT) - 1);
     const next = moveSelection(
       active,
       { key: event.key, shift: event.shiftKey, ctrl: modified },
@@ -476,9 +494,10 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     let on: ChangeCell;
     if (row !== undefined && col !== undefined) {
       const inside = range && row >= range.fromRow && row <= range.toRow && col >= range.fromCol && col <= range.toCol;
-      if (!inside) byMouse.current = true;
-      // The range anew, so that its cursor is acted on again after a new row.
-      setSelection(inside ? { ...active! } : { anchor: { row, col }, cursor: { row, col } });
+      if (!inside) {
+        byMouse.current = true;
+        setSelection({ anchor: { row, col }, cursor: { row, col } });
+      }
       on = inside ? changeCell(cursor!.row, cursor!.col) : changeCell(row, col);
     } else if (added) on = changeCell(Number(added.parentElement!.dataset.target), added.cellIndex - 1);
     else return;
@@ -489,6 +508,11 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     setMenu(undefined);
     scroller.current?.focus({ preventScroll: true });
   };
+  // The rows were replaced under it: what it was opened for is gone.
+  const menuGone = !!menu && !inPlace(menu.cell);
+  useLayoutEffect(() => {
+    if (menuGone) closeMenu();
+  }, [menuGone]);
 
   const copyText = () => {
     if (onNewRow) {
@@ -515,7 +539,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     if (!changeable(cell)) setFailed('Not pasted: the rows have changed since.');
     // An image, or a NULL that was copied: not a reason to empty the cell.
     else if (!text) setFailed('Not pasted: the clipboard holds no text.');
-    else editing!.onPaste(cell.target, cell.column, pasted(text));
+    else if (!editing!.onPaste(cell.target, cell.column, pasted(text))) setFailed('Not pasted: the text in another cell is not right yet.');
   };
   // Reading the clipboard may wait for the user's answer: by then the Grid may have been drawn anew.
   const filled = useRef(fill);
@@ -541,7 +565,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const cursorRow = cursor && rowAt(cursor.row);
   const cursorColumn = cursor && columns[cursor.col];
   const shownValue = cursorRow && cursor ? cursorRow[cursor.col] : undefined;
-  const condition = menu && !onNewRow && cursorRow && cursor ? conditionOf?.(cursorRow, cursor.col) : undefined;
+  const condition = menu && cursorRow && cursor ? conditionOf?.(cursorRow, cursor.col) : undefined;
   const viewed = shownValue === undefined ? undefined : valueView(shownValue, cursorColumn?.uuid);
 
   const rows = [];
@@ -556,7 +580,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         from={inside ? range.fromCol : -1}
         to={inside ? range.toCol : -1}
         cursor={cursor?.row === at ? cursor.col : -1}
-        current={cursor?.row === at && !onNewRow}
+        current={cursor?.row === at}
         editing={editing}
         onFollow={onFollow && follow}
       />,

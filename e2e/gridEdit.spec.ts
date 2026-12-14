@@ -445,3 +445,91 @@ test('Paste says when it cannot read the clipboard, and changes only the cell it
   await expect(says).toHaveText('Not pasted: the rows have changed since.');
   await expect(pending(page)).toHaveText('No pending changes');
 });
+
+test('text that was refused in a cell is not lost to a Paste elsewhere, or to other rows', async ({ page, server, databases }) => {
+  await openPaste(page, server, 'sqlite', databases);
+  const input = page.getByRole('textbox', { name: 'Edit cell' });
+  await pasteCell(page, 0, 3).dblclick();
+  await input.fill('0xabc');
+  await toClipboard(page, 'not hex');
+  await pasteCell(page, 1, 3).click();
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(page.getByRole('alert')).toHaveText('Not pasted: the text in another cell is not right yet.');
+  await expect(pasteCell(page, 0, 3).getByRole('textbox')).toHaveValue('0xabc');
+
+  await button(page, 'Reload').click();
+  await page.getByRole('dialog', { name: 'Discard 1 pending change?' }).getByRole('button', { name: 'Keep editing' }).click();
+  await expect(pasteCell(page, 0, 3).getByRole('textbox')).toHaveValue('0xabc');
+  await input.press('Escape');
+
+  // With no other text open, it is shown to be put right.
+  await pasteCell(page, 1, 3).click();
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(pasteCell(page, 1, 3).getByRole('textbox')).toHaveValue('not hex');
+});
+
+test('on a new row the keys act there, and no saved cell looks like the cursor', async ({ page, server, databases }) => {
+  await openPaste(page, server, 'sqlite', databases);
+  const input = page.getByRole('textbox', { name: 'Edit cell' });
+  const saved = page.getByRole('table', { name: `Rows of ${PASTE}` }).locator('td.cur, td[data-selected]');
+  await pasteCell(page, 1, 1).click();
+  await expect(saved).toHaveCount(1);
+  await button(page, 'Add row').click();
+  await button(page, 'Add row').click();
+  const added = (row: number, col: number) => page.locator('tr.new').nth(row).locator('td:not(.rn)').nth(col);
+  await added(0, 1).click();
+  await expect(saved).toHaveCount(0);
+  for (const key of ['F2', 'Enter']) {
+    await page.keyboard.press(key);
+    await expect(added(0, 1).getByRole('textbox')).toBeFocused();
+    await input.press('Escape');
+    await added(0, 1).click();
+  }
+
+  // The cursor moves over the new rows, and down to the rows read.
+  await page.keyboard.press('ArrowRight');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('F2');
+  await expect(added(1, 2).getByRole('textbox')).toBeFocused();
+  await input.press('Escape');
+  await added(1, 2).click();
+  await page.keyboard.press('ArrowDown');
+  await expect(pasteCell(page, 0, 2)).toHaveClass(/\bcur\b/);
+  await expect(pasteCell(page, 0, 2)).toHaveAttribute('data-selected', 'true');
+});
+
+test('a table without rows has its keys on a new row', async ({ page, server, databases }) => {
+  await openPaste(page, server, 'sqlite', databases);
+  await field(page, 'WHERE').fill('id > 10');
+  await field(page, 'WHERE').press('Enter');
+  await expect(pasteCell(page, 0, 0)).toHaveCount(0);
+  await button(page, 'Add row').click();
+  await page.locator('tr.new td').nth(1).click();
+  await page.keyboard.press('Tab');
+  await page.keyboard.press('F2');
+  await expect(page.locator('tr.new td').nth(2).getByRole('textbox')).toBeFocused();
+});
+
+for (const name of ['Revert all', 'Revert row', 'Delete row']) {
+  test(`after ${name} takes the new row away, the toolbar acts on the cell that is highlighted`, async ({ page, server, databases }) => {
+    await openPaste(page, server, 'sqlite', databases);
+    const added = page.locator('tr.new td');
+    // With no cell of a saved row: none is acted on, also not of the next new row.
+    await button(page, 'Add row').click();
+    await added.nth(1).click();
+    await button(page, name).click();
+    await expect(added).toHaveCount(0);
+    await expect(button(page, 'Set NULL')).toBeDisabled();
+    await button(page, 'Add row').click();
+    await expect(button(page, 'Set NULL')).toBeDisabled();
+
+    await pasteCell(page, 1, 1).click();
+    await added.nth(1).click();
+    await button(page, name).click();
+    await expect(added).toHaveCount(0);
+    await expect(pasteCell(page, 1, 1)).toHaveClass(/\bcur\b/);
+    await button(page, 'Set NULL').click();
+    await expect(pasteCell(page, 1, 1)).toHaveText('NULL');
+    await expect(pending(page)).toHaveText('1 pending change');
+  });
+}

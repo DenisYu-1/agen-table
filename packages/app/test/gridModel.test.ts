@@ -182,6 +182,17 @@ describe('the condition of a cell', () => {
     // A number kept as text is text.
     expect(of('sqlite', 'TEXT', '007')).toBe(`"c" = '007'`);
   });
+  it('finds a number of SQLite whether it is kept as a number or as text, where the column does not turn one into the other', () => {
+    expect(of('sqlite', '', '5', number)).toBe(`"c" IN (5, '5')`);
+    expect(of('sqlite', '', '5')).toBe(`"c" IN (5, '5')`);
+    expect(of('sqlite', 'BLOB', '-2.5')).toBe(`"c" IN (-2.5, '-2.5')`);
+    expect(of('sqlite', '', 'z')).toBe(`"c" = 'z'`);
+    expect(of('sqlite', 'INTEGER', '5', number)).toBe('"c" = 5');
+    expect(of('sqlite', 'INTEGER', '5')).toBe(`"c" = '5'`);
+    expect(of('sqlite', 'REAL', 'Inf', number)).toBe(`"c" IN (9e999, 'Inf')`);
+    expect(of('sqlite', 'REAL', '-Inf', number)).toBe(`"c" IN (-9e999, '-Inf')`);
+    expect(of('sqlite', 'TEXT', 'Inf')).toBe(`"c" = 'Inf'`);
+  });
   it('writes text, dates and times quoted, as read', () => {
     expect(of('sqlite', 'TEXT', "o'neil\\")).toBe(`"c" = 'o''neil\\'`);
     expect(of('postgresql', 'text', "o'neil\\")).toBe(`"c" = 'o''neil\\'`);
@@ -218,6 +229,9 @@ describe('the condition of a cell', () => {
     expect(of('postgresql', 'jsonb', '{"a": 1}')).toBe(`"c"::text = '{"a": 1}'`);
     expect(of('postgresql', 'xml', '<a/>')).toBe(`"c"::text = '<a/>'`);
     expect(of('postgresql', 'point', '(1,2)')).toBe(`"c"::text = '(1,2)'`);
+    for (const type of ['line', 'lseg', 'box', 'path', 'polygon', 'circle', 'circle[]']) {
+      expect(of('postgresql', type, 'x')).toBe(`"c"::text = 'x'`);
+    }
     expect(of('postgresql', 'json[]', '{}')).toBe(`"c"::text = '{}'`);
     expect(of('mysql', 'json', '{"a": "\\n"}')).toBe('CAST(`c` AS CHAR) = \'{"a": "\\\\n"}\'');
     expect(of('sqlite', 'JSON', '{"a":1}')).toBe(`"c" = '{"a":1}'`);
@@ -250,5 +264,21 @@ describe('adding a condition to a filter', () => {
     expect(addToFilter('mysql', 'a = 1 AND b = 2 OR c = 3', 'b = 2')).toBe('(a = 1 AND b = 2 OR c = 3) AND b = 2');
     expect(addToFilter('mysql', "a = ' AND b = 2'", 'b = 2')).toBe("a = ' AND b = 2' AND b = 2");
     expect(addToFilter('mysql', '(b = 2) = (a)', 'b = 2')).toBe('(b = 2) = (a) AND b = 2');
+    for (const where of [
+      'CASE WHEN a = 1 AND b = 2 AND c = 3 THEN 0 ELSE 1 END',
+      '(CASE WHEN a = 1 AND b = 2 AND c = 3 THEN 0 ELSE 1 END)',
+      'CASE WHEN t.end = 1 AND b = 2 AND c = 3 THEN 0 ELSE 1 END',
+      'a BETWEEN 1 AND b = 2',
+      'a NOT BETWEEN c BETWEEN 1 AND 2 AND b = 2',
+      'a = 1 AND b = 2 AND c = 3 /*! IS NULL XOR 1 */',
+    ]) {
+      const there = /XOR/.test(where) ? `(${where})` : where;
+      expect(addToFilter('mysql', where, 'b = 2')).toBe(`${there} AND b = 2`);
+    }
+    expect(addToFilter('postgresql', 'ARRAY[a AND b = 2 AND c] = d', 'b = 2')).toBe('ARRAY[a AND b = 2 AND c] = d AND b = 2');
+    expect(addToFilter('mysql', 'a = 1) OR (a = 3 AND b = 2', 'b = 2')).toBe('(a = 1) OR (a = 3 AND b = 2) AND b = 2');
+  });
+  it('knows a condition after a BETWEEN', () => {
+    expect(addToFilter('mysql', 'a BETWEEN 1 AND 5 AND b = 2', 'b = 2')).toBe('a BETWEEN 1 AND 5 AND b = 2');
   });
 });

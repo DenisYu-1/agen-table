@@ -172,6 +172,8 @@ function literal(engine: Engine, value: string | { hex: string }): string {
   return (mysqlLike ? '' : 'E') + quoted.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\r', '\\r');
 }
 
+const PLAIN_NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
+
 /** The condition that finds the rows with the value a cell was read with. */
 export function cellCondition(
   engine: Engine,
@@ -185,32 +187,48 @@ export function cellCondition(
     const bytes = /^bit\b/i.test(type) ? `0x${value.hex}` : literal(engine, (uuid && uuidText(value)) || value);
     return `${column} = ${bytes}`;
   }
-  if (numeric && /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(value)) return `${column} = ${value}`;
-  // As the server matches original values: types without an equality of their own are compared as text.
+  if (engine === 'sqlite') {
+    const infinite = /^-?Inf$/.test(value);
+    // A value has a type of its own here. Where the column does not turn numbers and text into each other, either may show like this.
+    const untyped = /^(any)?$|blob/i.test(type.trim()) || (infinite && !/char|clob|text/i.test(type));
+    if (untyped && (infinite || PLAIN_NUMBER.test(value))) return `${column} IN (${value.replace('Inf', '9e999')}, ${literal(engine, value)})`;
+  }
+  if (numeric && PLAIN_NUMBER.test(value)) return `${column} = ${value}`;
+  // As the server matches original values: types without an equality of their own are compared as text. That of PostgreSQL's shapes
+  // compares areas, or numbers of points.
   let compared = column;
-  if (engine === 'postgresql' && /^(jsonb?|xml|jsonpath|point|polygon)(\[\])?$/i.test(type)) compared = `${column}::text`;
+  if (engine === 'postgresql' && /^(jsonb?|xml|jsonpath|point|line|lseg|box|path|polygon|circle)(\[\])?$/i.test(type)) compared = `${column}::text`;
   // MySQL takes a date without a month or day from a column, and refuses it in a condition.
   const zeroDate = /^(date|timestamp)/i.test(type) && /^\d{4}-(00|\d\d-00)/.test(value);
   if (engine === 'mysql' && (zeroDate || /^json$/i.test(type))) compared = `CAST(${column} AS CHAR)`;
   return `${compared} = ${literal(engine, value)}`;
 }
 
-/** Whether rows that match `where` match `condition` because it is written there, joined by AND. */
+/** Whether rows that match `where` match `condition` because it is written there, joined by AND. In doubt they do not. */
 function holds(engine: Engine, where: string, condition: string): boolean {
   if (where.trim() === condition) return true;
   // `||` is OR on MySQL and MariaDB, and joins text on the others.
   const or = engine === 'mysql' || engine === 'mariadb' ? ['OR', 'XOR', '|'] : ['OR'];
   const parts: string[] = [];
   let depth = 0;
+  /** How many BETWEENs wait for the AND that is theirs. */
+  let between = 0;
   let from = 0;
   /** Where the brackets last closed. */
   let closed = 0;
   for (const token of tokensOf(engine, where)) {
     const text = where.slice(token.from, token.to).toUpperCase();
-    if (text === '(') depth++;
-    else if (text === ')' && --depth === 0) closed ||= token.to;
-    else if (depth === 0 && or.includes(text)) return false;
-    else if (depth === 0 && text === 'AND') {
+    if (text === '(' || text === '[') depth++;
+    else if (text === ')' || text === ']') {
+      if (--depth < 0) return false;
+      if (depth === 0) closed ||= token.to;
+    } else if (token.kind === 'code-comment') return false;
+    else if (depth > 0) continue;
+    // The ANDs of a CASE are its own, and where it ends is not told from its words alone.
+    else if (or.includes(text) || text === 'CASE') return false;
+    else if (text === 'BETWEEN') between++;
+    else if (text === 'AND' && between) between--;
+    else if (text === 'AND') {
       parts.push(where.slice(from, token.from));
       from = token.to;
     }

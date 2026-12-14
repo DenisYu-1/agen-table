@@ -15,7 +15,8 @@ export const NO_CHANGES: Pending = { updates: new Map(), deletes: new Map(), ins
 
 /** The target of the `at`th new row: below zero, where rows read are not. */
 export const newRow = (at: number) => -1 - at;
-const insertOf = (target: number) => -1 - target;
+/** Which new row a target is. */
+export const insertOf = (target: number) => -1 - target;
 
 export const isDefault = (cell: CellValue | undefined): cell is { default: true } =>
   cell !== null && typeof cell === 'object' && 'default' in cell;

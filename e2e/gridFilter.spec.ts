@@ -77,6 +77,13 @@ const COLUMNS: Record<Engine, [type: string, value: string, other: string, said:
     ['TEXT[]', "ARRAY['a,b', 'c\"d']", "'{}'", /^"c10" = '\{/],
     ['DOUBLE PRECISION', "'NaN'", '1', `"c11" = 'NaN'`],
     ['POINT', "'(1,2)'", "'(2,2)'", `"c12"::text = '(1,2)'`],
+    // The other rows have the same area, or as many points: `=` compares no more than that.
+    ['BOX', "'((0,0),(1,1))'", "'((5,5),(6,6))'", `"c13"::text = '(1,1),(0,0)'`],
+    ['CIRCLE', "'<(0,0),1>'", "'<(5,5),1>'", `"c14"::text = '<(0,0),1>'`],
+    ['PATH', "'((0,0),(1,1))'", "'((5,5),(6,9))'", `"c15"::text = '((0,0),(1,1))'`],
+    ['LSEG', "'((0,0),(1,1))'", "'((0,0),(2,1))'", `"c16"::text = '[(0,0),(1,1)]'`],
+    ['LINE', "'{1,2,3}'", "'{1,2,4}'", `"c17"::text = '{1,2,3}'`],
+    ['LSEG[]', "ARRAY['((0,0),(1,1))'::lseg]", "'{}'", /^"c18"::text = '\{/],
   ],
   sqlite: [
     ['JSON', `'{"b": "q\\"x", "a": [1, 2.50]}'`, `'{}'`, /^"c5" = '\{/],
@@ -125,6 +132,35 @@ for (const engine of ENGINES) {
     }
   });
 }
+
+test('SQLite: Filter by this finds the clicked row where values of a column differ in type', async ({ page, server, databases }) => {
+  await databases.query('sqlite', `DROP TABLE IF EXISTS ${TABLE}`);
+  await databases.query('sqlite', `CREATE TABLE ${TABLE} (id INTEGER PRIMARY KEY, mixed, b BLOB, r REAL, n INTEGER)`);
+  await databases.query('sqlite', `INSERT INTO ${TABLE} VALUES (1, 5, 5, 9e999, 5), (2, '5', 2.5, -9e999, 'z'), (3, 'z', '2.5', 1, 5)`);
+  try {
+    await openTable(page, server, 'sqlite', databases);
+    // By column, the rows found from each row: a value that shows the same may be found too.
+    const found = [
+      [['1', '2'], ['1', '2'], ['3']],
+      [['1'], ['2', '3'], ['2', '3']],
+      [['1'], ['2'], ['3']],
+      [['1', '3'], ['2'], ['1', '3']],
+    ];
+    for (const [col, rows] of found.entries()) {
+      for (const [row, expected] of rows.entries()) {
+        await test.step(`column ${col + 1}, row ${row + 1}`, async () => {
+          await choose(page, row, col + 1, 'Filter by this');
+          await expect(ids(page)).toHaveText(expected);
+          await where(page).fill('');
+          await where(page).press('Enter');
+          await expect(ids(page)).toHaveText(['1', '2', '3']);
+        });
+      }
+    }
+  } finally {
+    await databases.query('sqlite', `DROP TABLE IF EXISTS ${TABLE}`);
+  }
+});
 
 async function openItems(page: Page, server: TestServer, databases: WorkerDatabases) {
   await databases.query('sqlite', `DROP TABLE IF EXISTS ${TABLE}`);

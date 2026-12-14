@@ -123,6 +123,106 @@ test('the Current row is kept by Reload and cleared by a new filter or sort', as
   await cleared();
 });
 
+/** Holds the answers for rows until the function it gives is called. */
+async function holdRows(page: Page) {
+  let release = () => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const rows = ({ pathname }: URL) => pathname === API_PATHS.grid;
+  await page.route(rows, async (route) => {
+    await held;
+    await route.continue();
+  });
+  return async () => {
+    release();
+    await page.unroute(rows);
+  };
+}
+const at = (page: Page, row: number, col: number) => grid(page).locator(`td[data-r="${row}"][data-c="${col}"]`);
+const input = (page: Page) => page.getByRole('textbox', { name: 'Edit cell' });
+const menu = (page: Page) => page.getByRole('menu', { name: 'Cell' });
+const choose = async (page: Page, row: number, col: number, name: string) => {
+  await at(page, row, col).click({ button: 'right' });
+  await menu(page).getByRole('menuitem', { name, exact: true }).click();
+};
+
+const REPLACE: Record<string, (page: Page) => Promise<unknown>> = {
+  'a filter': async (page) => {
+    await field(page, 'WHERE').fill('id = 3');
+    await field(page, 'WHERE').press('Enter');
+  },
+  'a sort': (page) => grid(page).getByRole('button', { name: /^id/ }).click(),
+  'the cell menu': (page) => choose(page, 2, 1, 'Filter by this'),
+  Reload: (page) => button(page, 'Reload').click(),
+};
+for (const [name, replace] of Object.entries(REPLACE)) {
+  test(`no edit is taken while the rows are replaced by ${name}, and edits go on after`, async ({ page, server, databases }) => {
+    await open(page, server, databases);
+    await field(page, 'ORDER BY').fill('id DESC');
+    await field(page, 'ORDER BY').press('Enter');
+    await expect(at(page, 0, 0)).toHaveText('3');
+    // So that the first row is another one after each of them.
+    await databases.query('sqlite', `INSERT INTO ${TABLE} VALUES (4, 'd')`);
+
+    const release = await holdRows(page);
+    await replace(page);
+    await at(page, 0, 1).click();
+    await expect(button(page, 'Add row')).toBeDisabled();
+    await expect(button(page, 'Set NULL')).toBeDisabled();
+    await expect(button(page, 'Delete row')).toBeDisabled();
+    await at(page, 0, 1).dblclick();
+    await page.keyboard.press('F2');
+    await expect(input(page)).toHaveCount(0);
+    await at(page, 0, 1).click({ button: 'right' });
+    await expect(menu(page).getByRole('menuitem', { name: /^(Paste|Set NULL)$/ })).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await release();
+
+    await expect(button(page, 'Add row')).toBeEnabled();
+    await expect(pending(page)).toHaveText('No pending changes');
+    const id = await at(page, 0, 0).textContent();
+    await edit(page);
+    await button(page, 'Review changes').click();
+    const review = page.getByRole('dialog', { name: /^Review changes/ });
+    await review.getByRole('button', { name: 'Apply' }).click();
+    await expect(review).toHaveCount(0);
+    expect(await databases.query('sqlite', `SELECT id FROM ${TABLE} WHERE name = 'edited'`)).toEqual([{ id: Number(id) }]);
+  });
+}
+
+test('a schema change asks before it reads the rows again under changes', async ({ page, server, databases }) => {
+  await open(page, server, databases);
+  await edit(page);
+  await item(page, TABLE).click();
+  await page.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'Edit', exact: true }).click();
+  const form = page.getByRole('dialog', { name: `Edit columns of ${TABLE}` });
+  await form.getByRole('button', { name: 'Add column' }).click();
+  await form.getByRole('textbox', { name: 'Name of new column 3' }).fill('extra');
+  await form.getByRole('textbox', { name: 'Type of extra' }).fill('integer');
+  await databases.query('sqlite', `INSERT INTO ${TABLE} VALUES (0, 'first')`);
+  await form.getByRole('button', { name: 'Apply' }).click();
+  await discard(page).getByRole('button', { name: 'Keep editing' }).click();
+  await expect(pending(page)).toHaveText('1 pending change');
+  await expect(at(page, 0, 0)).toHaveText('1');
+  await expect(at(page, 0, 1)).toHaveText('edited');
+  await button(page, 'Reload').click();
+  await discard(page).getByRole('button', { name: 'Discard' }).click();
+  await expect(at(page, 0, 0)).toHaveText('0');
+  await expect(grid(page).getByRole('columnheader', { name: /^extra/ })).toBeVisible();
+});
+
+test('the cell menu closes when its row is replaced', async ({ page, server, databases }) => {
+  await open(page, server, databases);
+  const release = await holdRows(page);
+  await button(page, 'Reload').click();
+  await at(page, 2, 1).click({ button: 'right' });
+  await expect(menu(page)).toBeVisible();
+  await databases.query('sqlite', `DELETE FROM ${TABLE} WHERE id = 2`);
+  await release();
+  await expect(dataRows(page)).toHaveCount(2);
+  await expect(menu(page)).toHaveCount(0);
+  await expect(page.getByLabel(`Rows of ${TABLE}, cells`)).toBeFocused();
+});
+
 test('a new Console shows while a table tab is on screen', async ({ page, server, databases }) => {
   await open(page, server, databases);
   await button(page, 'New console tab').click();

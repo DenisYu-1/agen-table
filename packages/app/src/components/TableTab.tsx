@@ -100,6 +100,8 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
   const attempt = useRef(0);
   /** The end of the rows is known. */
   const ended = useRef(false);
+  /** The latest `reapply`, for the effect that reads the rows. */
+  const reapplyNow = useRef<(query: Query) => void>(() => {});
 
   const request = useCallback(
     (query: Query, offset: number, count: boolean): Promise<GridPage> => {
@@ -160,7 +162,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
   );
 
   useEffect(() => {
-    void apply(first);
+    reapplyNow.current(first);
     fetchJson(explorerPath(API_PATHS.explorerTable, ref, { schema, table })).then(
       (found) => setStructure(found as TableStructure),
       () => {},
@@ -170,9 +172,8 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
       () => {},
     );
     return () => {
-      // What is on its way is no longer wanted.
+      // What is on its way is no longer wanted. Pages of the rows on screen are: they may stay, for the changes to them.
       attempt.current++;
-      generation.current++;
     };
   }, [apply, fetchJson, first, ref, schema, table, reloadKey]);
 
@@ -240,21 +241,24 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
   const edits = useGridEditing(
     useMemo(() => columns.map(({ name }) => name), [columns]),
     rowAt,
-    editable,
+    // Changes are told by row place: none are taken while the rows are being replaced.
+    loading ? undefined : editable,
     useMemo(() => marked.map(({ type }) => isBinaryType(type)), [marked]),
     useMemo(() => marked.map(({ uuid }) => !!uuid), [marked]),
   );
   // Another filter or order: the toolbar has no cell to act on. The grid drops its selection itself.
   const { deactivate } = edits;
   useEffect(deactivate, [deactivate, applied.where, applied.orderBy]);
-  /** Pending changes are told by row place, so they are asked about before the rows are read again. */
+  /** Before the rows are read again, what would be lost is asked about, also text that was refused and is still open. */
+  const unsaved = edits.count + (edits.typed ? 1 : 0);
   const [discarding, setDiscarding] = useState<Query>();
   useEffect(() => onPending?.(edits.count), [onPending, edits.count]);
   const reapply = (query: Query) => {
-    if (edits.count) return setDiscarding(query);
+    if (unsaved) return setDiscarding(query);
     edits.revertAll();
     void apply(query);
   };
+  reapplyNow.current = reapply;
 
   /** Clicking a header: ascending, then descending, then not sorted by it. */
   const sortBy = (column: string) => {
@@ -347,7 +351,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
           {error}
         </p>
       )}
-      <GridEditBar editable={editable} edits={edits} onReview={() => setReviewing(true)} />
+      <GridEditBar editable={editable} edits={edits} busy={loading} onReview={() => setReviewing(true)} />
       <DataGrid
         label={`Rows of ${table}`}
         columns={marked}
@@ -377,7 +381,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
       </div>
       {shown && discarding && (
         <DiscardDialog
-          count={edits.count}
+          count={unsaved}
           onKeep={() => setDiscarding(undefined)}
           onDiscard={() => {
             const query = discarding;
