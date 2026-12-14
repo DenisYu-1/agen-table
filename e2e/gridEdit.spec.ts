@@ -1,9 +1,11 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { button, connectionTo, expect, field, item, NAMES, test, type TestServer } from './fixtures.ts';
+import { button, connectionTo, editor, expect, field, item, NAMES, test, type TestServer } from './fixtures.ts';
+
+test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
 // The worker's server, and so its files, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
@@ -237,4 +239,207 @@ test('Confirm writes is honoured when the changes are applied', async ({ page, s
   await page.getByRole('dialog', { name: 'Run this write?' }).getByRole('button', { name: 'Run', exact: true }).click();
   await expect(review(page)).toHaveCount(0);
   expect(await databases.query('sqlite', `SELECT name FROM ${TABLE} WHERE id = 1`)).toEqual([{ name: 'edited' }]);
+});
+
+const PASTE = 'dg_paste';
+const pasteCell = (page: Page, row: number, column: number) =>
+  page.getByRole('table', { name: `Rows of ${PASTE}` }).locator(`td[data-r="${row}"][data-c="${column}"]`);
+const toClipboard = (page: Page, text: string) => page.evaluate((copied) => navigator.clipboard.writeText(copied), text);
+const menu = (page: Page) => page.getByRole('menu', { name: 'Cell' });
+const choose = async (page: Page, at: Locator, name: string) => {
+  await at.click({ button: 'right' });
+  await menu(page).getByRole('menuitem', { name, exact: true }).click();
+};
+
+/** A table with a nullable, a NOT NULL and a binary column, and its tab. */
+async function openPaste(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases, change: object = {}) {
+  await databases.query(engine, `DROP TABLE IF EXISTS ${PASTE}`);
+  await databases.query(
+    engine,
+    `CREATE TABLE ${PASTE} (id INTEGER PRIMARY KEY, name VARCHAR(40), code VARCHAR(40) NOT NULL, b ${engine === 'postgresql' ? 'bytea' : 'BLOB'})`,
+  );
+  await databases.query(engine, `INSERT INTO ${PASTE} VALUES (1, 'a', 'x', NULL), (2, 'b', 'y', NULL), (3, 'c', 'z', NULL)`);
+  await openTable(page, server, engine, databases, change, PASTE);
+}
+test.afterAll(async ({ databases }) => {
+  for (const engine of ENGINES) await databases.query(engine, `DROP TABLE IF EXISTS ${PASTE}`);
+});
+
+for (const engine of ENGINES) {
+  test(`${NAMES[engine]}: Paste and Set NULL change one cell, and are applied`, async ({ page, server, databases }) => {
+    await openPaste(page, server, engine, databases);
+    await toClipboard(page, 'by menu');
+    await choose(page, pasteCell(page, 0, 1), 'Paste');
+    await expect(pasteCell(page, 0, 1)).toHaveText('by menu');
+    await expect(pending(page)).toHaveText('1 pending change');
+
+    // Of a range, the cursor's cell only.
+    await toClipboard(page, "by 'key'");
+    await pasteCell(page, 0, 1).click();
+    await pasteCell(page, 1, 2).click({ modifiers: ['Shift'] });
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(pasteCell(page, 1, 2)).toHaveText("by 'key'");
+    await expect(pending(page)).toHaveText('2 pending changes');
+    await pasteCell(page, 1, 1).click();
+    await pasteCell(page, 2, 1).click({ modifiers: ['Shift'] });
+    await choose(page, pasteCell(page, 1, 1), 'Set NULL');
+    await expect(pasteCell(page, 2, 1)).toHaveText('NULL');
+    await expect(pasteCell(page, 1, 1)).toHaveText('b');
+    await expect(pending(page)).toHaveText('3 pending changes');
+
+    // Bad binary is shown for typing, to be put right.
+    const input = page.getByRole('textbox', { name: 'Edit cell' });
+    await toClipboard(page, '0xabc');
+    await choose(page, pasteCell(page, 0, 3), 'Paste');
+    await expect(input).toHaveValue('0xabc');
+    await expect(input).toHaveAttribute('aria-invalid', 'true');
+    await expect(input).toBeFocused();
+    await expect(pending(page)).toHaveText('3 pending changes');
+    // There, the key is the input's own.
+    await toClipboard(page, 'd1');
+    await input.press('End');
+    await input.press('ControlOrMeta+v');
+    await expect(input).toHaveValue('0xabcd1');
+    await input.press('Escape');
+    await expect(pasteCell(page, 0, 3)).toHaveText('NULL');
+    await toClipboard(page, '00 FF 10');
+    await pasteCell(page, 0, 3).click();
+    await page.keyboard.press('ControlOrMeta+v');
+    await expect(pasteCell(page, 0, 3)).toHaveText('0x00ff10');
+
+    await button(page, 'Review changes').click();
+    await review(page).getByRole('button', { name: 'Apply' }).click();
+    await expect(review(page)).toHaveCount(0);
+    await expect(pasteCell(page, 0, 3)).toHaveText('0x00ff10');
+    const rows = await databases.query(engine, `SELECT id, name, code FROM ${PASTE} ORDER BY id`);
+    expect(rows.map((row) => [String(row.id), row.name, row.code])).toEqual([
+      ['1', 'by menu', 'x'],
+      ['2', 'b', "by 'key'"],
+      ['3', null, 'z'],
+    ]);
+  });
+}
+
+test('Paste takes a copied cell as it was, and works with Set NULL on a new row', async ({ page, server, databases }) => {
+  await openPaste(page, server, 'sqlite', databases);
+  const value = '{"a": "b\tc"}';
+  await toClipboard(page, value);
+  await choose(page, pasteCell(page, 0, 1), 'Paste');
+  await expect(pasteCell(page, 0, 1)).toHaveText(value);
+  await databases.query('sqlite', `UPDATE ${PASTE} SET name = '${value}' WHERE id = 2`);
+  await button(page, 'Revert all').click();
+  await button(page, 'Reload').click();
+  await expect(pasteCell(page, 1, 1)).toHaveText(value);
+  // Copy quotes it, as a spreadsheet wants it.
+  await choose(page, pasteCell(page, 1, 1), 'Copy');
+  await expect(menu(page)).toHaveCount(0);
+  await choose(page, pasteCell(page, 0, 2), 'Paste');
+  await expect(pasteCell(page, 0, 2)).toHaveText(value);
+
+  await button(page, 'Add row').click();
+  const added = page.locator('tr.new td:not(.rn)');
+  await toClipboard(page, '10');
+  await choose(page, added.nth(0), 'Paste');
+  await expect(added.nth(0)).toHaveText('10');
+  await toClipboard(page, 'fresh');
+  await added.nth(2).click();
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(added.nth(2)).toHaveText('fresh');
+  await choose(page, added.nth(1), 'Set NULL');
+  await expect(added.nth(1)).toHaveText('NULL');
+  await added.nth(1).click({ button: 'right' });
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Copy', 'Paste']);
+  await page.keyboard.press('Escape');
+
+  await button(page, 'Review changes').click();
+  await review(page).getByRole('button', { name: 'Apply' }).click();
+  await expect(review(page)).toHaveCount(0);
+  expect(await databases.query('sqlite', `SELECT id, name, code FROM ${PASTE} WHERE id IN (1, 10) ORDER BY id`)).toEqual([
+    { id: 1, name: 'a', code: value },
+    { id: 10, name: null, code: 'fresh' },
+  ]);
+});
+
+test('the cell menu offers Paste and Set NULL only where they can work', async ({ page, server, databases }) => {
+  await openPaste(page, server, 'sqlite', databases);
+  await toClipboard(page, 'pasted');
+  const items = menu(page).getByRole('menuitem');
+  const offers = async (at: Locator, names: string[]) => {
+    await at.click({ button: 'right' });
+    await expect(items).toHaveText(names);
+    await page.keyboard.press('Escape');
+  };
+  await offers(pasteCell(page, 0, 1), ['Copy', 'Paste', 'Set NULL']);
+  await offers(pasteCell(page, 0, 2), ['Copy', 'Paste']);
+  await offers(pasteCell(page, 0, 3), ['Copy', 'Paste']);
+  await choose(page, pasteCell(page, 0, 1), 'Set NULL');
+  await offers(pasteCell(page, 0, 1), ['Copy', 'Paste']);
+  await button(page, 'Revert all').click();
+
+  await pasteCell(page, 0, 1).click();
+  await button(page, 'Delete row').click();
+  await offers(pasteCell(page, 0, 1), ['Copy']);
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(pending(page)).toHaveText('1 pending change');
+  await expect(pasteCell(page, 0, 1)).toHaveText('a');
+
+  await button(page, 'New console tab').click();
+  await editor(page).fill("SELECT 'shown' AS text");
+  await editor(page).press('ControlOrMeta+Enter');
+  const shown = page.getByRole('table', { name: 'Result' }).getByText('shown');
+  await offers(shown, ['Copy']);
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(shown).toBeVisible();
+});
+
+test('a read-only table, and one whose columns are not known yet, are not offered what cannot work', async ({ page, server, databases }) => {
+  const structure = ({ pathname }: URL) => pathname === API_PATHS.explorerTable;
+  await page.route(structure, (route) => route.abort());
+  await openPaste(page, server, 'sqlite', databases);
+  await pasteCell(page, 0, 1).click({ button: 'right' });
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Copy', 'Paste']);
+
+  rmSync(join(server.dataDir, 'connections.json'), { force: true });
+  await page.unroute(structure);
+  await openPaste(page, server, 'sqlite', databases, { readOnly: true });
+  await toClipboard(page, 'pasted');
+  await pasteCell(page, 0, 1).click({ button: 'right' });
+  await expect(menu(page).getByRole('menuitem')).toHaveText(['Copy']);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('ControlOrMeta+v');
+  await expect(pasteCell(page, 0, 1)).toHaveText('a');
+});
+
+test('Paste says when it cannot read the clipboard, and changes only the cell its menu was opened for', async ({ page, server, databases }) => {
+  await openPaste(page, server, 'sqlite', databases);
+  const says = page.getByRole('alert');
+  await page.evaluate(() => (navigator.clipboard.readText = () => Promise.reject(new Error('refused'))));
+  await choose(page, pasteCell(page, 0, 1), 'Paste');
+  await expect(says).toHaveText('Not pasted: the clipboard is refused here.');
+  await page.evaluate(() => (navigator.clipboard.readText = () => Promise.resolve('')));
+  await choose(page, pasteCell(page, 0, 1), 'Paste');
+  await expect(says).toHaveText('Not pasted: the clipboard holds no text.');
+  await expect(pending(page)).toHaveText('No pending changes');
+
+  // The browser asks the user first, who meanwhile goes to another cell.
+  const answer = () => page.evaluate(() => (window as unknown as { answer: () => void }).answer());
+  await page.evaluate(() => {
+    navigator.clipboard.readText = () => new Promise((resolve) => Object.assign(window, { answer: () => resolve('late') }));
+  });
+  await choose(page, pasteCell(page, 0, 1), 'Paste');
+  await pasteCell(page, 2, 2).click();
+  await answer();
+  await expect(pasteCell(page, 0, 1)).toHaveText('late');
+  await expect(pasteCell(page, 2, 2)).toHaveText('z');
+  await expect(pending(page)).toHaveText('1 pending change');
+  await button(page, 'Revert all').click();
+
+  // Or the rows are others by then.
+  await choose(page, pasteCell(page, 0, 1), 'Paste');
+  await field(page, 'WHERE').fill('id > 1');
+  await field(page, 'WHERE').press('Enter');
+  await expect(pasteCell(page, 0, 1)).toHaveText('b');
+  await answer();
+  await expect(says).toHaveText('Not pasted: the rows have changed since.');
+  await expect(pending(page)).toHaveText('No pending changes');
 });

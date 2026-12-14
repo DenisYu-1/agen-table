@@ -43,16 +43,25 @@ export function useGridEditing(
   const activate = useCallback((target: number, column: number) => setActive({ target, column }), []);
   const deactivate = useCallback(() => setActive(undefined), []);
   const readOf = (target: number) => (target < 0 ? undefined : rowAt(target));
+  /** A cell as it is typed. */
+  const textAt = (target: number, column: number, read?: Value[]) => {
+    const { value } = cellOf(pending, target, column, read);
+    return value && typeof value === 'object' && !isDefault(value) ? ((uuid[column] && uuidText(value)) || hexText(value)) : textOf(value);
+  };
+  /** What was typed or pasted, as a value of its column; `undefined` if it is not one. */
+  const parse = (column: number, text: string) => (!binary[column] ? text : uuid[column] ? parseUuid(text) : parseHex(text));
+  /** Sets a cell. What is still being typed into it is let go. */
+  const put = (target: number, column: number, value: CellValue) => {
+    setPending((now) => setCell(now, target, column, value, readOf(target)));
+    setTyping((now) => (now?.target === target && now.column === column ? undefined : now));
+  };
   const commit = () => {
     if (!typing) return;
     const { target, column, text, initial } = typing;
     if (text === initial) return setTyping(undefined);
-    if (binary[column]) {
-      const bytes = uuid[column] ? parseUuid(text) : parseHex(text);
-      if (!bytes) return setTyping({ ...typing, invalid: true });
-      setPending((now) => setCell(now, target, column, bytes, readOf(target)));
-    } else setPending((now) => setCell(now, target, column, text, readOf(target)));
-    setTyping(undefined);
+    const value = parse(column, text);
+    if (value === undefined) return setTyping({ ...typing, invalid: true });
+    put(target, column, value);
   };
 
   const editing = useMemo((): GridEditing | undefined => {
@@ -65,17 +74,21 @@ export function useGridEditing(
       editing: typing,
       onActivate: activate,
       onEdit: (target, column, read) => {
-        const { value } = cellOf(pending, target, column, read);
         setActive({ target, column });
-        const initial =
-          value && typeof value === 'object' && !isDefault(value)
-            ? ((uuid[column] && uuidText(value)) || hexText(value))
-            : textOf(value);
+        const initial = textAt(target, column, read);
         setTyping({ target, column, text: initial, initial });
       },
       onText: (text) => setTyping((now) => now && { ...now, text, invalid: false }),
       onCommit: commit,
       onCancel: () => setTyping(undefined),
+      onPaste: (target, column, text) => {
+        const value = parse(column, text);
+        if (value !== undefined) return put(target, column, value);
+        // It is put right by typing; what is typed elsewhere is not lost.
+        commit();
+        setTyping({ target, column, text, initial: textAt(target, column, readOf(target)), invalid: true });
+      },
+      onSetNull: (target, column) => put(target, column, null),
     };
     // `commit` reads `typing`, which is in the list.
   }, [editable, pending, active, typing, activate, binary, uuid]);

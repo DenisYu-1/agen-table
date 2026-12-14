@@ -5,6 +5,7 @@ import {
   followWhere,
   moveSelection,
   selectedRange,
+  pasted,
   toTsv,
   valueView,
   type Selection,
@@ -78,6 +79,11 @@ describe('copying', () => {
   });
   it('writes rows not read yet as empty', () => {
     expect(toTsv(() => undefined, { anchor: at(0, 0), cursor: at(1, 1) })).toBe('\t\n\t');
+  });
+  it('takes the quotes a copied cell was given off again, and leaves other text alone', () => {
+    expect(pasted('"{""a"": 1}"')).toBe('{"a": 1}');
+    expect(pasted('"line\nbreak"')).toBe('line\nbreak');
+    for (const text of ['', '"', '""', '"quoted"', 'say "hi"', '{"a": 1}', '1\t2', '"a""b"\t"c""d"']) expect(pasted(text)).toBe(text);
   });
 });
 

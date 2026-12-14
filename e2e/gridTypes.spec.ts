@@ -69,6 +69,22 @@ for (const engine of ['mysql', 'mariadb'] as const) {
       await input(page).fill(C.toUpperCase());
       await input(page).press('Enter');
       await expect(cell(page, 'dg_uuid', 0, 0)).toHaveText(C);
+
+      // Pasted as a UUID or as hex, and refused as typing is.
+      const paste = async (text: string) => {
+        await page.evaluate((copied) => navigator.clipboard.writeText(copied), text);
+        await cell(page, 'dg_uuid', 0, 0).click();
+        await page.keyboard.press('ControlOrMeta+v');
+      };
+      await paste(A);
+      await expect(cell(page, 'dg_uuid', 0, 0)).toHaveText(A);
+      await paste('nope');
+      await expect(input(page)).toHaveValue('nope');
+      await expect(input(page)).toHaveAttribute('aria-invalid', 'true');
+      await input(page).press('Escape');
+      await expect(cell(page, 'dg_uuid', 0, 0)).toHaveText(A);
+      await paste(`0x${C.replaceAll('-', '')}`);
+      await expect(cell(page, 'dg_uuid', 0, 0)).toHaveText(C);
       await button(page, 'Review changes').click();
       await review(page).getByRole('button', { name: 'Apply' }).click();
       await expect(review(page)).toHaveCount(0);

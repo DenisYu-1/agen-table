@@ -219,6 +219,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
     const primary = new Set(structure?.keys.find((key) => key.primary)?.columns);
     const foreign = new Set(structure?.foreignKeys.flatMap((key) => key.columns));
     const types = new Map(structure?.columns.map(({ name, type }) => [name, type]));
+    const nullable = new Set(structure?.columns.filter((column) => column.nullable).map(({ name }) => name));
     return columns.map((column): GridColumn => {
       const type = types.get(column.name);
       const picker = pickerOf(type);
@@ -227,6 +228,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
         ...(type && { type }),
         ...(isUuidType(type) && { uuid: true }),
         ...(picker && { picker }),
+        ...(nullable.has(column.name) && { nullable: true }),
         constraints: constraintsOf(structure, column.name),
         ...(foreign.has(column.name) && { follows: true }),
         ...(primary.has(column.name) && { primary: true }),

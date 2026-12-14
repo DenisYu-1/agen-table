@@ -162,7 +162,8 @@ test("grants the clipboard to the app's own page, and nothing else", async ({ de
   expect(there).toEqual(['denied', 'denied']);
 });
 
-test('copies a cell from its menu', async ({ desktop, page }) => {
+// One test: side by side, two would fight over the computer's clipboard.
+test('copies a cell from its menu, and pastes it into another', async ({ desktop, page }) => {
   await page.evaluate(
     (path) =>
       fetch(path, { method: 'POST', headers: { 'x-agentable-token': sessionStorage.getItem('agentable-token')! } }),
@@ -179,6 +180,14 @@ test('copies a cell from its menu', async ({ desktop, page }) => {
     await page.getByRole('table', { name: 'Result' }).getByText('copied from the menu').click({ button: 'right' });
     await page.getByRole('menuitem', { name: 'Copy' }).click();
     await expect.poll(() => desktop.evaluate(({ clipboard }) => clipboard.readText())).toBe('copied from the menu');
+
+    await page.getByRole('button', { name: 'Connect Sample shop', exact: true }).click();
+    await page.getByRole('treeitem', { name: 'customers', exact: true }).dblclick();
+    await expect(page.getByRole('toolbar', { name: 'Edit rows' })).toBeVisible();
+    const customers = page.getByRole('table', { name: 'Rows of customers' });
+    await customers.getByText('Lisbon').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Paste' }).click();
+    await expect(customers.locator('td[data-changed]')).toHaveText('copied from the menu');
   } finally {
     await desktop.evaluate(({ clipboard }, text) => clipboard.writeText(text), before);
   }

@@ -90,6 +90,12 @@ export function copied(value: CellValue | undefined, uuid?: boolean): string {
   return /[\t\n\r"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
 }
 
+/** The value in text from the clipboard: quoted as `copied` quotes one, it is without its quotes; other text is as it is. */
+export function pasted(text: string): string {
+  const plain = text.slice(1, -1).replaceAll('""', '"');
+  return copied(plain) === text ? plain : text;
+}
+
 /** The selected cells as tab-separated lines, which a spreadsheet pastes into cells. */
 export function toTsv(rowAt: (index: number) => Value[] | undefined, selection: Selection, uuids: boolean[] = []): string {
   const { fromRow, toRow, fromCol, toCol } = selectedRange(selection);
