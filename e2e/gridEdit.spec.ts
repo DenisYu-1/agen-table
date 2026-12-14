@@ -1,9 +1,9 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
+import { API_PATHS } from '@agentable/shared';
 import type { Locator, Page } from '@playwright/test';
 import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { button, connectionTo, editor, expect, field, item, NAMES, test, type TestServer } from './fixtures.ts';
+import { button, editor, expect, field, NAMES, openTable, test, type TestServer } from './fixtures.ts';
 
 test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
@@ -30,26 +30,6 @@ const cell = (page: Page, row: number, column: number) => dataRows(page).nth(row
 const pending = (page: Page) => page.getByRole('status', { name: 'Pending changes' });
 const review = (page: Page) => page.getByRole('dialog', { name: /^Review changes/ });
 
-async function openTable(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases, change: object = {}, table = TABLE) {
-  const saved = await page.request.post(server.origin + API_PATHS.connections, {
-    headers: { [TOKEN_HEADER]: server.token },
-    data: { name: 'Shop', ...connectionTo(engine, databases), ...change },
-  });
-  expect(saved.ok()).toBe(true);
-  await page.goto(server.url);
-  await button(page, 'Workbench').click();
-  await button(page, 'Connect Shop').click();
-  if (engine !== 'sqlite') {
-    const dialog = page.getByRole('dialog', { name: /^Password for / });
-    await dialog.getByLabel('Password').fill(databases[engine].password);
-    await dialog.getByRole('button', { name: 'Connect' }).click();
-  }
-  await item(page, table).dblclick();
-  await expect(page.getByRole('table', { name: `Rows of ${table}` })).toBeVisible();
-  // Said once the server has answered whether the rows can be changed; until then a double-click does nothing.
-  await expect(page.getByRole('toolbar', { name: 'Edit rows' }).or(page.getByRole('status', { name: 'Read only' }))).toBeVisible();
-}
-
 async function type(page: Page, row: number, column: number, text: string) {
   await cell(page, row, column).dblclick();
   await page.getByRole('textbox', { name: 'Edit cell' }).fill(text);
@@ -59,7 +39,7 @@ async function type(page: Page, row: number, column: number, text: string) {
 for (const engine of ENGINES) {
   test(`${NAMES[engine]}: filter, edit, review and apply`, async ({ page, server, databases }) => {
     await reset(databases, engine);
-    await openTable(page, server, engine, databases);
+    await openTable(page, server, engine, databases, TABLE);
     await field(page, 'WHERE').fill('id <= 2');
     await field(page, 'WHERE').press('Enter');
     await expect(dataRows(page)).toHaveCount(2);
@@ -131,7 +111,7 @@ for (const engine of ENGINES) {
 
   test(`${NAMES[engine]}: a failing apply shows the database's error and keeps the edits`, async ({ page, server, databases }) => {
     await reset(databases, engine);
-    await openTable(page, server, engine, databases);
+    await openTable(page, server, engine, databases, TABLE);
     await type(page, 0, 1, 'edited');
     await button(page, 'Add row').click();
     // Its key is taken.
@@ -151,7 +131,7 @@ for (const engine of ENGINES) {
 
   test(`${NAMES[engine]}: a row changed or gone is reported, not overwritten`, async ({ page, server, databases }) => {
     await reset(databases, engine);
-    await openTable(page, server, engine, databases);
+    await openTable(page, server, engine, databases, TABLE);
     await type(page, 0, 1, 'mine');
     await databases.query(engine, `UPDATE ${TABLE} SET name = 'theirs' WHERE id = 1`);
     await button(page, 'Review changes').click();
@@ -170,7 +150,7 @@ for (const engine of ENGINES) {
 
   test(`${NAMES[engine]}: deleting a row that someone else changed is reported, not done`, async ({ page, server, databases }) => {
     await reset(databases, engine);
-    await openTable(page, server, engine, databases);
+    await openTable(page, server, engine, databases, TABLE);
     await cell(page, 1, 1).click();
     await button(page, 'Delete row').click();
     await databases.query(engine, `UPDATE ${TABLE} SET note = 'theirs' WHERE id = 2`);
@@ -186,7 +166,7 @@ for (const engine of ENGINES) {
     await databases.query(engine, `CREATE TABLE dg_bin (id INTEGER PRIMARY KEY, b ${blob})`);
     await databases.query(engine, `INSERT INTO dg_bin VALUES (1, NULL)`);
     try {
-      await openTable(page, server, engine, databases, {}, 'dg_bin');
+      await openTable(page, server, engine, databases, 'dg_bin');
       const bin = page.getByRole('table', { name: 'Rows of dg_bin' }).locator('tbody tr:not([aria-hidden]):not(.new)').first().locator('td:not(.rn)').nth(1);
       const input = page.getByRole('textbox', { name: 'Edit cell' });
       await bin.dblclick();
@@ -208,7 +188,7 @@ for (const engine of ENGINES) {
 
 test('a Read-only connection and a table without a key cannot be edited, and say why', async ({ page, server, databases }) => {
   await reset(databases, 'sqlite');
-  await openTable(page, server, 'sqlite', databases, { readOnly: true });
+  await openTable(page, server, 'sqlite', databases, TABLE, { readOnly: true });
   await expect(page.getByRole('status', { name: 'Read only' })).toContainText('Read-only');
   await expect(button(page, 'Add row')).toHaveCount(0);
   await cell(page, 0, 1).dblclick();
@@ -219,7 +199,7 @@ test('a table without a key is read only, and says why', async ({ page, server, 
   await databases.query('sqlite', 'DROP TABLE IF EXISTS dg_nokey');
   await databases.query('sqlite', 'CREATE TABLE dg_nokey (name TEXT)');
   await databases.query('sqlite', "INSERT INTO dg_nokey VALUES ('a')");
-  await openTable(page, server, 'sqlite', databases, {}, 'dg_nokey');
+  await openTable(page, server, 'sqlite', databases, 'dg_nokey');
   await expect(page.getByRole('status', { name: 'Read only' })).toContainText('no primary key');
   await expect(button(page, 'Add row')).toHaveCount(0);
   await databases.query('sqlite', 'DROP TABLE dg_nokey');
@@ -227,7 +207,7 @@ test('a table without a key is read only, and says why', async ({ page, server, 
 
 test('Confirm writes is honoured when the changes are applied', async ({ page, server, databases }) => {
   await reset(databases, 'sqlite');
-  await openTable(page, server, 'sqlite', databases, { confirmWrites: 'always' });
+  await openTable(page, server, 'sqlite', databases, TABLE, { confirmWrites: 'always' });
   await type(page, 0, 1, 'edited');
   await button(page, 'Review changes').click();
   await review(page).getByRole('button', { name: 'Apply' }).click();
@@ -261,7 +241,7 @@ async function openPaste(page: Page, server: TestServer, engine: Engine, databas
     `CREATE TABLE ${PASTE} (id INTEGER PRIMARY KEY, name VARCHAR(40), code VARCHAR(40) NOT NULL, b ${engine === 'postgresql' ? 'bytea' : 'BLOB'})`,
   );
   await databases.query(engine, `INSERT INTO ${PASTE} VALUES (1, 'a', 'x', NULL), (2, 'b', 'y', NULL), (3, 'c', 'z', NULL)`);
-  await openTable(page, server, engine, databases, change, PASTE);
+  await openTable(page, server, engine, databases, PASTE, change);
 }
 test.afterAll(async ({ databases }) => {
   for (const engine of ENGINES) await databases.query(engine, `DROP TABLE IF EXISTS ${PASTE}`);

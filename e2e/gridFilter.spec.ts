@@ -1,9 +1,8 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import type { Page } from '@playwright/test';
 import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { button, connectionTo, editor, expect, field, item, NAMES, test, type TestServer } from './fixtures.ts';
+import { button, editor, expect, field, NAMES, openTable, test, type TestServer } from './fixtures.ts';
 
 test.beforeEach(({ server }) => {
   for (const file of ['connections.json', 'projects.json', 'known-hosts.json']) rmSync(join(server.dataDir, file), { force: true });
@@ -28,25 +27,6 @@ async function choose(page: Page, row: number, col: number, name: 'Add to filter
   await cell(page, row, col).click({ button: 'right' });
   await menuItem(page, name).click();
   await expect(menu(page)).toHaveCount(0);
-}
-
-async function openTable(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases) {
-  const saved = await page.request.post(server.origin + API_PATHS.connections, {
-    headers: { [TOKEN_HEADER]: server.token },
-    data: { name: 'Shop', ...connectionTo(engine, databases) },
-  });
-  expect(saved.ok()).toBe(true);
-  await page.goto(server.url);
-  await button(page, 'Workbench').click();
-  await button(page, 'Connect Shop').click();
-  if (engine !== 'sqlite') {
-    const dialog = page.getByRole('dialog', { name: /^Password for / });
-    await dialog.getByLabel('Password').fill(databases[engine].password);
-    await dialog.getByRole('button', { name: 'Connect' }).click();
-  }
-  await item(page, TABLE).dblclick();
-  await expect(page.getByRole('toolbar', { name: 'Edit rows' })).toBeVisible();
-  await expect(cell(page, 0, 0)).toBeVisible();
 }
 
 const HEX = '123e4567e89b12d3a456426614174000';
@@ -112,7 +92,7 @@ for (const engine of ENGINES) {
       `${insert} INTO ${TABLE} VALUES (1, ${columns.map(([, value]) => value).join(', ')}), (2, ${columns.map(([, , other]) => other).join(', ')})`,
     );
     try {
-      await openTable(page, server, engine, databases);
+      await openTable(page, server, engine, databases, TABLE);
       for (const [at, [, , , said]] of columns.entries()) {
         await test.step(`c${at}`, async () => {
           await expect(ids(page)).toHaveText(['1', '2']);
@@ -138,7 +118,7 @@ test('SQLite: Filter by this finds the clicked row where values of a column diff
   await databases.query('sqlite', `CREATE TABLE ${TABLE} (id INTEGER PRIMARY KEY, mixed, b BLOB, r REAL, n INTEGER)`);
   await databases.query('sqlite', `INSERT INTO ${TABLE} VALUES (1, 5, 5, 9e999, 5), (2, '5', 2.5, -9e999, 'z'), (3, 'z', '2.5', 1, 5)`);
   try {
-    await openTable(page, server, 'sqlite', databases);
+    await openTable(page, server, 'sqlite', databases, TABLE);
     // By column, the rows found from each row: a value that shows the same may be found too.
     const found = [
       [['1', '2'], ['1', '2'], ['3']],
@@ -166,7 +146,7 @@ async function openItems(page: Page, server: TestServer, databases: WorkerDataba
   await databases.query('sqlite', `DROP TABLE IF EXISTS ${TABLE}`);
   await databases.query('sqlite', `CREATE TABLE ${TABLE} (id INTEGER PRIMARY KEY, name VARCHAR(20), kind VARCHAR(20))`);
   await databases.query('sqlite', `INSERT INTO ${TABLE} VALUES (1, 'a', 'x'), (2, 'b', 'x'), (3, 'c', 'y'), (4, 'a', 'y')`);
-  await openTable(page, server, 'sqlite', databases);
+  await openTable(page, server, 'sqlite', databases, TABLE);
 }
 
 test('Add to filter joins to what the field holds, applied or not, and keeps its meaning and the order', async ({ page, server, databases }) => {

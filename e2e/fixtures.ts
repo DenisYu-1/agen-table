@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHandler, launchToken, memorySecrets } from '@agentable/server';
-import { AGENTABLE_STORE, TOKEN_HEADER, TOKEN_QUERY_PARAM, type Engine } from '@agentable/shared';
+import { AGENTABLE_STORE, API_PATHS, TOKEN_HEADER, TOKEN_QUERY_PARAM, type Engine } from '@agentable/shared';
 import { expect, test as base, type APIRequestContext, type Page } from '@playwright/test';
 import { preview } from 'vite';
 import { createWorkerDatabases, type WorkerDatabases } from '../test/engines.ts';
@@ -127,3 +127,27 @@ export const shell = (page: Page) => page.locator('.agentable');
 export const list = (page: Page, name: string) => page.getByRole('list', { name, exact: true }).getByRole('listitem');
 
 export const aside = (page: Page) => page.getByRole('complementary', { name: 'Connection test' });
+
+/** Saves a Connection, with `change` to it, connects to it in the Workbench and opens a table that has rows. */
+export async function openTable(
+  page: Page,
+  server: TestServer,
+  engine: Engine,
+  databases: WorkerDatabases,
+  table: string,
+  change: object = {},
+) {
+  await post(page.request, server, API_PATHS.connections, { name: 'Shop', ...connectionTo(engine, databases), ...change });
+  await page.goto(server.url);
+  await button(page, 'Workbench').click();
+  await button(page, 'Connect Shop').click();
+  if (engine !== 'sqlite') {
+    const dialog = page.getByRole('dialog', { name: /^Password for / });
+    await dialog.getByLabel('Password').fill(databases[engine].password);
+    await dialog.getByRole('button', { name: 'Connect' }).click();
+  }
+  await item(page, table).dblclick();
+  await expect(page.getByRole('table', { name: `Rows of ${table}` }).locator('td[data-r="0"][data-c="0"]')).toBeVisible();
+  // Said once the server has answered whether the rows can be changed; until then a double-click does nothing.
+  await expect(page.getByRole('toolbar', { name: 'Edit rows' }).or(page.getByRole('status', { name: 'Read only' }))).toBeVisible();
+}

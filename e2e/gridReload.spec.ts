@@ -1,9 +1,9 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
+import { API_PATHS } from '@agentable/shared';
 import type { Page } from '@playwright/test';
 import { type WorkerDatabases } from '../test/engines.ts';
-import { button, connectionTo, editor, expect, field, item, test, type TestServer } from './fixtures.ts';
+import { button, editor, expect, field, item, openTable, test, type TestServer } from './fixtures.ts';
 
 test.beforeEach(({ server }) => {
   for (const file of ['connections.json', 'projects.json', 'known-hosts.json']) rmSync(join(server.dataDir, file), { force: true });
@@ -19,18 +19,7 @@ async function open(page: Page, server: TestServer, databases: WorkerDatabases) 
   await databases.query('sqlite', `DROP TABLE IF EXISTS ${TABLE}`);
   await databases.query('sqlite', `CREATE TABLE ${TABLE} (id INTEGER PRIMARY KEY, name VARCHAR(20))`);
   await databases.query('sqlite', `INSERT INTO ${TABLE} VALUES (1, 'a'), (2, 'b'), (3, 'c')`);
-  const saved = await page.request.post(server.origin + API_PATHS.connections, {
-    headers: { [TOKEN_HEADER]: server.token },
-    data: { name: 'Shop', ...connectionTo('sqlite', databases) },
-  });
-  expect(saved.ok()).toBe(true);
-  await page.goto(server.url);
-  await button(page, 'Workbench').click();
-  await button(page, 'Connect Shop').click();
-  await item(page, TABLE).dblclick();
-  await expect(grid(page)).toBeVisible();
-  // Said once the server has answered whether the rows can be changed; until then a double-click does nothing.
-  await expect(page.getByRole('toolbar', { name: 'Edit rows' })).toBeVisible();
+  await openTable(page, server, 'sqlite', databases, TABLE);
 }
 
 async function edit(page: Page) {
@@ -127,15 +116,11 @@ test('the Current row is kept by Reload and cleared by a new filter or sort', as
 async function holdRows(page: Page) {
   let release = () => {};
   const held = new Promise<void>((resolve) => (release = resolve));
-  const rows = ({ pathname }: URL) => pathname === API_PATHS.grid;
-  await page.route(rows, async (route) => {
+  await page.route(({ pathname }) => pathname === API_PATHS.grid, async (route) => {
     await held;
     await route.continue();
   });
-  return async () => {
-    release();
-    await page.unroute(rows);
-  };
+  return release;
 }
 const at = (page: Page, row: number, col: number) => grid(page).locator(`td[data-r="${row}"][data-c="${col}"]`);
 const input = (page: Page) => page.getByRole('textbox', { name: 'Edit cell' });
@@ -175,7 +160,7 @@ for (const [name, replace] of Object.entries(REPLACE)) {
     await at(page, 0, 1).click({ button: 'right' });
     await expect(menu(page).getByRole('menuitem', { name: /^(Paste|Set NULL)$/ })).toHaveCount(0);
     await page.keyboard.press('Escape');
-    await release();
+    release();
 
     await expect(button(page, 'Add row')).toBeEnabled();
     await expect(pending(page)).toHaveText('No pending changes');
@@ -217,7 +202,7 @@ test('the cell menu closes when its row is replaced', async ({ page, server, dat
   await at(page, 2, 1).click({ button: 'right' });
   await expect(menu(page)).toBeVisible();
   await databases.query('sqlite', `DELETE FROM ${TABLE} WHERE id = 2`);
-  await release();
+  release();
   await expect(dataRows(page)).toHaveCount(2);
   await expect(menu(page)).toHaveCount(0);
   await expect(page.getByLabel(`Rows of ${TABLE}, cells`)).toBeFocused();

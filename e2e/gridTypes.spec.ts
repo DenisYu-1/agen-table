@@ -1,9 +1,8 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import type { Page } from '@playwright/test';
-import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { button, connectionTo, expect, field, item, NAMES, test, type TestServer } from './fixtures.ts';
+import { ENGINES, type Engine } from '../test/engines.ts';
+import { button, expect, field, NAMES, openTable, test } from './fixtures.ts';
 
 test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
@@ -16,26 +15,6 @@ const cell = (page: Page, table: string, row: number, column: number) =>
   grid(page, table).locator(`td[data-r="${row}"][data-c="${column}"]`);
 const review = (page: Page) => page.getByRole('dialog', { name: /^Review changes/ });
 const input = (page: Page) => page.getByRole('textbox', { name: 'Edit cell' });
-
-async function openTable(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases, table: string) {
-  const saved = await page.request.post(server.origin + API_PATHS.connections, {
-    headers: { [TOKEN_HEADER]: server.token },
-    data: { name: 'Shop', ...connectionTo(engine, databases) },
-  });
-  expect(saved.ok()).toBe(true);
-  await page.goto(server.url);
-  await button(page, 'Workbench').click();
-  await button(page, 'Connect Shop').click();
-  if (engine !== 'sqlite') {
-    const dialog = page.getByRole('dialog', { name: /^Password for / });
-    await dialog.getByLabel('Password').fill(databases[engine].password);
-    await dialog.getByRole('button', { name: 'Connect' }).click();
-  }
-  await item(page, table).dblclick();
-  await expect(grid(page, table)).toBeVisible();
-  // Said once the server has answered whether the rows can be changed; until then a double-click does nothing.
-  await expect(page.getByRole('toolbar', { name: 'Edit rows' })).toBeVisible();
-}
 
 const A = '123e4567-e89b-12d3-a456-426614174000';
 const B = '00000000-0000-4000-8000-000000000001';

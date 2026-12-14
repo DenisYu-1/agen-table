@@ -1,9 +1,8 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import type { Page } from '@playwright/test';
-import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { button, connectionTo, editor, expect, item, NAMES, test, type TestServer } from './fixtures.ts';
+import { ENGINES } from '../test/engines.ts';
+import { button, editor, expect, NAMES, openTable, test } from './fixtures.ts';
 
 test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
@@ -45,28 +44,9 @@ const cursor = (page: Page) => grid(page).locator('td.cur');
 const currentRow = (page: Page, table = TABLE) => grid(page, table).locator('tr[aria-current="true"]');
 const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
 
-async function openTable(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases, table = TABLE) {
-  const saved = await page.request.post(server.origin + API_PATHS.connections, {
-    headers: { [TOKEN_HEADER]: server.token },
-    data: { name: 'Shop', ...connectionTo(engine, databases) },
-  });
-  expect(saved.ok()).toBe(true);
-  await page.goto(server.url);
-  await button(page, 'Workbench').click();
-  await button(page, 'Connect Shop').click();
-  if (engine !== 'sqlite') {
-    const dialog = page.getByRole('dialog', { name: /^Password for / });
-    await dialog.getByLabel('Password').fill(databases[engine].password);
-    await dialog.getByRole('button', { name: 'Connect' }).click();
-  }
-  await item(page, table).dblclick();
-  await expect(grid(page, table)).toBeVisible();
-  await expect(grid(page, table).locator('td[data-r="0"][data-c="0"]')).toBeVisible();
-}
-
 for (const engine of ENGINES) {
   test(`${NAMES[engine]}: select, copy, inspect a value and follow a foreign key`, async ({ page, server, databases }) => {
-    await openTable(page, server, engine, databases);
+    await openTable(page, server, engine, databases, TABLE);
 
     // Keys move the cursor.
     await cell(page, 0, 0).click();
@@ -139,7 +119,7 @@ for (const engine of ENGINES) {
   });
 
   test(`${NAMES[engine]}: a selected foreign key cell has a shortcut to the row it points at`, async ({ page, server, databases }) => {
-    await openTable(page, server, engine, databases);
+    await openTable(page, server, engine, databases, TABLE);
     // A NULL points at nothing.
     await cell(page, 1, 3).click();
     await expect(cell(page, 1, 3).getByRole('button', { name: 'Follow foreign key' })).toHaveCount(0);
@@ -165,7 +145,7 @@ for (const engine of ENGINES) {
 }
 
 test('the Current row follows the cursor, also onto a new row', async ({ page, server, databases }) => {
-  await openTable(page, server, 'sqlite', databases);
+  await openTable(page, server, 'sqlite', databases, TABLE);
   await expect(currentRow(page)).toHaveCount(0);
   await cell(page, 0, 1).click();
   await expect(currentRow(page)).toContainText('alpha');
@@ -195,7 +175,7 @@ test('the Current row follows the cursor, also onto a new row', async ({ page, s
 });
 
 test('a Console result highlights the Current row', async ({ page, server, databases }) => {
-  await openTable(page, server, 'sqlite', databases);
+  await openTable(page, server, 'sqlite', databases, TABLE);
   await button(page, 'New console tab').click();
   await editor(page).fill(`SELECT id, name FROM ${TABLE} ORDER BY id`);
   await editor(page).press('ControlOrMeta+Enter');
@@ -210,7 +190,7 @@ const menu = (page: Page) => page.getByRole('menu', { name: 'Cell' });
 const menuItem = (page: Page, name: string) => menu(page).getByRole('menuitem', { name, exact: true });
 
 test('a right-click on a cell opens a menu that copies the cell or the range', async ({ page, server, databases }) => {
-  await openTable(page, server, 'sqlite', databases);
+  await openTable(page, server, 'sqlite', databases, TABLE);
   await cell(page, 1, 1).click({ button: 'right' });
   await expect(cell(page, 1, 1)).toHaveClass(/\bcur\b/);
   await menuItem(page, 'Copy').click();
@@ -230,7 +210,7 @@ test('a right-click on a cell opens a menu that copies the cell or the range', a
 });
 
 test('the cell menu works by keyboard, stays inside the window and gives the focus back', async ({ page, server, databases }) => {
-  await openTable(page, server, 'sqlite', databases);
+  await openTable(page, server, 'sqlite', databases, TABLE);
   const cells = page.getByLabel(`Rows of ${TABLE}, cells`);
   await cell(page, 0, 1).click();
   await page.keyboard.press('Shift+F10');
@@ -272,7 +252,7 @@ test('the cell menu works by keyboard, stays inside the window and gives the foc
 });
 
 test('the cell menu copies from a new row, and leaves a cell being typed into to the browser', async ({ page, server, databases }) => {
-  await openTable(page, server, 'sqlite', databases);
+  await openTable(page, server, 'sqlite', databases, TABLE);
   await cell(page, 0, 1).click();
   await button(page, 'Add row').click();
   const added = grid(page).locator('tr.new td');
@@ -313,7 +293,7 @@ test('the cell menu copies from a new row, and leaves a cell being typed into to
 
 test('on a Mac, a click with Ctrl held is a right-click, also on a foreign key', async ({ page, server, databases }) => {
   test.skip(process.platform !== 'darwin', 'elsewhere it follows the foreign key');
-  await openTable(page, server, 'sqlite', databases);
+  await openTable(page, server, 'sqlite', databases, TABLE);
   await cell(page, 0, 2).click();
   await cell(page, 0, 3).click({ modifiers: ['Shift'] });
   await cell(page, 0, 3).click({ modifiers: ['Control'] });
@@ -323,7 +303,7 @@ test('on a Mac, a click with Ctrl held is a right-click, also on a foreign key',
 });
 
 test('a Console result has the cell menu, which says when the clipboard is refused', async ({ page, server, databases }) => {
-  await openTable(page, server, 'sqlite', databases);
+  await openTable(page, server, 'sqlite', databases, TABLE);
   await button(page, 'New console tab').click();
   await editor(page).fill(`SELECT id, name FROM ${TABLE} ORDER BY id`);
   await editor(page).press('ControlOrMeta+Enter');
