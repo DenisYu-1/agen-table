@@ -29,6 +29,8 @@ async function open(page: Page, server: TestServer, databases: WorkerDatabases) 
   await button(page, 'Connect Shop').click();
   await item(page, TABLE).dblclick();
   await expect(grid(page)).toBeVisible();
+  // Said once the server has answered whether the rows can be changed; until then a double-click does nothing.
+  await expect(page.getByRole('toolbar', { name: 'Edit rows' })).toBeVisible();
 }
 
 async function edit(page: Page) {

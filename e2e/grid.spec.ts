@@ -58,6 +58,8 @@ async function openTable(page: Page, server: TestServer, engine: Engine, databas
   }
   await item(page, table).dblclick();
   await expect(page.getByRole('table', { name: `Rows of ${table}` })).toBeVisible();
+  // Said once the server has answered whether the rows can be changed; until then a double-click does nothing.
+  await expect(page.getByRole('toolbar', { name: 'Edit rows' }).or(page.getByRole('status', { name: 'Read only' }))).toBeVisible();
 }
 
 for (const engine of ENGINES) {

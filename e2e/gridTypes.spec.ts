@@ -33,6 +33,8 @@ async function openTable(page: Page, server: TestServer, engine: Engine, databas
   }
   await item(page, table).dblclick();
   await expect(grid(page, table)).toBeVisible();
+  // Said once the server has answered whether the rows can be changed; until then a double-click does nothing.
+  await expect(page.getByRole('toolbar', { name: 'Edit rows' })).toBeVisible();
 }
 
 const A = '123e4567-e89b-12d3-a456-426614174000';
