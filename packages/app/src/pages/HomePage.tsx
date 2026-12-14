@@ -27,6 +27,7 @@ import { TIER_NAMES, TierTag } from '../components/Safety.tsx';
 import { Brand, SearchField, ThemeButton } from '../components/TopBar.tsx';
 import { keyOf, type Filter, type Item } from '../home.ts';
 import { projectName, type PickPath } from '../paths.ts';
+import { MAC } from '../platform.ts';
 
 interface Props {
   fetchJson: FetchJson;
@@ -53,7 +54,7 @@ const VIEWS = [
 ] as const;
 const VIEW_TITLES = { all: 'All connections', recent: 'Recent', pinned: 'Pinned' };
 const EVERYTHING: Filter = { view: 'all' };
-const SEARCH_KEY = navigator.platform.startsWith('Mac') ? '⌘K' : 'Ctrl K';
+const SEARCH_KEY = MAC ? '⌘K' : 'Ctrl K';
 
 /** The Connections of one place, or of a view that goes across places, and what is wrong there. */
 interface Section {

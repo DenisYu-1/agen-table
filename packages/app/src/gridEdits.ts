@@ -15,6 +15,8 @@ export const NO_CHANGES: Pending = { updates: new Map(), deletes: new Map(), ins
 
 /** The target of the `at`th new row: below zero, where rows read are not. */
 export const newRow = (at: number) => -1 - at;
+/** Whether a target is a new row, not a row read. */
+export const isNewRow = (target: number) => target < 0;
 /** Which new row a target is. */
 export const insertOf = (target: number) => -1 - target;
 
@@ -95,7 +97,7 @@ export function pendingCount(pending: Pending): number {
 
 /** A cell as it shows: what it was set to, or else what was read. `undefined` is a new row's cell left to the database. */
 export function cellOf(pending: Pending, target: number, column: number, read?: Value[]) {
-  if (target < 0) {
+  if (isNewRow(target)) {
     const value = pending.inserts[insertOf(target)]?.get(column);
     return { value, changed: value !== undefined };
   }
@@ -105,7 +107,7 @@ export function cellOf(pending: Pending, target: number, column: number, read?: 
 
 /** `read` is the row as it was read, for a row that was. */
 export function setCell(pending: Pending, target: number, column: number, value: CellValue, read?: Value[]): Pending {
-  if (target < 0) {
+  if (isNewRow(target)) {
     const inserts = pending.inserts.map((cells, at) => (at === insertOf(target) ? new Map(cells).set(column, value) : cells));
     return { ...pending, inserts };
   }
@@ -122,7 +124,7 @@ export function setCell(pending: Pending, target: number, column: number, value:
 }
 
 export function revertCell(pending: Pending, target: number, column: number): Pending {
-  if (target < 0) {
+  if (isNewRow(target)) {
     const inserts = pending.inserts.map((cells, at) => {
       if (at !== insertOf(target)) return cells;
       const left = new Map(cells);
@@ -143,7 +145,7 @@ export function revertCell(pending: Pending, target: number, column: number): Pe
 
 /** A new row is dropped; a row read is as it was read, and not marked for deletion. */
 export function revertRow(pending: Pending, target: number): Pending {
-  if (target < 0) return { ...pending, inserts: pending.inserts.filter((_, at) => at !== insertOf(target)) };
+  if (isNewRow(target)) return { ...pending, inserts: pending.inserts.filter((_, at) => at !== insertOf(target)) };
   const updates = new Map(pending.updates);
   const deletes = new Map(pending.deletes);
   updates.delete(target);

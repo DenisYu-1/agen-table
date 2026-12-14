@@ -5,7 +5,9 @@ import {
   hexText,
   cellOf,
   changesOf,
+  insertOf,
   isDefault,
+  isNewRow,
   NO_CHANGES,
   parseHex,
   parseUuid,
@@ -41,11 +43,11 @@ export function useGridEditing(
   const [typing, setTyping] = useState<{ target: number; column: number; text: string; initial: string; invalid?: boolean }>();
 
   // The new row acted on is gone: while drawing, so that the grid goes back to its own cursor at once.
-  if (active && active.target < 0 && -active.target > pending.inserts.length) setActive(undefined);
+  if (active && isNewRow(active.target) && insertOf(active.target) >= pending.inserts.length) setActive(undefined);
 
   const activate = useCallback((target: number, column: number) => setActive({ target, column }), []);
   const deactivate = useCallback(() => setActive(undefined), []);
-  const readOf = (target: number) => (target < 0 ? undefined : rowAt(target));
+  const readOf = (target: number) => (isNewRow(target) ? undefined : rowAt(target));
   /** A cell as it is typed. */
   const textAt = (target: number, column: number, read?: Value[]) => {
     const { value } = cellOf(pending, target, column, read);
@@ -114,11 +116,11 @@ export function useGridEditing(
     deactivate,
     addRow: () => setPending((now) => addRow(now)),
     setTo: (value: CellValue) =>
-      onActive((target, column) => setPending((now) => setCell(now, target, column, value, readOf(target)))),
+      onActive((target, column) => put(target, column, value)),
     deleteRow: () =>
       onActive((target) => {
         const read = readOf(target);
-        setPending((now) => (target < 0 ? revertRow(now, target) : read ? toggleDelete(now, target, read) : now));
+        setPending((now) => (isNewRow(target) ? revertRow(now, target) : read ? toggleDelete(now, target, read) : now));
       }),
     revertCell: () => onActive((target, column) => setPending((now) => revertCell(now, target, column))),
     revertRow: () => onActive((target) => setPending((now) => revertRow(now, target))),
