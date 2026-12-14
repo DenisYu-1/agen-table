@@ -16,7 +16,7 @@ import {
   type TableStructure,
   type Value,
 } from '@agentable/shared';
-import { quoteName } from '@agentable/shared/sql';
+import { comparedColumn, quoteName } from '@agentable/shared/sql';
 import type { FastifyInstance } from 'fastify';
 import { unapproved, type ConfirmTarget } from './confirmation.ts';
 import type { Session, Step } from './drivers/driver.ts';
@@ -95,14 +95,9 @@ export function buildChanges(engine: Engine, structure: TableStructure, key: str
     const { type } = columnOf(name);
     const column = quoted(name);
     if (value === null) return [`${column} IS NULL`];
-    // JSON and XML have no equality of their own on every Engine: their text is compared.
-    if (/^(json|jsonb|xml)$/i.test(type)) {
-      if (engine === 'postgresql') return [`${column}::text = `, param(value)];
-      if (mysqlLike) return [`CAST(${column} AS CHAR) = `, param(value)];
-    }
     // Compared as text, a decimal would be taken for a float, and not match past 15 digits.
     if (mysqlLike && /^(decimal|numeric)/i.test(type)) return [`${column} = CAST(`, param(value), ' AS DECIMAL(65,30))'];
-    return [`${column} = `, param(value)];
+    return [`${typeof value === 'string' ? comparedColumn(engine, column, type, value) : column} = `, param(value)];
   };
   const all = (conditions: Part[][]): Part[] => conditions.flatMap((condition, at) => (at ? [' AND ', ...condition] : condition));
 
