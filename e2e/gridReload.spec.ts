@@ -77,6 +77,50 @@ test('changing the filter and closing the tab ask before they drop changes', asy
   await expect(grid(page)).toHaveCount(0);
 });
 
+test('the Current row is kept by Reload and cleared by a new filter or sort', async ({ page, server, databases }) => {
+  await open(page, server, databases);
+  const currentRow = grid(page).locator('tr[aria-current="true"]');
+  const selected = grid(page).locator('td[data-selected]');
+  const pick = async () => {
+    await grid(page).getByRole('cell', { name: 'b', exact: true }).click();
+    await expect(currentRow).toContainText('b');
+    await expect(button(page, 'Set NULL')).toBeEnabled();
+  };
+  const cleared = async () => {
+    await expect(currentRow).toHaveCount(0);
+    await expect(selected).toHaveCount(0);
+    await expect(button(page, 'Set NULL')).toBeDisabled();
+  };
+
+  await pick();
+  await databases.query('sqlite', `INSERT INTO ${TABLE} VALUES (4, 'd')`);
+  await button(page, 'Reload').click();
+  await expect(dataRows(page)).toHaveCount(4);
+  await expect(currentRow).toContainText('b');
+  await expect(selected).toHaveCount(1);
+  await expect(button(page, 'Set NULL')).toBeEnabled();
+
+  // A filter the database refuses changes no rows, and so keeps it.
+  await field(page, 'WHERE').fill('nonsense =');
+  await field(page, 'WHERE').press('Enter');
+  await expect(page.getByRole('alert')).toBeVisible();
+  await expect(currentRow).toContainText('b');
+
+  // Fewer rows than the cursor's place.
+  await field(page, 'WHERE').fill('id = 1');
+  await field(page, 'WHERE').press('Enter');
+  await expect(dataRows(page)).toHaveCount(1);
+  await cleared();
+
+  await field(page, 'WHERE').fill('');
+  await field(page, 'WHERE').press('Enter');
+  await expect(dataRows(page)).toHaveCount(4);
+  await pick();
+  await grid(page).getByRole('button', { name: 'name' }).click();
+  await expect(field(page, 'ORDER BY')).toHaveValue(/name/);
+  await cleared();
+});
+
 test('a new Console shows while a table tab is on screen', async ({ page, server, databases }) => {
   await open(page, server, databases);
   await button(page, 'New console tab').click();

@@ -242,6 +242,9 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
     useMemo(() => marked.map(({ type }) => isBinaryType(type)), [marked]),
     useMemo(() => marked.map(({ uuid }) => !!uuid), [marked]),
   );
+  // Another filter or order: the toolbar has no cell to act on. The grid drops its selection itself.
+  const { deactivate } = edits;
+  useEffect(deactivate, [deactivate, applied.where, applied.orderBy]);
   /** Pending changes are told by row place, so they are asked about before the rows are read again. */
   const [discarding, setDiscarding] = useState<Query>();
   useEffect(() => onPending?.(edits.count), [onPending, edits.count]);
@@ -344,6 +347,7 @@ export function TableTab({ fetchJson, tab, item, shown, onOpenTable, reloadKey, 
         onView={onView}
         onSort={sortBy}
         sorted={sorted}
+        query={`${applied.where}\n${applied.orderBy}`}
         onFollow={follow}
         version={version}
         editing={edits.editing}

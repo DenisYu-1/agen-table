@@ -41,6 +41,7 @@ export function useGridEditing(
   const [typing, setTyping] = useState<{ target: number; column: number; text: string; initial: string; invalid?: boolean }>();
 
   const activate = useCallback((target: number, column: number) => setActive({ target, column }), []);
+  const deactivate = useCallback(() => setActive(undefined), []);
   const readOf = (target: number) => (target < 0 ? undefined : rowAt(target));
   const commit = () => {
     if (!typing) return;
@@ -85,6 +86,7 @@ export function useGridEditing(
     count: pendingCount(pending),
     changes: () => (editable?.editable ? changesOf(pending, columns, editable.key) : []),
     hasActive: active !== undefined,
+    deactivate,
     addRow: () => setPending((now) => addRow(now)),
     setTo: (value: CellValue) =>
       onActive((target, column) => setPending((now) => setCell(now, target, column, value, readOf(target)))),

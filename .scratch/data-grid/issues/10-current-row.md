@@ -8,11 +8,11 @@ Spec: `.scratch/data-grid/spec.md` (stories 20-26).
 
 **Blocked by:** None (can start immediately).
 
-- [ ] A click on a cell highlights its whole row, in Table tabs and Console results, with the clicked cell still marked inside it
-- [ ] The highlight follows the cursor when it moves by keyboard, and shows on a new row too
-- [ ] With a range over several rows, only the cursor's row is the Current row
-- [ ] Copy, ranges, dragging and keys are unchanged: a click and Ctrl/Cmd+C copies one cell
-- [ ] After a foreign key is followed by icon, Ctrl/Cmd+click or the value panel, the row it was followed from is highlighted on return; the row landed on is not made current
-- [ ] A new filter or sort clears the highlight, the selection and the cell the edit toolbar acts on
-- [ ] Reload and switching tabs keep all three
-- [ ] E2e: highlight after a click and after keys, after following and coming back, kept by Reload, cleared by a filter and by a sort
+- [x] A click on a cell highlights its whole row, in Table tabs and Console results, with the clicked cell still marked inside it
+- [x] The highlight follows the cursor when it moves by keyboard, and shows on a new row too
+- [x] With a range over several rows, only the cursor's row is the Current row
+- [x] Copy, ranges, dragging and keys are unchanged: a click and Ctrl/Cmd+C copies one cell
+- [x] After a foreign key is followed by icon, Ctrl/Cmd+click or the value panel, the row it was followed from is highlighted on return; the row landed on is not made current
+- [x] A new filter or sort clears the highlight, the selection and the cell the edit toolbar acts on
+- [x] Reload and switching tabs keep all three
+- [x] E2e: highlight after a click and after keys, after following and coming back, kept by Reload, cleared by a filter and by a sort

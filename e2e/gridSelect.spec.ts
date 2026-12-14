@@ -3,7 +3,7 @@ import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import type { Page } from '@playwright/test';
 import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { button, connectionTo, expect, item, NAMES, test, type TestServer } from './fixtures.ts';
+import { button, connectionTo, editor, expect, item, NAMES, test, type TestServer } from './fixtures.ts';
 
 test.use({ permissions: ['clipboard-read', 'clipboard-write'] });
 
@@ -42,6 +42,7 @@ test.afterAll(async ({ databases }) => {
 const grid = (page: Page, table = TABLE) => page.getByRole('table', { name: `Rows of ${table}` });
 const cell = (page: Page, row: number, col: number) => grid(page).locator(`td[data-r="${row}"][data-c="${col}"]`);
 const cursor = (page: Page) => grid(page).locator('td.cur');
+const currentRow = (page: Page, table = TABLE) => grid(page, table).locator('tr[aria-current="true"]');
 const clipboard = (page: Page) => page.evaluate(() => navigator.clipboard.readText());
 
 async function openTable(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases, table = TABLE) {
@@ -118,6 +119,8 @@ for (const engine of ENGINES) {
     await page.keyboard.press('ControlOrMeta+Enter');
     const followed = page.getByRole('region', { name: `Table ${PARENTS}` });
     await expect(grid(page, PARENTS)).toBeVisible();
+    // The row landed on is not made current.
+    await expect(currentRow(page, PARENTS)).toHaveCount(0);
     await expect(followed.getByLabel('WHERE')).toHaveValue(/id.* = '2'/);
     await expect(grid(page, PARENTS).locator('tbody td:not(.rn)')).toHaveText(['2', 'two']);
     await expect(followed.getByRole('status', { name: 'Row count' })).toHaveText('1 row');
@@ -130,6 +133,9 @@ for (const engine of ENGINES) {
     await panel.getByRole('button', { name: 'Follow foreign key' }).click();
     // It is a second tab, for another row.
     await expect(grid(page, PARENTS).locator('tbody td:not(.rn):visible')).toHaveText(['1', 'one']);
+    // Back in the first table, the row it was followed from is still the Current row.
+    await page.getByRole('tab', { name: new RegExp(TABLE) }).click();
+    await expect(currentRow(page)).toContainText('gamma');
   });
 
   test(`${NAMES[engine]}: a selected foreign key cell has a shortcut to the row it points at`, async ({ page, server, databases }) => {
@@ -140,18 +146,65 @@ for (const engine of ENGINES) {
     // Every non-NULL one shows it, selected or not.
     await expect(cell(page, 2, 3).getByRole('button', { name: 'Follow foreign key' })).toBeVisible();
     await cell(page, 0, 3).getByRole('button', { name: 'Follow foreign key' }).click();
-    // The click leaves the cell selected.
-    await expect(cell(page, 0, 3)).toHaveClass(/\bcur\b/);
     const followed = page.getByRole('region', { name: `Table ${PARENTS}` });
     await expect(followed.getByLabel('WHERE')).toHaveValue(/id.* = '2'/);
     await expect(grid(page, PARENTS).locator('tbody td:not(.rn)')).toHaveText(['2', 'two']);
 
     // Ctrl/Cmd+click does the same.
     await page.getByRole('tab', { name: new RegExp(TABLE) }).click();
+    await expect(currentRow(page)).toContainText('alpha');
+    // The click leaves the cell selected.
+    await expect(cell(page, 0, 3)).toHaveClass(/\bcur\b/);
     await cell(page, 2, 3).click({ modifiers: ['ControlOrMeta'] });
     await expect(grid(page, PARENTS).locator('tbody td:not(.rn):visible')).toHaveText(['1', 'one']);
+    await expect(currentRow(page, PARENTS)).toHaveCount(0);
+    await page.getByRole('tab', { name: new RegExp(TABLE) }).click();
+    await expect(currentRow(page)).toContainText('gamma');
+    await expect(cell(page, 2, 3)).toHaveClass(/\bcur\b/);
   });
 }
+
+test('the Current row follows the cursor, also onto a new row', async ({ page, server, databases }) => {
+  await openTable(page, server, 'sqlite', databases);
+  await expect(currentRow(page)).toHaveCount(0);
+  await cell(page, 0, 1).click();
+  await expect(currentRow(page)).toContainText('alpha');
+  await expect(currentRow(page).locator('td.cur')).toHaveText('alpha');
+  // Only a look: one cell is copied.
+  await page.keyboard.press('ControlOrMeta+c');
+  expect(await clipboard(page)).toBe('alpha');
+
+  await page.keyboard.press('ArrowDown');
+  await expect(currentRow(page)).toContainText('beta');
+  // A range over rows has one Current row, the cursor's.
+  await page.keyboard.press('Shift+ArrowDown');
+  await expect(grid(page).locator('td[data-selected]')).toHaveCount(2);
+  await expect(currentRow(page)).toHaveCount(1);
+  await expect(currentRow(page)).toContainText('gamma');
+
+  await button(page, 'Add row').click();
+  await grid(page).locator('tr.new td').nth(1).click();
+  await expect(currentRow(page)).toHaveCount(1);
+  await expect(currentRow(page)).toContainText('DEFAULT');
+  // Back on the cell the cursor was on before: the highlight and the toolbar follow.
+  await cell(page, 2, 1).click();
+  await expect(currentRow(page)).toHaveCount(1);
+  await expect(currentRow(page)).toContainText('gamma');
+  await button(page, 'Delete row').click();
+  await expect(page.getByRole('status', { name: 'Pending changes' })).toHaveText('2 pending changes');
+});
+
+test('a Console result highlights the Current row', async ({ page, server, databases }) => {
+  await openTable(page, server, 'sqlite', databases);
+  await button(page, 'New console tab').click();
+  await editor(page).fill(`SELECT id, name FROM ${TABLE} ORDER BY id`);
+  await editor(page).press('ControlOrMeta+Enter');
+  const result = page.getByRole('table', { name: 'Result' });
+  await result.getByText('beta').click();
+  await expect(result.locator('tr[aria-current="true"]')).toHaveText('22beta');
+  await page.keyboard.press('ArrowDown');
+  await expect(result.locator('tr[aria-current="true"]')).toHaveText('33gamma');
+});
 
 test('the value panel shows binary as hex', async ({ page, server, databases }) => {
   await databases.query('sqlite', 'DROP TABLE IF EXISTS dg2_bin');

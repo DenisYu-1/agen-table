@@ -84,6 +84,7 @@ const Row = memo(function Row({
   from,
   to,
   cursor,
+  current,
   editing,
   onFollow,
 }: {
@@ -96,12 +97,14 @@ const Row = memo(function Row({
   to: number;
   /** The column of the cursor, or -1 where the cursor is in another row. */
   cursor: number;
+  /** It is the Current row. */
+  current: boolean;
   /** Shown on the cursor's cell, and on the one the mouse is over. */
   onFollow?: (row: Value[], column: number) => void;
 }) {
   const deleted = editing?.deleted(index);
   return (
-    <tr className={deleted ? 'del' : undefined}>
+    <tr className={deleted ? 'del' : undefined} aria-current={current || undefined}>
       <td className={from === 0 && to === columns.length - 1 ? 'rn sel' : 'rn'} data-r={index}>
         {index + 1}
       </td>
@@ -192,7 +195,7 @@ function CellInput({
 /** A new row, above the rows read: its cells are told by a target below zero. */
 function NewRow({ target, columns, editing }: { target: number; columns: GridColumn[]; editing: GridEditing }) {
   return (
-    <tr className="new">
+    <tr className="new" aria-current={editing.active?.target === target || undefined}>
       <td className="rn">+</td>
       {columns.map(({ numeric, uuid, picker }, at) => {
         const { value, changed } = editing.cell(target, at);
@@ -231,6 +234,8 @@ interface Props {
   /** Left out, the headers do not sort. `column` is its name. */
   onSort?: (column: string) => void;
   sorted?: { column: string; descending: boolean };
+  /** What the rows are narrowed and ordered by. When it changes, the place of a row means another one: nothing stays selected. */
+  query?: string;
   /** Follow the foreign key of a column (by its index), from a row. */
   onFollow?: (row: Value[], column: number) => void;
   /** It changes whenever what `rowAt` answers does, so that the rows in view are drawn again. */
@@ -243,10 +248,16 @@ interface Props {
  * Rows in a table, of which only those in view are drawn: a large table scrolls as smoothly as a small one.
  * It is the one grid of Console results and of tables.
  */
-export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, version, onFollow, editing }: Props) {
+export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, editing }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: GUESSED_HEIGHT });
   const [selection, setSelection] = useState<Selection>();
+  const [selectedIn, setSelectedIn] = useState(query);
+  // While drawing, not in an effect: the cursor must not be held to the new rows first, and so be told to `onActivate`.
+  if (selectedIn !== query) {
+    setSelectedIn(query);
+    setSelection(undefined);
+  }
   const [panel, setPanel] = useState(false);
   /** The cursor was put by the mouse. */
   const byMouse = useRef(false);
@@ -286,6 +297,9 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     selection && live ? { anchor: held(selection.anchor), cursor: held(selection.cursor) } : undefined;
   const range = active && selectedRange(active);
   const cursor = active?.cursor;
+  /** A new row has no place in the selection: while one is acted on, it is the Current row. */
+  const target = editing?.active?.target;
+  const onNewRow = target !== undefined && target < 0 && -target <= editing!.added;
 
   /** Scrolls the rows so that the cursor's row shows; its column is brought in once its cell is drawn. */
   const reveal = (row: number) => {
@@ -316,7 +330,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const onActivate = editing?.onActivate;
   useEffect(() => {
     if (cursor && onActivate) onActivate(cursor.row, cursor.col);
-  }, [cursor?.row, cursor?.col, onActivate]);
+    // `selection` too: a click on the cursor's cell comes back to it from a new row.
+  }, [selection, cursor?.row, cursor?.col, onActivate]);
 
   const pick = (next: Selection) => {
     setSelection(next);
@@ -383,6 +398,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     const clicked = found.col === undefined ? undefined : rowAt(found.row);
     if ((event.ctrlKey || event.metaKey) && clicked && found.col !== undefined && columns[found.col]?.follows && clicked[found.col] !== null) {
       event.preventDefault();
+      const cell = { row: found.row, col: found.col };
+      setSelection({ anchor: cell, cursor: cell });
       onFollow?.(clicked, found.col);
       return;
     }
@@ -424,6 +441,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         from={inside ? range.fromCol : -1}
         to={inside ? range.toCol : -1}
         cursor={cursor?.row === at ? cursor.col : -1}
+        current={cursor?.row === at && !onNewRow}
         editing={editing}
         onFollow={onFollow && follow}
       />,
