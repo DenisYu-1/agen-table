@@ -1,7 +1,7 @@
 import type { ConnectionRef, PlanNode, RunOutcome } from '@agentable/shared';
 import { useState } from 'react';
 import type { FetchJson } from '../api.ts';
-import { DataGrid } from './DataGrid.tsx';
+import { DataGrid, type ColumnWidths } from './DataGrid.tsx';
 import { ExportButton } from './ExportButton.tsx';
 import { PlanTree } from './PlanTree.tsx';
 
@@ -70,6 +70,8 @@ export function ResultPane(props: Props) {
   // Each time something is sent, this starts afresh.
   const [tab, setTab] = useState<(typeof TABS)[number]>(explained ? 'Plan' : 'Result');
   const [picked, setPicked] = useState<number>();
+  /** The columns the user sized, by statement. */
+  const [widths, setWidths] = useState<Record<number, ColumnWidths>>({});
   const shown = picked ?? firstShown(outcomes ?? []);
   const outcome = outcomes?.[shown];
   const last = shown === (outcomes?.length ?? 0) - 1;
@@ -162,6 +164,8 @@ export function ResultPane(props: Props) {
             columns={outcome.columns}
             rowCount={outcome.rows.length}
             rowAt={(at) => outcome.rows[at]}
+            widths={widths[shown]}
+            onWidths={(next) => setWidths((now) => ({ ...now, [shown]: next }))}
           />
         )}
         {tab === 'Result' && error === undefined && outcome && 'rows' in outcome && outcome.more && (

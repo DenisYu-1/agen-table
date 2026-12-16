@@ -11,6 +11,7 @@ import {
   type ClipboardEvent,
   type KeyboardEvent,
   type MouseEvent,
+  type PointerEvent,
 } from 'react';
 import { fromPickerValue, insertOf, isNewRow, newRow, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
 import { copied, moveSelection, pasted, selectedRange, toTsv, valueView, type Selection } from '../gridModel.ts';
@@ -28,6 +29,34 @@ const HEADER_HEIGHT = 28;
 const OVERSCAN = 8;
 /** Before the view has been measured. */
 const GUESSED_HEIGHT = 600;
+/** A column is not dragged narrower than this, in pixels. */
+const MIN_WIDTH = 40;
+/** For a column that came after the widths were set. */
+const NEW_WIDTH = 160;
+
+/** Columns the user sized, by `widthKeys`. Once there is one, every column keeps its width. */
+export type ColumnWidths = Record<string, number>;
+
+/** A column's name; two columns may have one, and then the later ones are numbered. */
+function widthKeys(columns: GridColumn[]): string[] {
+  const seen = new Map<string, number>();
+  return columns.map(({ name }) => {
+    const before = seen.get(name) ?? 0;
+    seen.set(name, before + 1);
+    return before ? `${name}\n${before}` : name;
+  });
+}
+
+/** How wide a cell has to be to show all it holds, its own buttons and the resize handle aside. */
+function contentWidth(cell: HTMLElement): number {
+  const range = document.createRange();
+  range.selectNodeContents(cell);
+  const extra = cell.querySelector(':scope > .colsize, :scope > .fk-go');
+  if (extra) range.setEndBefore(extra);
+  const { paddingLeft, paddingRight } = getComputedStyle(cell);
+  // And the border.
+  return Math.ceil(range.getBoundingClientRect().width + parseFloat(paddingLeft) + parseFloat(paddingRight)) + 1;
+}
 
 export interface GridColumn {
   name: string;
@@ -264,13 +293,16 @@ interface Props {
   version?: unknown;
   /** Left out, the cells cannot be changed. */
   editing?: GridEditing;
+  /** Left out, each column is as wide as what it shows. */
+  widths?: ColumnWidths;
+  onWidths: (widths: ColumnWidths) => void;
 }
 
 /**
  * Rows in a table, of which only those in view are drawn: a large table scrolls as smoothly as a small one.
  * It is the one grid of Console results and of tables.
  */
-export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, conditionOf, onFilter, editing }: Props) {
+export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, conditionOf, onFilter, editing, widths, onWidths }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: GUESSED_HEIGHT });
   const [selection, setSelection] = useState<Selection>();
@@ -589,6 +621,35 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     added.push(<NewRow key={`new${at}`} target={newRow(at)} columns={columns} editing={editing} />);
   }
   const span = columns.length + 1;
+
+  const keys = widthKeys(columns);
+  const sized = widths && keys.map((key) => widths[key] ?? NEW_WIDTH);
+  /** The row numbers, which the user does not size: room for the last one. */
+  const numbers = `calc(${Math.max(2, String(rowCount).length)}ch + 17px)`;
+  /** Every column as wide as it is now: what a first resize starts from. */
+  const measured = (): ColumnWidths => {
+    const headers = scroller.current!.querySelectorAll<HTMLElement>('thead th:not(.rn)');
+    return Object.fromEntries(keys.map((key, at) => [key, headers[at]!.getBoundingClientRect().width]));
+  };
+  const drag = useRef<{ x: number; key: string; from: ColumnWidths; moved: boolean }>(undefined);
+  const startResize = (event: PointerEvent<HTMLElement>, key: string) => {
+    if (event.button !== 0) return;
+    // No text is selected by the drag.
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { x: event.clientX, key, from: measured(), moved: false };
+  };
+  const resize = (event: PointerEvent) => {
+    const now = drag.current;
+    if (!now || (!now.moved && event.clientX === now.x)) return;
+    now.moved = true;
+    onWidths({ ...now.from, [now.key]: Math.max(MIN_WIDTH, now.from[now.key]! + event.clientX - now.x) });
+  };
+  const fit = (key: string, at: number) => {
+    // The header is the first; a row that only keeps the place of others has no such cell.
+    const cells = scroller.current!.querySelectorAll<HTMLElement>(`tr > :nth-child(${at + 2})`);
+    onWidths({ ...measured(), [key]: Math.max(MIN_WIDTH, ...Array.from(cells, contentWidth)) });
+  };
   const menuTarget = menu && canChange(menu.cell) ? menu.cell : undefined;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -601,7 +662,20 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         onCopy={onCopy}
         onPaste={onPaste}
       >
-        <table className="dg" aria-label={label} aria-rowcount={rowCount}>
+        <table
+          className={sized ? 'dg sized' : 'dg'}
+          style={sized && { width: `calc(${sized.reduce((sum, width) => sum + width, 0)}px + ${numbers})` }}
+          aria-label={label}
+          aria-rowcount={rowCount}
+        >
+          {sized && (
+            <colgroup>
+              <col style={{ width: numbers }} />
+              {sized.map((width, at) => (
+                <col key={at} style={{ width }} />
+              ))}
+            </colgroup>
+          )}
           <thead>
             <tr>
               <th className="rn" aria-label="Row" />
@@ -632,6 +706,15 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                         {type && <span className="ty">{type}</span>}
                       </>
                     )}
+                    {/* For the mouse only: a screen reader is not told of it. */}
+                    <span
+                      className="colsize"
+                      aria-hidden
+                      onPointerDown={(event) => startResize(event, keys[at]!)}
+                      onPointerMove={resize}
+                      onLostPointerCapture={() => (drag.current = undefined)}
+                      onDoubleClick={() => fit(keys[at]!, at)}
+                    />
                   </th>
                 );
               })}

@@ -117,6 +117,26 @@ test("a Table tab's filter is back after a reload", async ({ page, host }) => {
   await expect(cell(page, 'customers', 0, 1)).toHaveText('Boris Novak');
 });
 
+test("a Table tab's column widths are back after a reload", async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'customers').dblclick();
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Ada Park');
+  const header = grid(page, 'customers').getByRole('columnheader', { name: /^name/ });
+  const width = async () => Math.round((await header.boundingBox())!.width);
+  const before = await width();
+  const edge = (await header.locator('.colsize').boundingBox())!;
+  const kept = page.waitForResponse((response) => response.url().includes(API_PATHS.tabStates) && response.request().method() === 'PUT');
+  await page.mouse.move(edge.x + edge.width / 2, edge.y + edge.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(edge.x + edge.width / 2 + 60, edge.y + edge.height / 2);
+  await page.mouse.up();
+  await kept;
+  await page.reload();
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Ada Park');
+  expect(await width()).toBe(before + 60);
+});
+
 test('a Table tab with pending changes reports them and asks before the host closes it', async ({ page, host }) => {
   await open(page, host.url, host);
   await connectSample(page);
