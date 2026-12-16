@@ -177,8 +177,8 @@ for (const [name, replace] of Object.entries(REPLACE)) {
 test('a schema change asks before it reads the rows again under changes', async ({ page, server, databases }) => {
   await open(page, server, databases);
   await edit(page);
-  await item(page, TABLE).click();
-  await page.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'Edit', exact: true }).click();
+  await item(page, TABLE).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Modify table…' }).click();
   const form = page.getByRole('dialog', { name: `Edit columns of ${TABLE}` });
   await form.getByRole('button', { name: 'Add column' }).click();
   await form.getByRole('textbox', { name: 'Name of new column 3' }).fill('extra');
