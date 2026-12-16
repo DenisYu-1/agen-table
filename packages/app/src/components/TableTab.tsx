@@ -24,7 +24,7 @@ import {
   pickerOf,
   type PendingJson,
 } from '../gridEdits.ts';
-import { DataGrid, type GridColumn } from './DataGrid.tsx';
+import { DataGrid, type ColumnWidths, type GridColumn } from './DataGrid.tsx';
 import { GridEditBar } from './GridEditBar.tsx';
 import { ReviewDialog } from './ReviewDialog.tsx';
 import { useGridEditing } from './useGridEditing.ts';
@@ -98,6 +98,8 @@ export interface TableTabState {
   where: string;
   orderBy: string;
   pending?: PendingJson;
+  /** The columns the user sized. */
+  widths?: ColumnWidths;
 }
 
 /** What a Table tab tells an Agent of itself: the table, what narrows its rows, and the Connection. */
@@ -145,6 +147,7 @@ export function TableTab(props: Props) {
   const [version, setVersion] = useState(0);
   const [editable, setEditable] = useState<GridEditable>();
   const [reviewing, setReviewing] = useState(false);
+  const [widths, setWidths] = useState(kept?.widths);
 
   /** The rows read, by page. */
   const pages = useRef(new Map<number, Value[][]>());
@@ -328,8 +331,8 @@ export function TableTab(props: Props) {
   const { pending } = edits;
   useEffect(() => {
     const changed = pendingCount(pending) > 0;
-    onState?.({ ...applied, ...(changed && { pending: pendingToJson(pending) }) });
-  }, [onState, applied, pending]);
+    onState?.({ ...applied, ...(changed && { pending: pendingToJson(pending) }), ...(widths && { widths }) });
+  }, [onState, applied, pending, widths]);
   /** The host asked to close the tab, and waits for the answer. */
   const [closing, setClosing] = useState<(agreed: boolean) => void>();
   const revertAll = useRef(edits.revertAll);
@@ -491,6 +494,8 @@ export function TableTab(props: Props) {
         onFilter={filterBy}
         version={version}
         editing={edits.editing}
+        widths={widths}
+        onWidths={setWidths}
       />}
       {!lost && <div className="flex h-7 flex-none items-center gap-3 border-t border-divider px-2">
         <span role="status" aria-label="Row count" className="help">

@@ -313,6 +313,12 @@
 .agentable .dg th { position: sticky; top: 0; z-index: 1; background: var(--color-neutral-100); padding: 4px 10px; font-weight: 600; }
 .agentable.dark .dg th, .agentable.dark .dg td.rn { background: var(--color-neutral-200); }
 .agentable .dg .num { text-align: right; }
+/* Sized by the user: the widths are the columns', whatever is in them. */
+.agentable .dg.sized { table-layout: fixed; }
+.agentable .dg.sized th, .agentable .dg.sized td { max-width: none; }
+.agentable .dg.sized .cellinput { min-width: 0; }
+.agentable .dg .colsize { position: absolute; top: 0; right: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; }
+.agentable .dg .colsize:hover, .agentable .dg .colsize:active { background: var(--color-accent); }
 /* The Current row. First, so that what marks a single cell shows over it. */
 .agentable .dg [aria-current] td { background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
 .agentable .dg td.rn { text-align: right; padding: 0 8px; color: var(--color-neutral-600); background: var(--color-neutral-100); }
