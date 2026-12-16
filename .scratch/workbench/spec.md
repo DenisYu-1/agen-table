@@ -2,6 +2,8 @@ Status: ready-for-agent
 
 # Workbench: explorer, Console, history, saved queries
 
+> Amended 2026-12-16: the explorer has no details pane (the standalone app's and the embedded `Explorer`'s), and Table tabs have no DDL button or `onShowInExplorer`. Columns are edited from **Modify table…** in a table's context menu; DDL is had by **Copy DDL** (tables only). Stories that say otherwise are superseded.
+
 Design board: "Workbench · console, grid, assistant". Needs: connections.
 
 ## Problem Statement

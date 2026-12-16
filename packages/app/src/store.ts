@@ -1,7 +1,6 @@
 /**
  * The one client store an Embedding host creates and hands to the Explorer, each Table tab and each Console,
- * wherever it mounts them. Through it they share the Connections that were read, a table to reveal in the
- * Explorer, and what each tab holds, which is kept on the server by session key and tab id.
+ * wherever it mounts them. Through it they share the Connections that were read, and what each tab holds, which is kept on the server by session key and tab id.
  */
 import { API_PATHS, type ConnectionList, type TabStates, type TransactionState } from '@agentable/shared';
 import { errorText, type FetchJson } from './api.ts';
@@ -16,13 +15,6 @@ type Listener = () => void;
 export interface Guard {
   /** Asks the user, and answers whether what is unsaved may go. */
   confirm: () => Promise<boolean>;
-}
-
-/** A table the Explorer is to select. */
-export interface Reveal {
-  connectionId: string;
-  schema: string;
-  table: string;
 }
 
 /** Saved this long after the last change. */
@@ -60,7 +52,6 @@ export class AgentableStore {
   private unsaved = new Map<string, string>();
   private guards = new Map<string, Guard>();
   private consoles = new Map<string, { id: string; used: boolean; transaction?: TransactionState }>();
-  private revealListeners = new Set<(reveal: Reveal) => void>();
   /** Counts the schema changes made through any part: open tables read their structure and rows again. */
   schemaVersion = 0;
   /** Counts the times the Connections were changed through the Connections dialog: the Explorer reads them again. */
@@ -298,17 +289,6 @@ export class AgentableStore {
   private closeConsole(id: string) {
     const path = `${API_PATHS.consoles}?${new URLSearchParams({ console: id })}`;
     this.fetchJson(path, { method: 'DELETE' }).catch(() => {});
-  }
-
-  /** @internal Asks the Explorer to select a table. */
-  reveal(reveal: Reveal) {
-    for (const listener of this.revealListeners) listener(reveal);
-  }
-
-  /** @internal */
-  onReveal(listener: (reveal: Reveal) => void) {
-    this.revealListeners.add(listener);
-    return () => void this.revealListeners.delete(listener);
   }
 
   /** @internal Connections were saved or removed: every part reads them again. */

@@ -1,4 +1,4 @@
-/** The indexes part of Table details' Edit form. It holds no state: the form owns the rows and the SQL preview. */
+/** The indexes part of the Edit columns dialog. It holds no state: the form owns the rows and the SQL preview. */
 import { useState } from 'react';
 import { indexRowChanges, type IndexDraft, type IndexRow } from '@agentable/shared/indexChanges';
 

@@ -1,6 +1,5 @@
 import {
   safetyOf,
-  type DdlObject,
   type ObjectKind,
   type SchemaObjects,
   type TableStructure,
@@ -27,12 +26,8 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
-import type { FetchJson } from '../api.ts';
-import { ENGINE_INFO } from '../engines.ts';
 import { listingOf, nodeId, objectKinds, type Explorer, type Wanted } from '../explorer.ts';
 import type { Item } from '../home.ts';
-import { DetailsPanel, type About } from './DetailsPanel.tsx';
-import { TIER_NAMES } from './Safety.tsx';
 
 /** Opens the rows of a table, of the Connection of the item. */
 export type OpenTable = (item: Item, schema: string, table: string) => void;
@@ -45,8 +40,6 @@ export interface Row {
   /** What is said faintly beside the label. */
   meta?: string;
   item: Item;
-  /** What the details panel says when it is selected. */
-  about: About;
   /** Left out, there is nothing to open. */
   open?: boolean;
   toggle?: () => void;
@@ -70,21 +63,6 @@ const where = ({ connection }: Item) =>
     ? (connection.file.split(/[/\\]/).at(-1) ?? connection.file)
     : `${connection.host}:${connection.port}`;
 
-/** What the details panel says of a Connection. */
-function aboutConnection({ connection }: Item, serverVersion?: string): About {
-  const { tier, readOnly } = safetyOf(connection);
-  return {
-    title: connection.name,
-    kind: ENGINE_INFO[connection.engine].name,
-    facts: [
-      connection.engine === 'sqlite' ? ['File', connection.file] : ['Host', `${connection.host}:${connection.port}`],
-      ['Tier', TIER_NAMES[tier]],
-      ['Writes', readOnly ? 'blocked' : 'allowed'],
-      ...(serverVersion === undefined ? [] : [['Server', serverVersion] as const]),
-    ],
-  };
-}
-
 /** An object with nothing under it. */
 interface Leaf {
   /** Tells it from the others in its folder. */
@@ -92,91 +70,67 @@ interface Leaf {
   icon: LucideIcon;
   label: string;
   meta?: string;
-  about: About;
 }
 
 const listOf = (names: string[]) => `(${names.join(', ')})`;
 
 /** The folders a schema may have beside `tables`, and the objects in each. */
 const SCHEMA_FOLDERS: {
-  [Kind in ObjectKind]: { label: string; leaves: (found: SchemaObjects[Kind], schema: string) => Leaf[] };
+  [Kind in ObjectKind]: { label: string; leaves: (found: SchemaObjects[Kind]) => Leaf[] };
 } = {
   views: {
     label: 'views',
-    leaves: (views, schema) =>
+    leaves: (views) =>
       views.map(({ name }) => ({
         id: [name],
         icon: Eye,
         label: name,
-        about: { title: name, kind: 'view', facts: [], ddl: { schema, object: { kind: 'view', name } } },
       })),
   },
   routines: {
     label: 'routines',
-    leaves: (routines, schema) =>
-      routines.map(({ name, kind, args, returns, language, security }) => {
+    leaves: (routines) =>
+      routines.map(({ name, kind, args, returns }) => {
         const signature = `(${args})${returns === undefined ? '' : ` → ${returns}`}`;
         return {
           id: [name, kind, args],
           icon: SquareFunction,
           label: name,
           meta: `${kind} ${signature}`,
-          about: {
-            title: name,
-            kind,
-            facts: [
-              ['Signature', signature],
-              ['Language', language],
-              ['Security', security],
-            ],
-            ddl: { schema, object: { kind, name, args } },
-          },
         };
       }),
   },
   events: {
     label: 'events',
-    leaves: (events, schema) =>
-      events.map(({ name, schedule, status }) => ({
+    leaves: (events) =>
+      events.map(({ name, schedule }) => ({
         id: [name],
         icon: Clock,
         label: name,
         meta: schedule,
-        about: {
-          title: name,
-          kind: 'event',
-          facts: [
-            ['Schedule', schedule],
-            ['Status', status],
-          ],
-          ddl: { schema, object: { kind: 'event', name } },
-        },
       })),
   },
   users: {
     label: 'users & grants',
-    leaves: (users, schema) =>
+    leaves: (users) =>
       users.map(({ name, grants }) => ({
         id: [name],
         icon: User,
         label: name,
         meta: grants,
-        about: { title: name, kind: 'user', facts: [[`Grants on ${schema}`, grants || 'none']] },
       })),
   },
 };
 
 /** The objects of one kind as leaves. */
-const leavesOf = <Kind extends ObjectKind>(kind: Kind, found: SchemaObjects[Kind], schema: string) =>
-  SCHEMA_FOLDERS[kind].leaves(found, schema);
+const leavesOf = <Kind extends ObjectKind>(kind: Kind, found: SchemaObjects[Kind]) =>
+  SCHEMA_FOLDERS[kind].leaves(found);
 
 /** A table's folders, in the order they show. `schema` is the table's own. */
-function tableFolders(structure: TableStructure, schema: string, table: string): { label: string; leaves: Leaf[] }[] {
+function tableFolders(structure: TableStructure, schema: string): { label: string; leaves: Leaf[] }[] {
   const { columns, keys, foreignKeys, indexes, checks, triggers } = structure;
   const primary = new Set(keys.find((key) => key.primary)?.columns);
   const referring = new Set(foreignKeys.flatMap((key) => key.columns));
-  /** What the table's DDL says of its parts. */
-  const ofTable = { schema, object: { kind: 'table', name: table } satisfies DdlObject, of: table };
   /** What another table, or its column, is called from here. */
   const named = (to: { schema: string; table: string }) =>
     to.schema === schema ? to.table : `${to.schema}.${to.table}`;
@@ -185,26 +139,8 @@ function tableFolders(structure: TableStructure, schema: string, table: string):
     return to.length === 1 ? `${named(references)}.${to[0]}` : `${named(references)} ${listOf(to)}`;
   };
   /** Names may repeat, so each is told apart by its place too. */
-  const leaves = <T extends { name: string }>(
-    found: T[],
-    icon: LucideIcon,
-    meta: (one: T) => string,
-    about: (one: T) => Omit<About, 'title'>,
-  ): Leaf[] =>
-    found.map((one, at) => ({
-      id: [one.name, String(at)],
-      icon,
-      label: one.name,
-      meta: meta(one),
-      about: { title: one.name, ...about(one) },
-    }));
-  /** What is said of a column's part in the keys. */
-  const keyOfColumn = (column: string) => {
-    if (primary.has(column)) return 'PRIMARY';
-    if (keys.some((key) => key.columns.includes(column))) return 'UNIQUE';
-    const referringTo = foreignKeys.find((key) => key.columns.includes(column));
-    return referringTo ? `→ ${target(referringTo)}` : '—';
-  };
+  const leaves = <T extends { name: string }>(found: T[], icon: LucideIcon, meta: (one: T) => string): Leaf[] =>
+    found.map((one, at) => ({ id: [one.name, String(at)], icon, label: one.name, meta: meta(one) }));
   return [
     {
       label: 'columns',
@@ -213,101 +149,27 @@ function tableFolders(structure: TableStructure, schema: string, table: string):
         icon: primary.has(name) ? KeyRound : referring.has(name) ? Link : RectangleHorizontal,
         label: name,
         meta: [type, nullable && 'null'].filter(Boolean).join(' · '),
-        about: {
-          title: `${table}.${name}`,
-          kind: 'column',
-          facts: [
-            ['Type', type || '—'],
-            ['Nullable', nullable ? 'yes' : 'no'],
-            ['Key', keyOfColumn(name)],
-          ],
-          ddl: ofTable,
-        },
       })),
     },
     {
       label: 'keys',
-      leaves: leaves(
-        keys,
-        KeyRound,
-        (key) => `${key.primary ? 'PRIMARY' : 'UNIQUE'} ${listOf(key.columns)}`,
-        (key) => ({
-          kind: key.primary ? 'primary key' : 'unique key',
-          facts: [
-            ['Table', table],
-            ['Columns', key.columns.join(', ')],
-          ],
-          ddl: ofTable,
-        }),
-      ),
+      leaves: leaves(keys, KeyRound, (key) => `${key.primary ? 'PRIMARY' : 'UNIQUE'} ${listOf(key.columns)}`),
     },
     {
       label: 'foreign keys',
-      leaves: leaves(
-        foreignKeys,
-        Link,
-        (key) => `${listOf(key.columns)} → ${target(key)}`,
-        (key) => ({
-          kind: 'foreign key',
-          facts: [
-            ['Columns', key.columns.join(', ')],
-            ['References', target(key)],
-            ['On delete', key.onDelete],
-            ['On update', key.onUpdate],
-          ],
-          ddl: ofTable,
-        }),
-      ),
+      leaves: leaves(foreignKeys, Link, (key) => `${listOf(key.columns)} → ${target(key)}`),
     },
     {
       label: 'indexes',
-      leaves: leaves(
-        indexes,
-        ListFilter,
-        ({ unique, method, columns }) => [unique && 'unique', method, listOf(columns)].filter(Boolean).join(' '),
-        ({ unique, method, columns }) => ({
-          kind: 'index',
-          facts: [
-            ['Table', table],
-            ['Columns', columns.join(', ')],
-            ...(method === undefined ? [] : [['Type', method] as const]),
-            ['Unique', unique ? 'yes' : 'no'],
-          ],
-          ddl: ofTable,
-        }),
-      ),
+      leaves: leaves(indexes, ListFilter, ({ unique, method, columns }) => [unique && 'unique', method, listOf(columns)].filter(Boolean).join(' ')),
     },
     {
       label: 'checks',
-      leaves: leaves(
-        checks,
-        SquareCheckBig,
-        ({ expression }) => expression,
-        ({ expression }) => ({
-          kind: 'check',
-          facts: [
-            ['Table', table],
-            ['Expression', expression],
-          ],
-          ddl: ofTable,
-        }),
-      ),
+      leaves: leaves(checks, SquareCheckBig, ({ expression }) => expression),
     },
     {
       label: 'triggers',
-      leaves: leaves(
-        triggers,
-        Zap,
-        ({ timing }) => timing,
-        ({ name, timing }) => ({
-          kind: 'trigger',
-          facts: [
-            ['Table', table],
-            ['Timing', timing],
-          ],
-          ddl: { schema, object: { kind: 'trigger', name, table } },
-        }),
-      ),
+      leaves: leaves(triggers, Zap, ({ timing }) => timing),
     },
   ];
 }
@@ -333,7 +195,6 @@ export function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note
       label: connection.name,
       meta: attempt?.connecting ? 'connecting…' : where(item),
       item,
-      about: aboutConnection(item, live?.serverVersion),
       open,
       toggle: () => {
         if (live && filtering) return;
@@ -360,7 +221,7 @@ export function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note
       /** What the filter keeps of a kind of object that is not a table. */
       const kept = (kind: ReturnType<typeof objectKinds>[number]) => {
         const objects = listingOf(live, kind, name)?.value;
-        const all = objects?.length ? leavesOf(kind, objects, name) : [];
+        const all = objects?.length ? leavesOf(kind, objects) : [];
         return filtering ? all.filter(({ label }) => label.toLowerCase().includes(needle)) : all;
       };
       // A filter leaves out the schemas without a match.
@@ -375,14 +236,6 @@ export function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note
         label: name,
         meta: schema.isDefault ? 'default' : undefined,
         item,
-        about: {
-          title: name,
-          kind: 'schema',
-          facts: [
-            ['Connection', connection.name],
-            ...(tables?.value ? [['Tables', String(tables.value.length)] as const] : []),
-          ],
-        },
         open: expanded,
         toggle: () => {
           if (!filtering) setNodeOpen(key, schemaId, !expanded, under);
@@ -394,7 +247,7 @@ export function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note
       const branch = (
         level: number,
         path: string[],
-        row: Pick<Row, 'icon' | 'label' | 'meta' | 'about'>,
+        row: Pick<Row, 'icon' | 'label' | 'meta'>,
         byDefault: boolean,
         again?: Wanted[],
         held = false,
@@ -407,27 +260,20 @@ export function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note
         rows.push({ ...row, id: branchId, level, item, open: unfolded, toggle });
         return unfolded;
       };
-      const leaf = (level: number, path: string[], { icon, label, meta, about }: Leaf, table?: Row['table']) =>
+      const leaf = (level: number, path: string[], { icon, label, meta }: Leaf, table?: Row['table']) =>
         rows.push({
           id: nodeId(key, name, ...path),
           level,
           icon,
           label,
           meta,
-          about,
           item,
           ...(table && { table, ...(onOpenTable && { activate: () => onOpenTable(item, table.schema, table.name) }) }),
         });
-      /** A folder is detailed too: the panel must not go away, and move the rows, while one is clicked. */
       const folder = (label: string, count?: number) => ({
         icon: Folder,
         label,
         meta: count === undefined ? 'not listed' : String(count),
-        about: {
-          title: label,
-          kind: 'folder',
-          facts: [['Objects', count === undefined ? 'not listed' : String(count)] as const],
-        },
       });
 
       if (tables?.error) note(3, schemaId, tables.error, 'error');
@@ -437,15 +283,7 @@ export function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note
         for (const table of found) {
           const path = ['tables', table.name];
           const wanted: Wanted = ['table', name, table.name];
-          const about: About = {
-            title: table.name,
-            kind: 'table',
-            facts: [],
-            counted: { schema: name, table: table.name },
-            engine: item.connection.engine,
-            ddl: { schema: name, object: { kind: 'table', name: table.name } },
-          };
-          const unfolded = branch(4, path, { icon: Table, label: table.name, about }, false, [wanted]);
+          const unfolded = branch(4, path, { icon: Table, label: table.name }, false, [wanted]);
           const tableRow = rows.at(-1) as Row;
           tableRow.table = { schema: name, name: table.name };
           if (onOpenTable) tableRow.activate = () => onOpenTable(item, name, table.name);
@@ -455,7 +293,7 @@ export function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note
           if (structure?.error) note(5, tableId, structure.error, 'error');
           else if (!structure?.value) note(5, tableId, 'Reading…', 'loading');
           if (!structure?.value) continue;
-          for (const { label, leaves } of tableFolders(structure.value, name, table.name)) {
+          for (const { label, leaves } of tableFolders(structure.value, name)) {
             const inside = [...path, label];
             if (!leaves.length || !branch(5, inside, folder(label, leaves.length), label === 'columns')) continue;
             for (const one of leaves) leaf(6, [...inside, ...one.id], one, { schema: name, name: table.name });
@@ -486,26 +324,17 @@ export function rowsOf(explorer: Explorer, onOpenTable?: OpenTable): (Row | Note
   return rows;
 }
 
-
-/** The Connections and what is in them, as the design's tree, filtered above and detailed below. */
+/** The Connections and what is in them, as the design's tree, filtered above. */
 export function ExplorerTree({
   explorer,
-  fetchJson,
   onOpenTable,
-  onSchemaChanged,
   onRowMenu,
-  modify,
 }: {
   explorer: Explorer;
-  fetchJson: FetchJson;
   /** Double-clicking a table opens its rows. */
   onOpenTable?: OpenTable;
-  /** A table's structure was changed from its details. */
-  onSchemaChanged?: () => void;
   /** A row's context menu is asked for, at a place in the window. */
   onRowMenu?: (row: Row, at: { x: number; y: number }) => void;
-  /** The row whose details are to start editing its table, when it is selected. */
-  modify?: string;
 }) {
   const { selected, select, connected, attempts, connect, disconnect, filter, setFilter } = explorer;
   const rows = rowsOf(explorer, onOpenTable);
@@ -514,7 +343,6 @@ export function ExplorerTree({
   const [reached, setReached] = useState<string>();
   const tabbed = [reached, selected].find((id) => objects.some((row) => row.id === id)) ?? objects[0]?.id;
   const elements = useRef(new Map<string, HTMLElement>());
-  const detailed = objects.find((row) => row.id === selected);
   const { toFocus, focused } = explorer;
   useEffect(() => {
     const element = toFocus === undefined ? undefined : elements.current.get(toFocus);
@@ -639,17 +467,6 @@ export function ExplorerTree({
         </label>
       </div>
       {tree}
-      {detailed && (
-        <DetailsPanel
-          // Another object's answers are not this one's.
-          key={detailed.id}
-          fetchJson={fetchJson}
-          live={connected[detailed.item.key]}
-          about={detailed.about}
-          onSchemaChanged={onSchemaChanged}
-          edit={modify === detailed.id}
-        />
-      )}
     </>
   );
 }

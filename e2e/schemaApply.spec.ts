@@ -16,6 +16,11 @@ test.afterAll(async ({ databases }) => {
   for (const engine of ENGINES) await databases.query(engine, `DROP TABLE IF EXISTS ${TABLE}`);
 });
 
+async function modifyTable(page: Page) {
+  await item(page, TABLE).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Modify table…' }).click();
+}
+
 async function connect(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases, change: object = {}) {
   const saved = await page.request.post(server.origin + API_PATHS.connections, {
     headers: { [TOKEN_HEADER]: server.token },
@@ -31,8 +36,7 @@ async function connect(page: Page, server: TestServer, engine: Engine, databases
 }
 
 async function addColumn(page: Page) {
-  await item(page, TABLE).click();
-  await page.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'Edit', exact: true }).click();
+  await modifyTable(page);
   const form = page.getByRole('dialog', { name: `Edit columns of ${TABLE}` });
   await form.getByRole('button', { name: 'Add column' }).click();
   await form.getByRole('textbox', { name: 'Name of new column 2' }).fill('extra');
@@ -41,7 +45,7 @@ async function addColumn(page: Page) {
 }
 
 for (const engine of ENGINES) {
-  test(`${NAMES[engine]}: apply a new column, and see it in the table and the details`, async ({ page, server, databases }) => {
+  test(`${NAMES[engine]}: apply a new column, and see it in the table`, async ({ page, server, databases }) => {
     await databases.query(engine, `DROP TABLE IF EXISTS ${TABLE}`);
     await databases.query(engine, `CREATE TABLE ${TABLE} (id INTEGER NOT NULL)`);
     await connect(page, server, engine, databases);
@@ -50,7 +54,6 @@ for (const engine of ENGINES) {
     const form = await addColumn(page);
     await form.getByRole('button', { name: 'Apply' }).click();
     await expect(form).toBeHidden();
-    await expect(page.getByRole('region', { name: 'Details' })).toContainText('Columns2');
     await expect(page.getByRole('table', { name: `Rows of ${TABLE}` }).getByRole('columnheader', { name: /extra/ })).toBeVisible();
   });
 
@@ -73,8 +76,7 @@ for (const engine of ENGINES) {
     await databases.query(engine, `DROP TABLE IF EXISTS ${TABLE}`);
     await databases.query(engine, `CREATE TABLE ${TABLE} (id INTEGER NOT NULL, note VARCHAR(20) NULL)`);
     await connect(page, server, engine, databases);
-    await item(page, TABLE).click();
-    await page.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'Edit', exact: true }).click();
+    await modifyTable(page);
     const form = page.getByRole('dialog', { name: `Edit columns of ${TABLE}` });
     await form.getByRole('button', { name: 'Remove note' }).click();
     await expect(form.getByRole('list', { name: 'Impact' })).toContainText('Dropping note deletes its values');
@@ -85,6 +87,7 @@ for (const engine of ENGINES) {
     await form.getByRole('button', { name: 'Apply' }).click();
     await loss.getByRole('button', { name: 'Apply and lose data' }).click();
     await expect(form).toBeHidden();
-    await expect(page.getByRole('region', { name: 'Details' })).toContainText('Columns1');
+    await modifyTable(page);
+    await expect(form.getByRole('list', { name: 'Columns' }).getByRole('listitem')).toHaveCount(1);
   });
 }

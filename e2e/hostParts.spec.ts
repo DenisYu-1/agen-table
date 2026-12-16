@@ -176,7 +176,7 @@ test("a Console's SQL is back after a reload, and it runs", async ({ page, host 
   await expect(tabBox(page).getByRole('table', { name: 'Result' })).toContainText('Fountain pen');
 });
 
-test("a Table tab's DDL selects its table in the Explorer, and Ask agent hands the host what is looked at", async ({
+test("Ask agent hands the host what is looked at, and Modify table opens from the Explorer", async ({
   page,
   host,
 }) => {
@@ -190,11 +190,9 @@ test("a Table tab's DDL selects its table in the Explorer, and Ask agent hands t
     `ask Table main.orders on the database connection "Sample shop" (sqlite), filtered by WHERE status = 'paid'`,
   );
 
-  await node(page, 'Sample shop').click();
-  await tabBox(page).getByRole('button', { name: 'DDL' }).click();
-  await expect(heard(page)).toContainText('explorer main.orders');
-  await expect(node(page, 'orders')).toHaveAttribute('aria-selected', 'true');
-  await expect(explorer(page).getByRole('region', { name: 'DDL' })).toContainText('CREATE TABLE');
+  await node(page, 'orders').click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Modify table…' }).click();
+  await expect(page.getByRole('dialog', { name: 'Edit columns of orders' })).toBeVisible();
 });
 
 test("the context menu paints a Connection with its color", async ({ page, host }) => {

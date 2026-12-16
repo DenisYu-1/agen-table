@@ -85,8 +85,6 @@ interface Props {
   onState?: (state: TableTabState) => void;
   /** Hands what is looked at to an Agent: the button shows only when this is given. */
   onAskAgent?: (text: string) => void;
-  /** Selects the table in the explorer: the DDL button shows only when this is given. */
-  onShowInExplorer?: () => void;
   /** Takes the way to ask before the pending changes go; answers how to give it back. */
   onGuard?: (confirm: () => Promise<boolean>) => () => void;
   /** The tab connected its Connection again: the host reads what is connected. */
@@ -115,7 +113,7 @@ function askText(item: Item, schema: string, table: string, { where, orderBy }: 
 /** A table's rows in a grid, with the WHERE and ORDER BY that narrow and order them. */
 export function TableTab(props: Props) {
   const { fetchJson, tab, item, shown, onOpenTable, reloadKey, onPending, initial, onState } = props;
-  const { onAskAgent, onShowInExplorer, onGuard, onReconnected } = props;
+  const { onAskAgent, onGuard, onReconnected } = props;
   const { connection: ref, schema, table } = tab;
   const engine = item?.connection.engine;
   const kept = useRef(initial).current;
@@ -451,11 +449,6 @@ export function TableTab(props: Props) {
         <button type="button" className="btn btn-sm" onClick={() => reapply(applied)} disabled={loading}>
           <RefreshCw size={12} strokeWidth={1.5} aria-hidden /> Reload
         </button>
-        {onShowInExplorer && (
-          <button type="button" className="btn btn-sm" onClick={onShowInExplorer} title="Select the table in the explorer">
-            DDL
-          </button>
-        )}
         {onAskAgent && (
           <button
             type="button"
