@@ -10,6 +10,10 @@ An all-in-one application for working with databases, also usable as a part of a
 A saved definition of one database (engine, where it is, how to sign in). It never contains the password itself.
 _Avoid_: Data source, datasource, server, profile
 
+**System tunnel**:
+An SSH tunnel made by running the computer's own `ssh` program, so the user's `~/.ssh/config`, bastion hosts and hardware keys apply as in their terminal. The alternative is the built-in tunnel, where Agentable signs in itself.
+_Avoid_: ssh mode, native ssh
+
 **Engine**:
 The kind of database a Connection points at: MySQL, MariaDB, PostgreSQL or SQLite.
 _Avoid_: Database type, vendor
@@ -68,6 +72,10 @@ _Avoid_: Snippet, bookmark
 **Grid**:
 The table of rows that shows a table's rows or a Console's result. In a table it can be edited; in a Console it is read only.
 _Avoid_: Data table, spreadsheet
+
+**Current row**:
+The row of a Grid that holds the cursor. All of it is highlighted, but only the selected cells are copied or changed.
+_Avoid_: Selected row, active row
 
 **UUID column**:
 A `BINARY(16)` column. The Grid shows its bytes as a UUID in the usual dashed form, in plain byte order.

@@ -138,6 +138,29 @@ test('a Table tab with pending changes reports them and asks before the host clo
   await expect(grid(page, 'products')).toHaveCount(0);
 });
 
+test("a Table tab keeps pending changes over a reload, and asks before the host's new filter drops them", async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'customers').dblclick();
+  await cell(page, 'customers', 0, 1).dblclick();
+  await tabBox(page).getByRole('textbox', { name: 'Edit cell' }).fill('Ada Edited');
+  const kept = page.waitForResponse((response) => response.url().includes(API_PATHS.tabStates) && response.request().method() === 'PUT');
+  await tabBox(page).getByRole('textbox', { name: 'Edit cell' }).press('Enter');
+  await kept;
+  await page.reload();
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Ada Edited');
+  const ask = page.getByRole('dialog', { name: 'Discard 1 pending change?' });
+  await expect(ask).toHaveCount(0);
+
+  // The change is of a row's place: on the rows of another filter it would show on another customer.
+  await page.getByRole('button', { name: 'Narrow to Zagreb' }).click();
+  await ask.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Ada Edited');
+  await tabBox(page).getByRole('button', { name: 'Apply', exact: true }).click();
+  await ask.getByRole('button', { name: 'Discard' }).click();
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Boris Novak');
+});
+
 test("a Console's SQL is back after a reload, and it runs", async ({ page, host }) => {
   await open(page, host.url, host);
   await connectSample(page);

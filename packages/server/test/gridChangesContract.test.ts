@@ -182,6 +182,22 @@ describe('the Driver contract: changing rows from the grid', () => {
       expect((await edit('Items', [{ kind: 'delete', key: { id: '40' }, original }])).applied).toBe(true);
     });
 
+    const asText: [type: string, value: string][] =
+      engine === 'postgresql'
+        ? [['json', '{"a" :1}'], ['xml', '<a/>'], ['point', '(1,2)'], ['box', '(1,1),(0,0)'], ['circle', '<(0,0),1>'], ['path', '((0,0),(1,1))'], ['point[]', '{"(1,2)"}']]
+        : engine === 'mysql'
+          ? [['JSON', '{"a": 1}'], ['DATE', '0000-00-00'], ['DATETIME', '0000-00-00 00:00:00']]
+          : [];
+    it.each(asText)('matches an original %s, which has no equality that tells it from others', async (type, value) => {
+      await sql('DROP TABLE IF EXISTS odd');
+      await sql(`CREATE TABLE odd (id INTEGER PRIMARY KEY, v ${type})`);
+      // MySQL stores a zero date only where it is told to let faults pass.
+      await sql(`INSERT ${engine === 'mysql' ? 'IGNORE ' : ''}INTO odd VALUES (1, '${value}')`);
+      const result = await edit('odd', [{ kind: 'update', key: { id: '1' }, original: { v: value }, set: { v: null } }]);
+      expect(result.failure).toBeUndefined();
+      expect(await rows('SELECT v FROM odd')).toEqual([[null]]);
+    });
+
     it('says a row vanished, and applies nothing', async () => {
       const result = await edit('pairs', [
         { kind: 'insert', values: { a: '9', b: 'z', v: 'new' } },

@@ -132,14 +132,65 @@ test("the policy blocks nothing of the app's own", async ({ page }) => {
   expect(complaints).toEqual([]);
 });
 
-test('grants the page no permissions', async ({ page }) => {
-  const states = await page.evaluate(async () => ({
-    asked: await Notification.requestPermission(),
-    location: (await navigator.permissions.query({ name: 'geolocation' })).state,
-    // Asked of the permission, not of the device: a CI machine has no camera.
-    camera: (await navigator.permissions.query({ name: 'camera' as PermissionName })).state,
-  }));
-  expect(states).toEqual({ asked: 'denied', location: 'denied', camera: 'denied' });
+test("grants the clipboard to the app's own page, and nothing else", async ({ desktop, page }) => {
+  const states = await page.evaluate(async () => {
+    const stateOf = async (name: string) => (await navigator.permissions.query({ name: name as PermissionName })).state;
+    return {
+      read: await stateOf('clipboard-read'),
+      write: await stateOf('clipboard-write'),
+      asked: await Notification.requestPermission(),
+      location: await stateOf('geolocation'),
+      // Asked of the permission, not of the device: a CI machine has no camera.
+      camera: await stateOf('camera'),
+    };
+  });
+  expect(states).toEqual({ read: 'granted', write: 'granted', asked: 'denied', location: 'denied', camera: 'denied' });
+
+  // Another Origin in the same session gets none of it.
+  const elsewhere = createServer((_req, res) => res.end('elsewhere'));
+  elsewhere.listen(0, '127.0.0.1');
+  await once(elsewhere, 'listening');
+  const there = await desktop.evaluate(async ({ BrowserWindow }, url) => {
+    const window = new BrowserWindow({ show: false });
+    await window.loadURL(url);
+    const state = (name: string) => window.webContents.executeJavaScript(`navigator.permissions.query({ name: '${name}' }).then(({ state }) => state)`);
+    const states = [await state('clipboard-read'), await state('clipboard-write')];
+    window.destroy();
+    return states;
+  }, `http://127.0.0.1:${(elsewhere.address() as AddressInfo).port}/`);
+  elsewhere.close();
+  expect(there).toEqual(['denied', 'denied']);
+});
+
+// One test: side by side, two would fight over the computer's clipboard.
+test('copies a cell from its menu, and pastes it into another', async ({ desktop, page }) => {
+  await page.evaluate(
+    (path) =>
+      fetch(path, { method: 'POST', headers: { 'x-agentable-token': sessionStorage.getItem('agentable-token')! } }),
+    API_PATHS.sample,
+  );
+  await page.getByRole('button', { name: 'Workbench', exact: true }).click();
+  await page.getByRole('button', { name: 'New console', exact: true }).click();
+  const editor = page.getByRole('textbox', { name: 'SQL' });
+  await editor.fill("SELECT 'copied from the menu' AS text");
+  await editor.press('ControlOrMeta+Enter');
+  // The clipboard is the computer's own: its text is put back.
+  const before = await desktop.evaluate(({ clipboard }) => clipboard.readText());
+  try {
+    await page.getByRole('table', { name: 'Result' }).getByText('copied from the menu').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Copy' }).click();
+    await expect.poll(() => desktop.evaluate(({ clipboard }) => clipboard.readText())).toBe('copied from the menu');
+
+    await page.getByRole('button', { name: 'Connect Sample shop', exact: true }).click();
+    await page.getByRole('treeitem', { name: 'customers', exact: true }).dblclick();
+    await expect(page.getByRole('toolbar', { name: 'Edit rows' })).toBeVisible();
+    const customers = page.getByRole('table', { name: 'Rows of customers' });
+    await customers.getByText('Lisbon').click({ button: 'right' });
+    await page.getByRole('menuitem', { name: 'Paste' }).click();
+    await expect(customers.locator('td[data-changed]')).toHaveText('copied from the menu');
+  } finally {
+    await desktop.evaluate(({ clipboard }, text) => clipboard.writeText(text), before);
+  }
 });
 
 // The AppImage's launcher adds --no-sandbox where it finds no user namespaces.

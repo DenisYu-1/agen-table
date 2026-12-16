@@ -73,6 +73,12 @@ function Host() {
       ].map(([id, label]) =>
         h('button', { key: id, type: 'button', 'aria-pressed': project === id, onClick: () => choose(id) }, label),
       ),
+      // A host that follows a link into a table that is open gives its tab a new `where`.
+      h(
+        'button',
+        { type: 'button', onClick: () => changeTabs(tabs.map((tab) => (tab.id === active ? { ...tab, where: "city = 'Zagreb'" } : tab)), active) },
+        'Narrow to Zagreb',
+      ),
     ),
     h(
       'div',

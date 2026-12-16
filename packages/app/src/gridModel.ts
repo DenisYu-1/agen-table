@@ -1,6 +1,6 @@
-import type { Engine, ForeignKeyInfo, TableStructure, Value } from '@agentable/shared';
-import { quoteName } from '@agentable/shared/sql';
-import { uuidText } from './gridEdits.ts';
+import type { CellValue, Engine, ForeignKeyInfo, TableStructure, Value } from '@agentable/shared';
+import { comparedColumn, mysqlLike, quoteName, tokensOf } from '@agentable/shared/sql';
+import { isDefault, uuidText } from './gridEdits.ts';
 
 /** A cell of the grid, by the index of its row and of its column. */
 export interface Cell {
@@ -83,11 +83,17 @@ export function selectedRange({ anchor, cursor }: Selection) {
   };
 }
 
-/** A value as it is copied: NULL is nothing, binary is hex. */
-function copied(value: Value | undefined, uuid?: boolean): string {
-  if (value === null || value === undefined) return '';
+/** A value as it is copied: NULL and what is left to the database are nothing, binary is hex. */
+export function copied(value: CellValue | undefined, uuid?: boolean): string {
+  if (value === null || value === undefined || isDefault(value)) return '';
   const text = typeof value === 'string' ? value : ((uuid && uuidText(value)) || `0x${value.hex}`);
   return /[\t\n\r"]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text;
+}
+
+/** The value in text from the clipboard: quoted as `copied` quotes one, it is without its quotes; other text is as it is. */
+export function pasted(text: string): string {
+  const plain = text.slice(1, -1).replaceAll('""', '"');
+  return copied(plain) === text ? plain : text;
 }
 
 /** The selected cells as tab-separated lines, which a spreadsheet pastes into cells. */
@@ -154,9 +160,84 @@ function literal(engine: Engine, value: string | { hex: string }): string {
   if (typeof value !== 'string') {
     return engine === 'postgresql' ? `'\\x${value.hex}'::bytea` : `X'${value.hex}'`;
   }
-  const escaped = value.replaceAll("'", "''");
-  // MySQL reads a backslash in a string as an escape.
-  return `'${engine === 'mysql' || engine === 'mariadb' ? escaped.replaceAll('\\', '\\\\') : escaped}'`;
+  const quoted = `'${value.replaceAll("'", "''")}'`;
+  // The WHERE field is one line, which drops line breaks: they are written as escapes.
+  const broken = /[\n\r]/.test(value);
+  if (engine === 'sqlite') {
+    return broken ? `(${quoted.replace(/[\n\r]/g, (found) => `' || char(${found.charCodeAt(0)}) || '`)})` : quoted;
+  }
+  // MySQL reads a backslash in a string as an escape, PostgreSQL only after an `E`.
+  if (!mysqlLike(engine) && !broken) return quoted;
+  return (mysqlLike(engine) ? '' : 'E') + quoted.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll('\r', '\\r');
+}
+
+const PLAIN_NUMBER = /^-?\d+(\.\d+)?(e[+-]?\d+)?$/i;
+
+/** The condition that finds the rows with the value a cell was read with. */
+export function cellCondition(
+  engine: Engine,
+  { name, type = '', numeric, uuid }: { name: string; type?: string; numeric?: boolean; uuid?: boolean },
+  value: Value,
+): string {
+  const column = quoteName(engine, name);
+  if (value === null) return `${column} IS NULL`;
+  if (typeof value !== 'string') {
+    // MariaDB compares a BIT with `X'…'` as with text, and with `0x…` as with a number.
+    const bytes = /^bit\b/i.test(type) ? `0x${value.hex}` : literal(engine, (uuid && uuidText(value)) || value);
+    return `${column} = ${bytes}`;
+  }
+  if (engine === 'sqlite') {
+    const infinite = /^-?Inf$/.test(value);
+    // A value has a type of its own here. Where the column does not turn numbers and text into each other, either may show like this.
+    const untyped = /^(any)?$|blob/i.test(type.trim()) || (infinite && !/char|clob|text/i.test(type));
+    if (untyped && (infinite || PLAIN_NUMBER.test(value))) return `${column} IN (${value.replace('Inf', '9e999')}, ${literal(engine, value)})`;
+  }
+  if (numeric && PLAIN_NUMBER.test(value)) return `${column} = ${value}`;
+  return `${comparedColumn(engine, column, type, value)} = ${literal(engine, value)}`;
+}
+
+/** Whether rows that match `where` match `condition` because it is written there, joined by AND. In doubt they do not. */
+function alreadyNarrows(engine: Engine, where: string, condition: string): boolean {
+  if (where.trim() === condition) return true;
+  // `||` is OR on MySQL and MariaDB, and joins text on the others.
+  const or = mysqlLike(engine) ? ['OR', 'XOR', '|'] : ['OR'];
+  const parts: string[] = [];
+  let depth = 0;
+  /** How many BETWEENs wait for the AND that is theirs. */
+  let between = 0;
+  let from = 0;
+  /** Where the brackets last closed. */
+  let closed = 0;
+  for (const token of tokensOf(engine, where)) {
+    const text = where.slice(token.from, token.to).toUpperCase();
+    if (text === '(' || text === '[') depth++;
+    else if (text === ')' || text === ']') {
+      if (--depth < 0) return false;
+      if (depth === 0) closed ||= token.to;
+    } else if (token.kind === 'code-comment') return false;
+    else if (depth > 0) continue;
+    // The ANDs of a CASE are its own, and where it ends is not told from its words alone.
+    else if (or.includes(text) || text === 'CASE') return false;
+    else if (text === 'BETWEEN') between++;
+    else if (text === 'AND' && between) between--;
+    else if (text === 'AND') {
+      parts.push(where.slice(from, token.from));
+      from = token.to;
+    }
+  }
+  if (parts.length) return [...parts, where.slice(from)].some((part) => alreadyNarrows(engine, part, condition));
+  // All of it in one pair of brackets.
+  const inner = where.trim();
+  return inner.startsWith('(') && closed === where.trimEnd().length && alreadyNarrows(engine, inner.slice(1, -1), condition);
+}
+
+/** The text of the WHERE field narrowed by one more condition. */
+export function addToFilter(engine: Engine, where: string, condition: string): string {
+  const there = where.trim();
+  if (!there) return condition;
+  if (alreadyNarrows(engine, there, condition)) return there;
+  // Also inside a string: the extra brackets do no harm.
+  return `${/\bx?or\b|\|\|/i.test(there) ? `(${there})` : there} AND ${condition}`;
 }
 
 /**

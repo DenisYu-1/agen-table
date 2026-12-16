@@ -12,8 +12,10 @@ import {
   type KeyboardEvent,
   type MouseEvent,
 } from 'react';
-import { fromPickerValue, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
-import { moveSelection, selectedRange, toTsv, valueView, type Selection } from '../gridModel.ts';
+import { fromPickerValue, insertOf, isNewRow, newRow, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
+import { copied, moveSelection, pasted, selectedRange, toTsv, valueView, type Selection } from '../gridModel.ts';
+import { MAC } from '../platform.ts';
+import { CellMenu, CellMenuItem } from './CellMenu.tsx';
 
 /** A value longer than this is cut on screen: a cell shows one line of it anyway. */
 const SHOWN = 1000;
@@ -41,6 +43,8 @@ export interface GridColumn {
   follows?: boolean;
   /** `BINARY(16)`: its bytes show as a UUID. */
   uuid?: boolean;
+  /** It is known to take NULL. */
+  nullable?: boolean;
   /** The native picker its cells are edited with. */
   picker?: Picker;
 }
@@ -59,7 +63,19 @@ export interface GridEditing {
   onText: (text: string) => void;
   onCommit: () => void;
   onCancel: () => void;
+  /**
+   * Text for a cell, checked as typing is: what is refused shows as it does for typing. `false` where it could not
+   * show: another cell is open with refused text.
+   */
+  onPaste: (target: number, column: number, text: string) => boolean;
+  onSetNull: (target: number, column: number) => void;
 }
+
+/**
+ * A cell that is acted on, and what tells later that its row is still the one it was: the row as read (none while it
+ * loads), or for a new row how many there were.
+ */
+type ActedCell = { target: number; column: number } & ({ read: Value[] | undefined } | { added: number });
 
 function Cell({ value, uuid }: { value: CellValue | undefined; uuid?: boolean }) {
   if (value === undefined) return <span className="null">DEFAULT</span>;
@@ -84,6 +100,7 @@ const Row = memo(function Row({
   from,
   to,
   cursor,
+  current,
   editing,
   onFollow,
 }: {
@@ -96,12 +113,14 @@ const Row = memo(function Row({
   to: number;
   /** The column of the cursor, or -1 where the cursor is in another row. */
   cursor: number;
+  /** It is the Current row. */
+  current: boolean;
   /** Shown on the cursor's cell, and on the one the mouse is over. */
   onFollow?: (row: Value[], column: number) => void;
 }) {
   const deleted = editing?.deleted(index);
   return (
-    <tr className={deleted ? 'del' : undefined}>
+    <tr className={deleted ? 'del' : undefined} aria-current={current || undefined}>
       <td className={from === 0 && to === columns.length - 1 ? 'rn sel' : 'rn'} data-r={index}>
         {index + 1}
       </td>
@@ -192,7 +211,7 @@ function CellInput({
 /** A new row, above the rows read: its cells are told by a target below zero. */
 function NewRow({ target, columns, editing }: { target: number; columns: GridColumn[]; editing: GridEditing }) {
   return (
-    <tr className="new">
+    <tr className="new" data-target={target} aria-current={editing.active?.target === target || undefined}>
       <td className="rn">+</td>
       {columns.map(({ numeric, uuid, picker }, at) => {
         const { value, changed } = editing.cell(target, at);
@@ -206,6 +225,8 @@ function NewRow({ target, columns, editing }: { target: number; columns: GridCol
             data-changed={changed || undefined}
             onClick={() => editing.onActivate(target, at)}
             onDoubleClick={() => editing.onEdit(target, at)}
+            // Before it bubbles to the grid, which opens the cell menu.
+            onContextMenu={() => editing.onActivate(target, at)}
           >
             {typing ? (
               <CellInput editing={editing} text={typing.text} invalid={typing.invalid} picker={picker} uuid={uuid} />
@@ -231,8 +252,14 @@ interface Props {
   /** Left out, the headers do not sort. `column` is its name. */
   onSort?: (column: string) => void;
   sorted?: { column: string; descending: boolean };
+  /** What the rows are narrowed and ordered by. When it changes, the place of a row means another one: nothing stays selected. */
+  query?: string;
   /** Follow the foreign key of a column (by its index), from a row. */
   onFollow?: (row: Value[], column: number) => void;
+  /** Left out, the cell menu does not filter. The condition that finds the rows with a cell's value, from the row as it was read. */
+  conditionOf?: (row: Value[], column: number) => string | undefined;
+  /** Narrow the rows by a condition: added to the filter, or in its place. */
+  onFilter?: (condition: string, add: boolean) => void;
   /** It changes whenever what `rowAt` answers does, so that the rows in view are drawn again. */
   version?: unknown;
   /** Left out, the cells cannot be changed. */
@@ -243,11 +270,21 @@ interface Props {
  * Rows in a table, of which only those in view are drawn: a large table scrolls as smoothly as a small one.
  * It is the one grid of Console results and of tables.
  */
-export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, version, onFollow, editing }: Props) {
+export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, conditionOf, onFilter, editing }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: GUESSED_HEIGHT });
   const [selection, setSelection] = useState<Selection>();
+  const [selectedIn, setSelectedIn] = useState(query);
+  // While drawing, not in an effect: the cursor must not be held to the new rows first, and so be told to `onActivate`.
+  if (selectedIn !== query) {
+    setSelectedIn(query);
+    setSelection(undefined);
+  }
   const [panel, setPanel] = useState(false);
+  /** Where the cell menu is open. It acts on the selection, or on the cell of a new row that is acted on. */
+  const [menu, setMenu] = useState<{ x: number; y: number; cell: ActedCell }>();
+  /** Why the last Copy or Paste did nothing. */
+  const [failed, setFailed] = useState<string>();
   /** The cursor was put by the mouse. */
   const byMouse = useRef(false);
   // Stable, so that rows already drawn are not drawn again when the parent is.
@@ -282,8 +319,12 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     row: Math.min(cell.row, last.row),
     col: Math.min(cell.col, last.col),
   });
-  const active: Selection | undefined =
+  const chosen: Selection | undefined =
     selection && live ? { anchor: held(selection.anchor), cursor: held(selection.cursor) } : undefined;
+  /** A new row has no place in the selection: while one is acted on, it is the Current row, and nothing else is selected. */
+  const target = editing?.active?.target;
+  const onNewRow = target !== undefined && isNewRow(target);
+  const active = onNewRow ? undefined : chosen;
   const range = active && selectedRange(active);
   const cursor = active?.cursor;
 
@@ -314,27 +355,68 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   }, [cursor?.row, cursor?.col]);
 
   const onActivate = editing?.onActivate;
-  useEffect(() => {
-    if (cursor && onActivate) onActivate(cursor.row, cursor.col);
-  }, [cursor?.row, cursor?.col, onActivate]);
+  // Before the next key can be pressed: Copy must not still mean the new row that was left.
+  useLayoutEffect(() => {
+    if (chosen && onActivate) onActivate(chosen.cursor.row, chosen.cursor.col);
+    // `selection` too: a click on the cursor's cell comes back to it from a new row. And so does a new row that is gone.
+  }, [selection, chosen?.cursor.row, chosen?.cursor.col, onActivate, target === undefined]);
 
   const pick = (next: Selection) => {
     setSelection(next);
     reveal(next.cursor.row);
   };
 
+  const cellAt = (target: number, column: number): ActedCell =>
+    isNewRow(target) ? { target, column, added: editing?.added ?? 0 } : { target, column, read: rowAt(target) };
+  /** The cell the keys act on. */
+  const keysCell = onNewRow ? cellAt(target, editing!.active!.column) : cursor && cellAt(cursor.row, cursor.col);
+  /** The cell is still where it was: its row was not replaced by another. */
+  const inPlace = (cell: ActedCell) => ('added' in cell ? cell.added === editing?.added : rowAt(cell.target) === cell.read);
+  const canChange = (cell: ActedCell) =>
+    !!editing && ('added' in cell || !!cell.read) && inPlace(cell) && !editing.deleted(cell.target);
+
+  const openMenu = (x: number, y: number, cell: ActedCell) => {
+    setFailed(undefined);
+    setMenu({ x, y, cell });
+  };
   const onKeyDown = (event: KeyboardEvent) => {
     // What is typed into a cell being edited is its own.
-    if (!live || (event.target as HTMLElement).tagName === 'INPUT') return;
-    if (editing && cursor && (event.key === 'F2' || (event.key === 'Enter' && !event.ctrlKey && !event.metaKey))) {
-      const read = rowAt(cursor.row);
-      if (read) {
-        event.preventDefault();
-        editing.onEdit(cursor.row, cursor.col, read);
-      }
+    if ((event.target as HTMLElement).tagName === 'INPUT') return;
+    if (keysCell && (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10'))) {
+      event.preventDefault();
+      // The cell may be scrolled away, and not drawn.
+      const cell = scroller.current!.querySelector(onNewRow ? 'td.act' : 'td.cur');
+      const { left, top, bottom } = (cell ?? scroller.current!).getBoundingClientRect();
+      openMenu(left, cell ? bottom : top, keysCell);
       return;
     }
     const modified = event.ctrlKey || event.metaKey;
+    if (editing && keysCell && (event.key === 'F2' || (event.key === 'Enter' && !modified))) {
+      const read = 'read' in keysCell ? keysCell.read : undefined;
+      if (onNewRow || read) {
+        event.preventDefault();
+        editing.onEdit(keysCell.target, keysCell.column, read);
+      }
+      return;
+    }
+    const height = scroller.current?.clientHeight ?? GUESSED_HEIGHT;
+    const page = Math.max(1, Math.floor((height - HEADER_HEIGHT) / ROW_HEIGHT) - 1);
+    if (onNewRow && !(modified && event.key === 'a')) {
+      // The new rows are above the rows read, the first one on top.
+      const { added, active: on, onActivate: activate } = editing!;
+      const at = { row: insertOf(target), col: on!.column };
+      const next = moveSelection({ anchor: at, cursor: at }, { key: event.key, shift: event.shiftKey, ctrl: modified }, { rows: added + rowCount, cols: columns.length, page })?.cursor;
+      if (!next) return;
+      event.preventDefault();
+      if (next.row >= added) {
+        const cell = { row: next.row - added, col: next.col };
+        return pick({ anchor: cell, cursor: cell });
+      }
+      activate(newRow(next.row), next.col);
+      scroller.current!.querySelectorAll('tr.new')[next.row]?.children[next.col + 1]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      return;
+    }
+    if (!live) return;
     if (modified && event.key === 'a') {
       event.preventDefault();
       pick({ anchor: { row: 0, col: 0 }, cursor: { row: last.row, col: last.col } });
@@ -356,8 +438,6 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
       }
       return;
     }
-    const height = scroller.current?.clientHeight ?? GUESSED_HEIGHT;
-    const page = Math.max(1, Math.floor((height - HEADER_HEIGHT) / ROW_HEIGHT) - 1);
     const next = moveSelection(
       active,
       { key: event.key, shift: event.shiftKey, ctrl: modified },
@@ -375,7 +455,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     return { row: Number(td.dataset.r), ...(td.dataset.c !== undefined && { col: Number(td.dataset.c) }) };
   };
   const onMouseDown = (event: MouseEvent) => {
-    if (event.button !== 0 || !live) return;
+    // On a Mac a click with Ctrl held is a right-click.
+    if (event.button !== 0 || (MAC && event.ctrlKey) || !live) return;
     const found = cellOf(event);
     if (!found) return;
     byMouse.current = true;
@@ -383,6 +464,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     const clicked = found.col === undefined ? undefined : rowAt(found.row);
     if ((event.ctrlKey || event.metaKey) && clicked && found.col !== undefined && columns[found.col]?.follows && clicked[found.col] !== null) {
       event.preventDefault();
+      const cell = { row: found.row, col: found.col };
+      setSelection({ anchor: cell, cursor: cell });
       onFollow?.(clicked, found.col);
       return;
     }
@@ -401,15 +484,86 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     if (col !== undefined) setSelection({ anchor: active.anchor, cursor: { row: found.row, col } });
   };
 
-  const onCopy = (event: ClipboardEvent) => {
-    if (!active || (event.target as HTMLElement).tagName === 'INPUT') return;
+  const onContextMenu = (event: MouseEvent) => {
+    // A cell being typed into keeps the browser's own menu.
+    if ((event.target as HTMLElement).tagName === 'INPUT') return;
+    const { row, col } = cellOf(event) ?? {};
+    const added = (event.target as HTMLElement).closest<HTMLTableCellElement>('tr.new td:not(.rn)');
+    let on: ActedCell;
+    if (row !== undefined && col !== undefined) {
+      const inside = range && row >= range.fromRow && row <= range.toRow && col >= range.fromCol && col <= range.toCol;
+      if (!inside) {
+        byMouse.current = true;
+        setSelection({ anchor: { row, col }, cursor: { row, col } });
+      }
+      on = inside ? cellAt(cursor!.row, cursor!.col) : cellAt(row, col);
+    } else if (added) on = cellAt(Number(added.parentElement!.dataset.target), added.cellIndex - 1);
+    else return;
     event.preventDefault();
-    event.clipboardData.setData('text/plain', toTsv(rowAt, active, columns.map(({ uuid }) => !!uuid)));
+    openMenu(event.clientX, event.clientY, on);
+  };
+  const closeMenu = () => {
+    setMenu(undefined);
+    scroller.current?.focus({ preventScroll: true });
+  };
+  // The rows were replaced under it: what it was opened for is gone.
+  const menuGone = !!menu && !inPlace(menu.cell);
+  useLayoutEffect(() => {
+    if (menuGone) closeMenu();
+  }, [menuGone]);
+
+  const copyText = () => {
+    if (onNewRow) {
+      const { column } = editing!.active!;
+      return copied(editing!.cell(target, column).value, columns[column]?.uuid);
+    }
+    return active && toTsv(rowAt, active, columns.map(({ uuid }) => !!uuid));
+  };
+  const copy = async () => {
+    try {
+      // Missing where the page is not served securely.
+      await navigator.clipboard.writeText(copyText() ?? '');
+    } catch {
+      setFailed('Not copied: the clipboard is refused here.');
+    }
+  };
+  const onCopy = (event: ClipboardEvent) => {
+    const text = copyText();
+    if (text === undefined || (event.target as HTMLElement).tagName === 'INPUT') return;
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', text);
+  };
+  const pasteText = (cell: ActedCell, text: string) => {
+    if (!canChange(cell)) setFailed('Not pasted: the rows have changed since.');
+    // An image, or a NULL that was copied: not a reason to empty the cell.
+    else if (!text) setFailed('Not pasted: the clipboard holds no text.');
+    else if (!editing!.onPaste(cell.target, cell.column, pasted(text))) setFailed('Not pasted: the text in another cell is not right yet.');
+  };
+  // Reading the clipboard may wait for the user's answer: by then the Grid may have been drawn anew.
+  const latestPasteText = useRef(pasteText);
+  latestPasteText.current = pasteText;
+  const paste = async (cell: ActedCell) => {
+    let text: string;
+    try {
+      // Missing where the page is not served securely.
+      text = await navigator.clipboard.readText();
+    } catch {
+      setFailed('Not pasted: the clipboard is refused here.');
+      return;
+    }
+    latestPasteText.current(cell, text);
+  };
+  const onPaste = (event: ClipboardEvent) => {
+    if (!keysCell || !canChange(keysCell) || (event.target as HTMLElement).tagName === 'INPUT') return;
+    event.preventDefault();
+    setFailed(undefined);
+    pasteText(keysCell, event.clipboardData.getData('text/plain'));
   };
 
   const cursorRow = cursor && rowAt(cursor.row);
   const cursorColumn = cursor && columns[cursor.col];
   const shownValue = cursorRow && cursor ? cursorRow[cursor.col] : undefined;
+  const condition = menu && cursorRow && cursor ? conditionOf?.(cursorRow, cursor.col) : undefined;
   const viewed = shownValue === undefined ? undefined : valueView(shownValue, cursorColumn?.uuid);
 
   const rows = [];
@@ -424,6 +578,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         from={inside ? range.fromCol : -1}
         to={inside ? range.toCol : -1}
         cursor={cursor?.row === at ? cursor.col : -1}
+        current={cursor?.row === at}
         editing={editing}
         onFollow={onFollow && follow}
       />,
@@ -431,9 +586,10 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   }
   const added = [];
   for (let at = 0; editing && at < editing.added; at++) {
-    added.push(<NewRow key={`new${at}`} target={-1 - at} columns={columns} editing={editing} />);
+    added.push(<NewRow key={`new${at}`} target={newRow(at)} columns={columns} editing={editing} />);
   }
   const span = columns.length + 1;
+  const menuTarget = menu && canChange(menu.cell) ? menu.cell : undefined;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div
@@ -443,6 +599,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         aria-label={`${label}, cells`}
         onKeyDown={onKeyDown}
         onCopy={onCopy}
+        onPaste={onPaste}
       >
         <table className="dg" aria-label={label} aria-rowcount={rowCount}>
           <thead>
@@ -480,7 +637,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
               })}
             </tr>
           </thead>
-          <tbody onMouseDown={onMouseDown} onMouseOver={onMouseOver}>
+          <tbody onMouseDown={onMouseDown} onMouseOver={onMouseOver} onContextMenu={onContextMenu}>
             {added}
             {from > 0 && (
               <tr aria-hidden>
@@ -496,10 +653,32 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
           </tbody>
         </table>
       </div>
+      {menu && (
+        <CellMenu x={menu.x} y={menu.y} onClose={closeMenu}>
+          <CellMenuItem onChoose={() => void copy()}>Copy</CellMenuItem>
+          {menuTarget && <CellMenuItem onChoose={() => void paste(menuTarget)}>Paste</CellMenuItem>}
+          {menuTarget && columns[menuTarget.column]?.nullable && editing!.cell(menuTarget.target, menuTarget.column, rowAt(menuTarget.target)).value !== null && (
+            <CellMenuItem onChoose={() => editing!.onSetNull(menuTarget.target, menuTarget.column)}>Set NULL</CellMenuItem>
+          )}
+          {condition !== undefined && (
+            <>
+              <div className="msep" />
+              <div className="mcond">{condition.slice(0, SHOWN)}</div>
+              <CellMenuItem onChoose={() => onFilter?.(condition, true)}>Add to filter</CellMenuItem>
+              <CellMenuItem onChoose={() => onFilter?.(condition, false)}>Filter by this</CellMenuItem>
+            </>
+          )}
+        </CellMenu>
+      )}
       <div className="flex h-7 flex-none items-center gap-2 border-t border-divider px-2">
         <button type="button" className="btn btn-sm" aria-pressed={panel} onClick={() => setPanel(!panel)}>
           <PanelBottom size={13} strokeWidth={1.75} aria-hidden /> Value
         </button>
+        {failed && (
+          <span role="alert" className="help">
+            {failed}
+          </span>
+        )}
       </div>
       {panel && (
         <section aria-label="Value panel" className="vp">

@@ -1,9 +1,8 @@
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import type { Page } from '@playwright/test';
-import { ENGINES, type Engine, type WorkerDatabases } from '../test/engines.ts';
-import { button, connectionTo, expect, field, item, NAMES, test, type TestServer } from './fixtures.ts';
+import { ENGINES } from '../test/engines.ts';
+import { expect, field, NAMES, openTable, test } from './fixtures.ts';
 
 // The worker's server, and so its files, is shared by the tests it runs.
 test.beforeEach(({ server }) => {
@@ -42,27 +41,9 @@ const cells = (page: Page) => grid(page).locator('tbody td:not(.rn)');
 const count = (page: Page) => page.getByRole('status', { name: 'Row count' });
 const query = (page: Page) => page.getByLabel('Query', { exact: true });
 
-async function openTable(page: Page, server: TestServer, engine: Engine, databases: WorkerDatabases, change: object = {}, table = TABLE) {
-  const saved = await page.request.post(server.origin + API_PATHS.connections, {
-    headers: { [TOKEN_HEADER]: server.token },
-    data: { name: 'Shop', ...connectionTo(engine, databases), ...change },
-  });
-  expect(saved.ok()).toBe(true);
-  await page.goto(server.url);
-  await button(page, 'Workbench').click();
-  await button(page, 'Connect Shop').click();
-  if (engine !== 'sqlite') {
-    const dialog = page.getByRole('dialog', { name: /^Password for / });
-    await dialog.getByLabel('Password').fill(databases[engine].password);
-    await dialog.getByRole('button', { name: 'Connect' }).click();
-  }
-  await item(page, table).dblclick();
-  await expect(page.getByRole('table', { name: `Rows of ${table}` })).toBeVisible();
-}
-
 for (const engine of ENGINES) {
   test(`${NAMES[engine]}: open a table, filter it and sort it`, async ({ page, server, databases }) => {
-    await openTable(page, server, engine, databases);
+    await openTable(page, server, engine, databases, TABLE);
 
     // The first rows, drawn as they are in view, and the total.
     await expect(cells(page).first()).toHaveText('1');
@@ -124,7 +105,7 @@ for (const engine of ENGINES) {
 }
 
 test('a Read-only connection shows the rows of a table', async ({ page, server, databases }) => {
-  await openTable(page, server, 'sqlite', databases, { readOnly: true });
+  await openTable(page, server, 'sqlite', databases, TABLE, { readOnly: true });
   await expect(count(page)).toHaveText(`${ROWS} rows`);
   await field(page, 'WHERE').fill('id = 1); DELETE FROM dg_items; --');
   await field(page, 'WHERE').press('Enter');
@@ -141,7 +122,7 @@ test('every row is as tall as the grid counts on, so it stays still at its end',
   const values = Array.from({ length: ROWS }, (_, at) => `(${at + 1}, '${at % 3 ? 'one' : 'one\ntwo\nthree'}')`).join();
   await databases.query('sqlite', `INSERT INTO ${table} VALUES ${values}`);
   try {
-    await openTable(page, server, 'sqlite', databases, {}, table);
+    await openTable(page, server, 'sqlite', databases, table);
     const rows = page.getByRole('table', { name: `Rows of ${table}` });
     const scroller = rows.locator('xpath=..');
     const heights = () =>

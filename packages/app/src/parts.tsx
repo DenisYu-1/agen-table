@@ -543,7 +543,7 @@ export interface TableTabProps extends TabProps {
   table: string;
   /**
    * What narrows the rows, such as where a foreign key was followed to. A new value while the tab is mounted
-   * replaces its filter; Pending changes are kept.
+   * replaces its filter; with Pending changes, the user is asked first.
    */
   where?: string;
   /** A foreign key is followed: the referenced table, narrowed to the row. */

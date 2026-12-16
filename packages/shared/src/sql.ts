@@ -27,7 +27,7 @@ export interface Statement {
   delimiter: string;
 }
 
-const mysqlLike = (engine: Engine) => engine === 'mysql' || engine === 'mariadb';
+export const mysqlLike = (engine: Engine) => engine === 'mysql' || engine === 'mariadb';
 
 /** The match of a sticky pattern at a place. */
 function at(pattern: RegExp, sql: string, from: number): RegExpExecArray | null {
@@ -414,4 +414,17 @@ export function toConfirm(
 
 /** A table or column name as the Engine reads it in a statement, whatever it is made of. */
 export const quoteName = (engine: Engine, name: string) =>
-  engine === 'mysql' || engine === 'mariadb' ? `\`${name.replaceAll('`', '``')}\`` : `"${name.replaceAll('"', '""')}"`;
+  mysqlLike(engine) ? `\`${name.replaceAll('`', '``')}\`` : `"${name.replaceAll('"', '""')}"`;
+
+/**
+ * A column (quoted) as it is compared with a value read from it: as text where its type has no equality, or one
+ * that does not tell values apart. The Grid's conditions and the matching of original values both go by it.
+ */
+export function comparedColumn(engine: Engine, column: string, type: string, value: string): string {
+  // `=` of PostgreSQL's shapes compares areas, or numbers of points.
+  if (engine === 'postgresql' && /^(jsonb?|xml|jsonpath|point|line|lseg|box|path|polygon|circle)(\[\])?$/i.test(type)) return `${column}::text`;
+  // MySQL takes a date without a month or day from a column, and refuses it in a condition.
+  const zeroDate = engine === 'mysql' && /^(date|timestamp)/i.test(type) && /^\d{4}-(00|\d\d-00)/.test(value);
+  if (zeroDate || (mysqlLike(engine) && /^json$/i.test(type))) return `CAST(${column} AS CHAR)`;
+  return column;
+}

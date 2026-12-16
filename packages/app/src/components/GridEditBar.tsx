@@ -5,11 +5,13 @@ interface Props {
   /** What the server said of the table; not yet known, nothing is shown. */
   editable?: GridEditable;
   edits: ReturnType<typeof useGridEditing>;
+  /** The rows are being replaced: nothing can be changed. */
+  busy: boolean;
   onReview: () => void;
 }
 
 /** Above a grid: what changes the table's rows, the pending ones counted, or why they cannot be changed. */
-export function GridEditBar({ editable, edits, onReview }: Props) {
+export function GridEditBar({ editable, edits, busy, onReview }: Props) {
   if (!editable) return null;
   if (!editable.editable) {
     return (
@@ -18,10 +20,11 @@ export function GridEditBar({ editable, edits, onReview }: Props) {
       </p>
     );
   }
-  const { count, hasActive } = edits;
+  const { count } = edits;
+  const hasActive = edits.hasActive && !busy;
   return (
     <div role="toolbar" aria-label="Edit rows" className="flex flex-wrap items-center gap-2 border-b border-divider px-2 py-1">
-      <button type="button" className="btn btn-sm" onClick={edits.addRow}>
+      <button type="button" className="btn btn-sm" disabled={busy} onClick={edits.addRow}>
         Add row
       </button>
       <button type="button" className="btn btn-sm" disabled={!hasActive} onClick={() => edits.setTo(null)}>

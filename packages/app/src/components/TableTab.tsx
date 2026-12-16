@@ -12,7 +12,7 @@ import { quoteName } from '@agentable/shared/sql';
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Item } from '../home.ts';
-import { constraintsOf, followedQuery, followWhere, uuidFilter } from '../gridModel.ts';
+import { addToFilter, cellCondition, constraintsOf, followedQuery, followWhere, uuidFilter } from '../gridModel.ts';
 import { isNotConnected } from '../reconnect.ts';
 import { NotConnected, useReconnect } from './useReconnect.tsx';
 import {
@@ -156,6 +156,8 @@ export function TableTab(props: Props) {
   const attempt = useRef(0);
   /** The end of the rows is known. */
   const ended = useRef(false);
+  /** The latest `reapply`, for the effect that reads the rows. */
+  const reapplyNow = useRef<(query: Query) => void>(() => {});
 
   const request = useCallback(
     (query: Query, offset: number, count: boolean): Promise<GridPage> => {
@@ -230,16 +232,17 @@ export function TableTab(props: Props) {
   }, [fetchJson, ref, schema, table]);
 
   useEffect(() => {
-    void apply(first);
+    // Opening, the tab keeps the Pending changes it was given; after that they are asked about.
+    if (generation.current) reapplyNow.current(first);
+    else void apply(first);
     readAbout();
     return () => {
-      // What is on its way is no longer wanted.
+      // What is on its way is no longer wanted. Pages of the rows on screen are: they may stay, for the changes to them.
       attempt.current++;
-      generation.current++;
     };
   }, [apply, readAbout, first, reloadKey]);
 
-  // A new `where` from the host, while mounted: the filter is replaced, and Pending changes stay.
+  // A new `where` from the host, while mounted: the filter is replaced. Pending changes are asked about first: they are told by row place.
   const appliedNow = useRef(applied);
   appliedNow.current = applied;
   useEffect(() => {
@@ -247,8 +250,8 @@ export function TableTab(props: Props) {
     givenWhere.current = tab.where;
     if (!next) return;
     setDraft(next);
-    void apply(next);
-  }, [tab.where, apply]);
+    reapplyNow.current(next);
+  }, [tab.where]);
 
   const load = useCallback(
     async (index: number) => {
@@ -295,6 +298,7 @@ export function TableTab(props: Props) {
     const primary = new Set(structure?.keys.find((key) => key.primary)?.columns);
     const foreign = new Set(structure?.foreignKeys.flatMap((key) => key.columns));
     const types = new Map(structure?.columns.map(({ name, type }) => [name, type]));
+    const nullable = new Set(structure?.columns.filter((column) => column.nullable).map(({ name }) => name));
     return columns.map((column): GridColumn => {
       const type = types.get(column.name);
       const picker = pickerOf(type);
@@ -303,6 +307,7 @@ export function TableTab(props: Props) {
         ...(type && { type }),
         ...(isUuidType(type) && { uuid: true }),
         ...(picker && { picker }),
+        ...(nullable.has(column.name) && { nullable: true }),
         constraints: constraintsOf(structure, column.name),
         ...(foreign.has(column.name) && { follows: true }),
         ...(primary.has(column.name) && { primary: true }),
@@ -314,7 +319,8 @@ export function TableTab(props: Props) {
   const edits = useGridEditing(
     useMemo(() => columns.map(({ name }) => name), [columns]),
     rowAt,
-    editable,
+    // Changes are told by row place: none are taken while the rows are being replaced.
+    loading ? undefined : editable,
     useMemo(() => marked.map(({ type }) => isBinaryType(type)), [marked]),
     useMemo(() => marked.map(({ uuid }) => !!uuid), [marked]),
     useMemo(() => (kept?.pending ? pendingFromJson(kept.pending) : undefined), [kept]),
@@ -342,14 +348,19 @@ export function TableTab(props: Props) {
       ),
     [onGuard],
   );
-  /** Pending changes are told by row place, so they are asked about before the rows are read again. */
+  // Another filter or order: the toolbar has no cell to act on. The grid drops its selection itself.
+  const { deactivate } = edits;
+  useEffect(deactivate, [deactivate, applied.where, applied.orderBy]);
+  /** Before the rows are read again, what would be lost is asked about, also text that was refused and is still open. */
+  const unsaved = edits.count + (edits.typed ? 1 : 0);
   const [discarding, setDiscarding] = useState<Query>();
   useEffect(() => onPending?.(edits.count), [onPending, edits.count]);
   const reapply = (query: Query) => {
-    if (edits.count) return setDiscarding(query);
+    if (unsaved) return setDiscarding(query);
     edits.revertAll();
     void apply(query);
   };
+  reapplyNow.current = reapply;
 
   /** Clicking a header: ascending, then descending, then not sorted by it. */
   const sortBy = (column: string) => {
@@ -383,6 +394,13 @@ export function TableTab(props: Props) {
       row,
     );
     if (where !== undefined) onOpenTable?.(item, key.references.schema, key.references.table, where);
+  };
+
+  const filterBy = (condition: string, add: boolean) => {
+    if (!engine) return;
+    const query = { ...draft, where: add ? addToFilter(engine, draft.where, condition) : condition };
+    setDraft(query);
+    reapply(query);
   };
 
   const submit = (event: KeyboardEvent) => {
@@ -458,7 +476,7 @@ export function TableTab(props: Props) {
           {error}
         </p>
       )}
-      {!lost && <GridEditBar editable={editable} edits={edits} onReview={() => setReviewing(true)} />}
+      {!lost && <GridEditBar editable={editable} edits={edits} busy={loading} onReview={() => setReviewing(true)} />}
       {!lost && <DataGrid
         label={`Rows of ${table}`}
         columns={marked}
@@ -467,7 +485,10 @@ export function TableTab(props: Props) {
         onView={onView}
         onSort={sortBy}
         sorted={sorted}
+        query={`${applied.where}\n${applied.orderBy}`}
         onFollow={follow}
+        conditionOf={(row, at) => engine && cellCondition(engine, marked[at]!, row[at]!)}
+        onFilter={filterBy}
         version={version}
         editing={edits.editing}
       />}
@@ -489,7 +510,7 @@ export function TableTab(props: Props) {
       )}
       {shown && discarding && (
         <DiscardDialog
-          count={edits.count}
+          count={unsaved}
           onKeep={() => setDiscarding(undefined)}
           onDiscard={() => {
             const query = discarding;
