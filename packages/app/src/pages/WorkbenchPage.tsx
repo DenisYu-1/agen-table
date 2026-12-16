@@ -18,7 +18,9 @@ import { DiscardDialog } from '../components/DiscardDialog.tsx';
 import { TableTab, type TableTabRef } from '../components/TableTab.tsx';
 import { Dialog } from '../components/Dialog.tsx';
 import { TierTag } from '../components/Safety.tsx';
-import { ExplorerTree } from '../components/ExplorerTree.tsx';
+import { ExplorerTree, type Row } from '../components/ExplorerTree.tsx';
+import { ModifyTable } from '../components/ModifyTable.tsx';
+import { MenuItem, RowMenu } from '../components/RowMenu.tsx';
 import { GoTo } from '../components/GoTo.tsx';
 import { HistoryList } from '../components/HistoryList.tsx';
 import { SavedQueryList } from '../components/SavedQueryList.tsx';
@@ -65,6 +67,8 @@ export function WorkbenchPage(props: Props) {
   const { fetchJson, status, shown, request, onHome, onSettings, onToggleTheme, onNew, onTransactions } = props;
   /** Go to is open. */
   const [searching, setSearching] = useState(false);
+  const [menu, setMenu] = useState<{ row: Row; x: number; y: number }>();
+  const [modify, setModify] = useState<Row>();
   const explorer = useExplorer(fetchJson, shown, shown && searching);
   const { list, items, connected, attempts, select, problem } = explorer;
   const [chosen, setChosen] = useState<string>();
@@ -399,12 +403,8 @@ export function WorkbenchPage(props: Props) {
                 {list && !items.length && <p className="help m-0 p-3">No connections yet.</p>}
                 <ExplorerTree
                   explorer={explorer}
-                  fetchJson={fetchJson}
                   onOpenTable={openTable}
-                  onSchemaChanged={() => {
-                    explorer.refresh();
-                    setSchemaVersion((now) => now + 1);
-                  }}
+                  onRowMenu={(row, at) => row.table && setMenu({ row, ...at })}
                 />
               </>
             )}
@@ -494,6 +494,30 @@ export function WorkbenchPage(props: Props) {
         <span className="font-mono">{status}</span>
       </footer>
 
+      {menu && (
+        <RowMenu label={menu.row.label} x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}>
+          <MenuItem
+            label="Modify table…"
+            disabled={!connected[menu.row.item.key]}
+            onClick={() => {
+              setModify(menu.row);
+              setMenu(undefined);
+            }}
+          />
+        </RowMenu>
+      )}
+      {modify && connected[modify.item.key] && (
+        <ModifyTable
+          fetchJson={fetchJson}
+          row={modify}
+          live={connected[modify.item.key]!}
+          onApplied={() => {
+            explorer.refresh();
+            setSchemaVersion((now) => now + 1);
+          }}
+          onClose={() => setModify(undefined)}
+        />
+      )}
       {shown && searching && (
         <GoTo
           items={items}

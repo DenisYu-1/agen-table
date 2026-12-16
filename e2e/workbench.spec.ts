@@ -328,9 +328,6 @@ test('what may not be listed is said in place, and the rest of the tree works', 
   }
 });
 
-const details = (page: Page) => page.getByRole('region', { name: 'Details' });
-const ddl = (page: Page) => details(page).getByRole('region', { name: 'DDL' });
-
 async function connectShop(
   page: Page,
   request: APIRequestContext,
@@ -343,38 +340,6 @@ async function connectShop(
   await button(page, 'Connect Shop').click();
   if (engine !== 'sqlite') await answer(page, /^Password for /, databases[engine].password);
   await expect(item(page, TABLE)).toBeVisible();
-}
-
-for (const engine of ENGINES) {
-  test(`${NAMES[engine]}: the selected object is detailed, with its DDL`, async ({
-    page,
-    request,
-    server,
-    databases,
-  }) => {
-    await furnish(engine, databases);
-    await connectShop(page, request, server, engine, databases);
-
-    await item(page, 'wbo_items').click();
-    await expect(details(page).getByRole('heading', { name: 'wbo_items' })).toBeVisible();
-    // The first of what is counted: its columns.
-    await expect(details(page).getByRole('definition').first()).toHaveText('3');
-    await expect(ddl(page)).toContainText(/CREATE TABLE .*wbo_items/);
-    await expect(ddl(page)).toContainText('wbo_parent');
-
-    await toggle(page, 'wbo_items');
-    await item(page, 'code').click();
-    await expect(details(page).getByRole('heading', { name: 'wbo_items.code' })).toBeVisible();
-    await expect(details(page)).toContainText('UNIQUE');
-    await expect(details(page)).toContainText('DDL of wbo_items');
-    await item(page, 'triggers').dblclick();
-    await item(page, 'wbo_audit').click();
-    await expect(ddl(page)).toContainText(/CREATE .*TRIGGER .?wbo_audit/);
-
-    await item(page, 'views').dblclick();
-    await item(page, 'wbo_view').click();
-    await expect(ddl(page)).toContainText(/CREATE .*VIEW .*wbo_view/);
-  });
 }
 
 test('the filter narrows the tree to the tables that match', async ({ page, request, server, databases }) => {
@@ -408,15 +373,15 @@ test('the filter narrows the tree to the tables that match', async ({ page, requ
 
 test('refresh reads again, and collapse closes the tree', async ({ page, request, server, databases }) => {
   await connectShop(page, request, server, 'sqlite', databases);
-  await item(page, TABLE).click();
-  await expect(ddl(page)).toContainText('id INTEGER');
+  await toggle(page, TABLE);
+  await expect(item(page, 'id')).toBeVisible();
 
   await databases.query('sqlite', `ALTER TABLE ${TABLE} ADD COLUMN wbr_note TEXT`);
   await databases.query('sqlite', 'CREATE TABLE wbr_later (id INTEGER)');
   try {
     await button(page, 'Refresh').click();
     await expect(item(page, 'wbr_later')).toBeVisible();
-    await expect(ddl(page)).toContainText('wbr_note');
+    await expect(item(page, 'wbr_note')).toBeVisible();
   } finally {
     await databases.query('sqlite', 'DROP TABLE wbr_later');
     await databases.query('sqlite', `ALTER TABLE ${TABLE} DROP COLUMN wbr_note`);
@@ -425,9 +390,6 @@ test('refresh reads again, and collapse closes the tree', async ({ page, request
   await button(page, 'Collapse all').click();
   await expect(item(page, 'Shop')).toHaveAttribute('aria-expanded', 'false');
   await expect(item(page, 'main')).toBeHidden();
-  await expect(details(page)).toBeHidden();
-  await item(page, 'Shop').click();
-  await expect(details(page)).toContainText('Writes');
   await item(page, 'Shop').press('ArrowRight');
   await expect(item(page, TABLE)).toBeVisible();
 });

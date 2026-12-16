@@ -1,4 +1,4 @@
-/** Table details' Edit form: change a table's columns, see the SQL it would take, and apply it. */
+/** The Edit columns dialog: change a table's columns, see the SQL it would take, and apply it. */
 import {
   API_PATHS,
   type ConnectionRef,

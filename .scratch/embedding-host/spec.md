@@ -2,6 +2,8 @@ Status: needs-triage
 
 # Embedding API for a host that lays out its own panels
 
+> Amended 2026-12-16: the explorer has no details pane (the standalone app's and the embedded `Explorer`'s), and Table tabs have no DDL button or `onShowInExplorer`. Columns are edited from **Modify table…** in a table's context menu; DDL is had by **Copy DDL** (tables only). Stories that say otherwise are superseded.
+
 > Amended 2026-12-05 by the host (Upside `.scratch/database-tabs/spec.md`): no `workbench` with its own tab strip (story 2). Export instead, sharing one client store: `Explorer` (tree, filter, toolbar, details pane, context menu), `TableTab`, `Console`, `ConnectionsDialog` (modal, list of drafts, General / SSH / SSL / Advanced, Test, Apply / OK). New inputs: `envFile` (the `.env` to import from), `onOpenConsole`, `onAskAgent(text)`, `onShowInExplorer`; `ConnectionsDialog` takes an optional `accessSection(connection)` slot that hides the library's own AI access and Masked column controls; Table tab and Console report unsaved work and offer a discard confirmation so the host can refuse a close.
 
 Decisions: ADR 0001 (library first), ADR 0002 (separate Stores, Cross-check). Prior art: Redis Deck ADR 0007 and its `.scratch/redis-deck-embed/spec.md` (tools carry a Level; the host owns permissions). The library never names the host.

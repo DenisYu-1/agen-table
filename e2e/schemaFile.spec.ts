@@ -1,3 +1,4 @@
+import type { Page } from '@playwright/test';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
@@ -9,6 +10,11 @@ test.beforeEach(({ server }) => {
 
 const TABLE = 'sf_orders';
 test.afterAll(async ({ databases }) => databases.query('postgresql', `DROP TABLE IF EXISTS ${TABLE}`));
+
+async function modifyTable(page: Page) {
+  await item(page, TABLE).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Modify table…' }).click();
+}
 
 test('create a plain SQL file in the Project: path shown, never overwritten, settings remembered', async ({ page, server, databases }) => {
   await databases.query('postgresql', `DROP TABLE IF EXISTS ${TABLE}`);
@@ -30,8 +36,7 @@ test('create a plain SQL file in the Project: path shown, never overwritten, set
   await dialog.getByLabel('Password').fill(databases.postgresql.password);
   await dialog.getByRole('button', { name: 'Connect' }).click();
 
-  await item(page, TABLE).click();
-  await page.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'Edit', exact: true }).click();
+  await modifyTable(page);
   const form = page.getByRole('dialog', { name: `Edit columns of ${TABLE}` });
   await form.getByRole('button', { name: 'Add column' }).click();
   await form.getByRole('textbox', { name: 'Name of new column 2' }).fill('extra');
@@ -56,7 +61,7 @@ test('create a plain SQL file in the Project: path shown, never overwritten, set
 
   // Closed and opened again: the choice is remembered, and the next file is the next number.
   await form.getByRole('button', { name: 'Close' }).click();
-  await page.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'Edit', exact: true }).click();
+  await modifyTable(page);
   const again = page.getByRole('dialog', { name: `Edit columns of ${TABLE}` });
   await again.getByRole('button', { name: 'Add column' }).click();
   await again.getByRole('textbox', { name: 'Name of new column 2' }).fill('more');

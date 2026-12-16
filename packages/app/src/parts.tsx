@@ -34,6 +34,8 @@ import {
 import { ConsoleView } from './components/ConsoleView.tsx';
 import { SshPromptDialog } from './components/SshPromptDialog.tsx';
 import { Dialog } from './components/Dialog.tsx';
+import { ModifyTable } from './components/ModifyTable.tsx';
+import { MenuItem, RowMenu } from './components/RowMenu.tsx';
 import { ExplorerTree, isRow, rowsOf, type Row } from './components/ExplorerTree.tsx';
 import { TableTab as TableView, type TableTabState } from './components/TableTab.tsx';
 import type { ConsoleTab } from './consoles.ts';
@@ -136,8 +138,8 @@ interface Menu {
 }
 
 /**
- * The Database explorer: a toolbar, a filter, the tree of Connections, schemas, tables and their parts, a details
- * pane under it, and a context menu on its rows.
+ * The Database explorer: a toolbar, a filter, the tree of Connections, schemas, tables and their parts, and a
+ * context menu on its rows.
  */
 export function Explorer(props: ExplorerProps) {
   const { store, project, theme, onOpenTable, onOpenConsole, envFile, accessSection } = props;
@@ -164,23 +166,12 @@ export function Explorer(props: ExplorerProps) {
   const item = selected?.item;
   const live = item && !!(connected[item.key] || attempts[item.key]?.connecting);
 
-  // A Table tab's DDL button selects its table here.
-  const latest = useRef(explorer);
-  latest.current = explorer;
-  useEffect(
-    () =>
-      store.onReveal(({ connectionId, schema, table }) => {
-        const found = latest.current.items.find(({ connection }) => connection.id === connectionId);
-        if (found) latest.current.reveal({ item: found, schema, name: table });
-      }),
-    [store],
-  );
-
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<DialogStart>();
   const edit = (on: Item) => setEditing({ connectionId: on.connection.id, project: on.project?.path });
   const [menu, setMenu] = useState<Menu>();
-  const [modify, setModify] = useState<string>();
+  const [modify, setModify] = useState<Row>();
+  const modified = modify && connected[modify.item.key];
   const asking = items.find(({ key }) => attempts[key]?.questions);
 
   const connectOrNot = (on: Item) => {
@@ -330,48 +321,30 @@ export function Explorer(props: ExplorerProps) {
       {explorer.list && !items.length && <p className="help m-0 p-3">No connections yet.</p>}
       <ExplorerTree
         explorer={explorer}
-        fetchJson={store.fetchJson}
         onOpenTable={openTable}
-        onSchemaChanged={() => {
-          explorer.refresh();
-          store.schemaChanged();
-        }}
-        onRowMenu={(row, at) => {
-          setModify(undefined);
-          setMenu({ row, ...at });
-        }}
-        modify={modify}
+        onRowMenu={(row, at) => setMenu({ row, ...at })}
       />
-      {menu && (
-        <div
-          className="fixed inset-0 z-40"
-          onClick={() => setMenu(undefined)}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            setMenu(undefined);
+      {modify && modified && (
+        <ModifyTable
+          fetchJson={store.fetchJson}
+          row={modify}
+          live={modified}
+          onApplied={() => {
+            explorer.refresh();
+            store.schemaChanged();
           }}
-        >
-          <div
-            role="menu"
-            aria-label={`Actions of ${menu.row.label}`}
-            className="menu"
-            style={{ position: 'fixed', top: menu.y, left: menu.x }}
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.key === 'Escape' && setMenu(undefined)}
-          >
+          onClose={() => setModify(undefined)}
+        />
+      )}
+      {menu && (
+        <RowMenu label={menu.row.label} x={menu.x} y={menu.y} onClose={() => setMenu(undefined)}>
             {menu.row.activate && (
               <>
                 <MenuItem label="Edit data" keys="F4" onClick={close(menu.row.activate)} />
                 <MenuItem
                   label="Modify table…"
-                  onClick={close(() => {
-                    const table = rows.find(
-                      (row) => row.level === 4 && row.item.key === menu.row.item.key && row.table?.name === menu.row.table?.name,
-                    );
-                    if (!table) return;
-                    explorer.select(table.id);
-                    setModify(table.id);
-                  })}
+                  disabled={!connected[menu.row.item.key]}
+                  onClick={close(() => setModify(menu.row))}
                 />
                 <MenuItem
                   label="Copy DDL"
@@ -410,8 +383,7 @@ export function Explorer(props: ExplorerProps) {
                 </div>
               </>
             )}
-          </div>
-        </div>
+        </RowMenu>
       )}
       {editing && explorer.list && (
         <DialogView
@@ -483,15 +455,6 @@ export function ConnectionsDialog(props: ConnectionsDialogProps) {
   );
 }
 
-function MenuItem({ label, keys, disabled, onClick }: { label: string; keys?: string; disabled?: boolean; onClick: () => void }) {
-  return (
-    <button type="button" role="menuitem" className="mi" disabled={disabled} onClick={onClick}>
-      <span className="min-w-0 flex-1">{label}</span>
-      {keys && <span className="kbd">{keys}</span>}
-    </button>
-  );
-}
-
 /** What a Table tab or a Console needs before it shows: the Connections, the Project and what it held. */
 function useTabBase(store: AgentableStore, project: string | undefined, sessionKey: string) {
   const shared = useShared(store);
@@ -550,14 +513,12 @@ export interface TableTabProps extends TabProps {
   onOpenTable?: OpenTableCallback;
   /** Hands a description of what is looked at to an Agent. */
   onAskAgent?: (text: string) => void;
-  /** The DDL button selected the table in the Explorer: the host may bring that into view. */
-  onShowInExplorer?: (connectionId: string, schema: string, table: string) => void;
 }
 
 /** One table's rows: the Grid, its filter and sort, Pending changes and their Review. */
 export function TableTab(props: TableTabProps) {
   const { store, project, sessionKey, tabId, connectionId, schema, table, where, theme } = props;
-  const { onOpenTable, onAskAgent, onShowInExplorer, onUnsavedChange } = props;
+  const { onOpenTable, onAskAgent, onUnsavedChange } = props;
   const { ready, shared, path, problem } = useTabBase(store, project, sessionKey);
   const item = ready ? store.itemOf(connectionId, path) : undefined;
   const projectPath = item?.project?.path;
@@ -605,10 +566,6 @@ export function TableTab(props: TableTabProps) {
           onReconnected={() => store.connectionsChanged()}
           onOpenTable={onOpenTable && ((to, toSchema, toTable, toWhere) => onOpenTable(to.connection.id, toSchema, toTable, toWhere))}
           onAskAgent={onAskAgent}
-          onShowInExplorer={() => {
-            store.reveal({ connectionId, schema, table });
-            onShowInExplorer?.(connectionId, schema, table);
-          }}
         />
       )}
     </Part>

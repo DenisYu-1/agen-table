@@ -14,6 +14,11 @@ test.beforeEach(({ server }) => {
 const TABLE = 'mr_orders';
 test.afterAll(async ({ databases }) => databases.query('postgresql', `DROP TABLE IF EXISTS ${TABLE}`));
 
+async function modifyTable(page: Page) {
+  await item(page, TABLE).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Modify table…' }).click();
+}
+
 async function openEdit(page: Page, server: TestServer, databases: WorkerDatabases, tier: string) {
   await databases.query('postgresql', `DROP TABLE IF EXISTS ${TABLE}`);
   await databases.query('postgresql', `CREATE TABLE ${TABLE} (id INTEGER NOT NULL)`);
@@ -33,8 +38,7 @@ async function openEdit(page: Page, server: TestServer, databases: WorkerDatabas
   const dialog = page.getByRole('dialog', { name: /^Password for / });
   await dialog.getByLabel('Password').fill(databases.postgresql.password);
   await dialog.getByRole('button', { name: 'Connect' }).click();
-  await item(page, TABLE).click();
-  await page.getByRole('region', { name: 'Details' }).getByRole('button', { name: 'Edit', exact: true }).click();
+  await modifyTable(page);
   const form = page.getByRole('dialog', { name: `Edit columns of ${TABLE}` });
   await form.getByRole('button', { name: 'Add column' }).click();
   await form.getByRole('textbox', { name: 'Name of new column 2' }).fill('extra');
