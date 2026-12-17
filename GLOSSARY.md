@@ -7,7 +7,7 @@ An all-in-one application for working with databases, also usable as a part of a
 ### Connections
 
 **Connection**:
-A saved definition of one database (engine, where it is, how to sign in). It never contains the password itself.
+A saved definition of one database server or file (engine, where it is, how to sign in, and the database it opens by default). A Console may run on another database of the same server. It never contains the password itself.
 _Avoid_: Data source, datasource, server, profile
 
 **System tunnel**:

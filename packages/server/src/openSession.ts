@@ -56,6 +56,10 @@ export interface Link {
   close(): Promise<void>;
 }
 
+/** The target on `database` of its server in place of its own, if one is named. */
+export const onDatabase = (target: ConnectionInput, database: string | undefined): ConnectionInput =>
+  database && target.engine !== 'sqlite' ? { ...target, database } : target;
+
 /** What is to be connected to. */
 export interface Wanted {
   target: ConnectionInput;
@@ -200,8 +204,7 @@ export function sessionsFor(dependencies: SessionDependencies) {
       }
       return problem;
     };
-    const at = database && target.engine !== 'sqlite' ? { ...target, database } : target;
-    return { link: linkTo(at, { password, sshSecret, trustHostKey: answers.trustHostKey }), keep };
+    return { link: linkTo(onDatabase(target, database), { password, sshSecret, trustHostKey: answers.trustHostKey }), keep };
   }
 
   /**

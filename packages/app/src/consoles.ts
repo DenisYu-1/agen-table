@@ -167,10 +167,10 @@ export function useConsoles(fetchJson: FetchJson) {
     loaded,
     /** Why the tabs are not kept, or not back. */
     problem,
-    open(connection: ConnectionRef, text = '', saved?: SavedQueryRef) {
+    open(connection: ConnectionRef, text = '', saved?: SavedQueryRef, database?: string) {
       const id = newId();
       set((now) => {
-        const tab = { id, connection, text, saved, title: titleAfter(now.tabs, saved?.name) };
+        const tab = { id, connection, text, saved, database, title: titleAfter(now.tabs, saved?.name) };
         return { tabs: [...now.tabs, tab], active: id };
       });
     },

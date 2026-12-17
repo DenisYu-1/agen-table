@@ -23,7 +23,7 @@ import { writeEstimate } from './drivers/plan.ts';
 import { leadingTo, type ExplorerDependencies } from './explorer.ts';
 import { isCancellation, type History } from './history.ts';
 import { httpError } from './jsonFile.ts';
-import { reason, type Opened } from './openSession.ts';
+import { onDatabase, reason, type Opened } from './openSession.ts';
 
 /** How much SQL one run may carry: a dump pasted into a Console is more than Fastify takes by itself. */
 const SQL_LIMIT = 16 * 1024 * 1024;
@@ -111,10 +111,6 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
   const ofWhat = (ref: ConnectionRef, target: ConnectionInput | undefined) =>
     JSON.stringify([ref.id, ref.project ?? '', leadingTo(target)]);
 
-  /** The target, on the database that was picked for the Console. */
-  const on = (target: ConnectionInput | undefined, database: string | undefined) =>
-    target && target.engine !== 'sqlite' && database ? { ...target, database } : target;
-
   /** What the Console has open, for an answer from its session. */
   function stateOf(own: Own): ConsoleTransaction {
     const { session } = own;
@@ -160,12 +156,12 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     const database = body.database as string | undefined;
     const there = open.get(id);
     if (there?.of === of && there.database === database && !there.session?.lost()) {
-      there.target = on(target, database)!;
+      there.target = onDatabase(target!, database);
       return { own: there, opens: false };
     }
     drop(id);
     // Without a target, opening says what is wrong.
-    const own = { ref, of, database, engine: target?.engine, target: on(target, database), cancels: 0, busy: 0 } as Own;
+    const own = { ref, of, database, engine: target?.engine, target: target && onDatabase(target, database), cancels: 0, busy: 0 } as Own;
     own.opening = (async () => {
       const opened = await sessions.open(ref, answersIn(body), database);
       if (!opened.session) return opened;

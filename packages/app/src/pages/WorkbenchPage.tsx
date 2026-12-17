@@ -29,7 +29,7 @@ import { newId, useConsoles, type ConsoleTab } from '../consoles.ts';
 import { versionLabel } from '../engines.ts';
 import { nodeId, tablesOf, useExplorer } from '../explorer.ts';
 import { readHistoryEntry, useHistory } from '../history.ts';
-import { keyOf, type Item } from '../home.ts';
+import { databaseOf, keyOf, type Item } from '../home.ts';
 import { readSavedQuery, useSavedQueries } from '../savedQueries.ts';
 
 /** The rail's tool windows, one of which may be open beside the work. */
@@ -167,12 +167,17 @@ export function WorkbenchPage(props: Props) {
       : undefined;
   /** An entry whose Connection is gone: it opens on the current one only once the user agrees. */
   const [elsewhere, setElsewhere] = useState<{ entry: HistoryEntry; on: ConnectionRef }>();
-  const openOn = ({ id }: HistoryEntry, on: ConnectionRef) => {
+  const openOn = ({ id, connection, database }: HistoryEntry, on: ConnectionRef) => {
+    // The database is of the server it ran on: another Connection opens on its own.
+    const ran = keyOf(connection.id, connection.project) === keyOf(on.id, on.project);
+    const item = items.find(({ key }) => key === keyOf(on.id, on.project));
+    const picked =
+      ran && item && item.connection.engine !== 'sqlite' && database !== databaseOf(item) ? database : undefined;
     setElsewhere(undefined);
     setOpenFailure(undefined);
     readHistoryEntry(fetchJson, id).then(
       ({ sql }) => {
-        openConsole(on, sql);
+        openConsole(on, sql, undefined, picked);
         setChosen(keyOf(on.id, on.project));
       },
       (error) => {

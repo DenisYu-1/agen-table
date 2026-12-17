@@ -9,6 +9,15 @@ export interface Item {
   entry?: HomeEntry;
 }
 
+/**
+ * The database a Connection is on by itself, or its file. A PostgreSQL one that names none is on the user's;
+ * a MySQL or MariaDB one that names none is on none.
+ */
+export function databaseOf({ connection }: Item): string | undefined {
+  if (connection.engine === 'sqlite') return connection.file.split(/[/\\]/).at(-1);
+  return connection.database || (connection.engine === 'postgresql' ? connection.user : undefined);
+}
+
 /** What the aside narrows the Connections to: one thing at a time, as in the design. Search comes on top. */
 export type Filter =
   | { view: 'all' | 'recent' | 'pinned' }

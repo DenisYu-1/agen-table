@@ -20,7 +20,7 @@ import { ChevronDown, Play, Square } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { errorText, type FetchJson } from '../api.ts';
 import type { ConsoleTab } from '../consoles.ts';
-import type { Item } from '../home.ts';
+import { databaseOf, type Item } from '../home.ts';
 import { ConfirmWritesDialog } from './ConfirmWritesDialog.tsx';
 import { ConnectQuestionDialogs } from './ConnectQuestionDialogs.tsx';
 import { Dialog } from './Dialog.tsx';
@@ -98,10 +98,6 @@ function lineAndColumn(text: string, position: number) {
   const lines = text.slice(0, position).split('\n');
   return `Line ${lines.length}, column ${lines.at(-1)!.length + 1}`;
 }
-
-/** Where the database is, as a Console is labelled with it. */
-const databaseOf = ({ connection }: Item) =>
-  connection.engine === 'sqlite' ? connection.file.split(/[/\\]/).at(-1) : connection.database;
 
 /** One Console: its toolbar, its editor and what the last run answered. */
 export function ConsoleView(props: Props) {
@@ -330,15 +326,17 @@ export function ConsoleView(props: Props) {
     busy.current = true;
     setMoving(true);
     setPicker(undefined);
-    // Kept for the run that follows, so that the user is not asked twice.
     answers.current = { ...answers.current, ...more };
     fetchJson(API_PATHS.consoleDatabases, { method: 'POST', body: { ...tab.connection, ...answers.current } })
       .then(
         (result) => {
           const { databases, passwordProblem, ...questions } = result as ConsoleDatabasesResult;
           if (passwordProblem) say(passwordProblem, true);
-          if (databases) setPicker({ at, databases });
-          else if (Object.keys(questions).length) setPicker({ at, questions });
+          if (databases) {
+            // Not held on to: by the next run the Connection may lead elsewhere.
+            answers.current = {};
+            setPicker({ at, databases });
+          } else if (Object.keys(questions).length) setPicker({ at, questions });
         },
         (reason) => {
           answers.current = {};
@@ -371,7 +369,12 @@ export function ConsoleView(props: Props) {
         setMoving(false);
       });
   };
-  const pick = (name: string) => {
+  const dropPicker = () => {
+    answers.current = {};
+    setPicker(undefined);
+  };
+  /** Left out: none, which only a MySQL or MariaDB Connection that names none goes back to. */
+  const pick = (name?: string) => {
     setPicker(undefined);
     const database = name === databaseOf(item!) ? undefined : name;
     if (database === tab.database) return;
@@ -585,10 +588,10 @@ export function ConsoleView(props: Props) {
         />
       )}
       {shown && picker?.databases && (
-        <RowMenu label="database" x={picker.at.x} y={picker.at.y} onClose={() => setPicker(undefined)}>
-          {picker.databases.map((name) => (
+        <RowMenu aria-label="Databases" x={picker.at.x} y={picker.at.y} onClose={() => setPicker(undefined)}>
+          {[...(item && !databaseOf(item) ? [undefined] : []), ...picker.databases].map((name) => (
             <button
-              key={name}
+              key={name ?? ''}
               type="button"
               role="menuitemradio"
               aria-checked={name === database}
@@ -597,7 +600,7 @@ export function ConsoleView(props: Props) {
               className="mi"
               onClick={() => pick(name)}
             >
-              {name}
+              {name ?? 'No database'}
             </button>
           ))}
         </RowMenu>
@@ -607,20 +610,14 @@ export function ConsoleView(props: Props) {
           questions={picker.questions}
           connection={item.connection}
           onAnswer={(more) => listDatabases(picker.at, more)}
-          onCancel={() => {
-            answers.current = {};
-            setPicker(undefined);
-          }}
-          onDismissHostKey={() => {
-            answers.current = {};
-            setPicker(undefined);
-          }}
+          onCancel={dropPicker}
+          onDismissHostKey={dropPicker}
         />
       )}
       {shown && switching && (
-        <Dialog aria-label={`Switch to ${switching.database ?? databaseOf(item!)}?`} onClose={() => setSwitching(undefined)}>
+        <Dialog aria-label={`Switch to ${switching.database ?? databaseOf(item!) ?? 'no database'}?`} onClose={() => setSwitching(undefined)}>
           <div className="flex flex-col gap-3">
-            <h2 className="h m-0 text-[20px] wrap-anywhere">Switch to {switching.database ?? databaseOf(item!)}?</h2>
+            <h2 className="h m-0 text-[20px] wrap-anywhere">Switch to {switching.database ?? databaseOf(item!) ?? 'no database'}?</h2>
             <p className="m-0">It has a transaction open. Switching rolls it back: what was not committed is gone.</p>
             <div className="flex flex-wrap justify-end gap-2">
               <button type="button" className="btn" onClick={() => setSwitching(undefined)}>
@@ -636,6 +633,7 @@ export function ConsoleView(props: Props) {
       {shown && run.confirm && (
         <ConfirmWritesDialog
           confirm={run.confirm}
+          database={tab.database}
           engine={engine}
           sql={run.sent!.sql}
           onRun={() => send(run.sent!, {}, run.confirm!.approval)}

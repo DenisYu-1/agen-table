@@ -303,3 +303,113 @@ for (const engine of ['mysql', 'mariadb', 'postgresql'] as const) {
     }
   });
 }
+
+for (const engine of ['mysql', 'postgresql'] as const) {
+  test(`${NAMES[engine]}: a picked database goes into the confirmation and History`, async ({
+    page,
+    request,
+    server,
+    databases,
+  }) => {
+    const other = `${databases.name}_other`;
+    await databases.query(engine, `CREATE DATABASE ${other}`);
+    try {
+      // MySQL: a Connection may name no database, and a Console can go back to that.
+      const connection = { ...connectionTo(engine, databases), ...(engine === 'mysql' && { database: undefined }) };
+      await save(request, server, { name: 'Shop', ...connection, confirmWrites: 'always' });
+      await openWorkbench(page, server);
+      await button(page, 'New console').click();
+
+      const dialog = page.getByRole('dialog', { name: /^Password for / });
+      const password = async () => {
+        await dialog.getByLabel('Password').fill(databases[engine].password);
+        await dialog.getByRole('button', { name: 'Connect' }).click();
+      };
+      const picker = page.getByRole('button', { name: /^Database/ });
+      const menu = page.getByRole('menu', { name: 'Databases' });
+      const option = (name: string) => menu.getByRole('menuitemradio', { name, exact: true });
+      await picker.click();
+      await password();
+      await option(other).click();
+
+      await run(page, 'CREATE TABLE made (id INTEGER)');
+      const confirm = page.getByRole('dialog', { name: 'Run this write?' });
+      await expect(confirm.or(dialog)).toBeVisible();
+      if (await dialog.isVisible()) await password();
+      await expect(confirm).toContainText(`On Shop· ${other}`);
+      await confirm.getByRole('button', { name: 'Run' }).click();
+      await expect(status(page)).toHaveText(/^(Done|0 rows affected)/);
+
+      // Back to the Connection's own, then the entry of History opens on the database it ran on.
+      await picker.click();
+      if (await dialog.isVisible()) await password();
+      await option(engine === 'mysql' ? 'No database' : databases.name).click();
+      await expect(picker).toHaveAccessibleName(engine === 'mysql' ? 'Database' : `Database ${databases.name}`);
+      await button(page, 'History').click();
+      await page.getByRole('list', { name: 'History' }).getByRole('button').first().click();
+      await expect(page.getByRole('button', { name: `Database ${other}` })).toBeVisible();
+    } finally {
+      await databases.query(engine, `DROP DATABASE ${other}${engine === 'postgresql' ? ' WITH (FORCE)' : ''}`);
+    }
+  });
+}
+
+test('PostgreSQL: a Connection that names no database is on the one of its user', async ({
+  page,
+  request,
+  server,
+  databases,
+}) => {
+  await save(request, server, { name: 'Shop', ...connectionTo('postgresql', databases), database: undefined });
+  await openWorkbench(page, server);
+  await button(page, 'New console').click();
+  const { user, password } = databases.postgresql;
+  const picker = page.getByRole('button', { name: `Database ${user}` });
+  await button(page, 'Manual').click();
+  await run(page, 'SELECT 1');
+  const dialog = page.getByRole('dialog', { name: /^Password for / });
+  await dialog.getByLabel('Password').fill(password);
+  await dialog.getByRole('button', { name: 'Connect' }).click();
+  await expect(page.getByRole('status', { name: 'Transaction' })).toBeVisible();
+  await picker.click();
+  const own = page.getByRole('menuitemradio', { name: user, exact: true });
+  await expect(own.or(dialog)).toBeVisible();
+  if (await dialog.isVisible()) {
+    await dialog.getByLabel('Password').fill(password);
+    await dialog.getByRole('button', { name: 'Connect' }).click();
+  }
+  await expect(own).toBeChecked();
+  // Picking it is not a switch: the transaction stays, and nothing is asked.
+  await own.click();
+  await expect(page.getByRole('dialog')).toBeHidden();
+  await expect(page.getByRole('status', { name: 'Transaction' })).toBeVisible();
+});
+
+test('the password typed for the list of databases does not follow the Connection elsewhere', async ({
+  page,
+  request,
+  server,
+  databases,
+}) => {
+  const connection = { name: 'Shop', ...connectionTo('postgresql', databases) };
+  const headers = { [TOKEN_HEADER]: server.token };
+  const saved = await request.post(server.origin + API_PATHS.connections, { headers, data: connection });
+  const { id } = (await saved.json()) as { id: string };
+  await openWorkbench(page, server);
+  await button(page, 'New console').click();
+  await page.getByRole('button', { name: /^Database/ }).click();
+  const dialog = page.getByRole('dialog', { name: /^Password for / });
+  await dialog.getByLabel('Password').fill(databases.postgresql.password);
+  await dialog.getByRole('button', { name: 'Connect' }).click();
+  await expect(page.getByRole('menu', { name: 'Databases' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // The same server by another name: for Agentable, another place to send a password to.
+  const moved = await request.put(`${server.origin}${API_PATHS.connections}/${id}`, {
+    headers,
+    data: { ...connection, host: 'localhost' },
+  });
+  expect(moved.ok()).toBe(true);
+  await run(page, 'SELECT 1');
+  await expect(dialog).toBeVisible();
+});
