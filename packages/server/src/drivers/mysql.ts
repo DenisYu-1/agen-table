@@ -310,6 +310,15 @@ export const mysql: Driver<ServerTarget> = {
         const [rows] = await answered(connection.execute({ sql, values, timeout: queryTimeoutMs }));
         return rows as RowDataPacket[];
       });
+    // A schema of MySQL's is a database. Its own are left out, unless the Connection names one.
+    const schemas = async () =>
+      schemasFrom(
+        await listed(
+          `SELECT schema_name AS name, schema_name = DATABASE() AS is_default FROM information_schema.schemata
+            WHERE schema_name = DATABASE()
+               OR LOWER(schema_name) NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')`,
+        ),
+      );
     return {
       tls: tlsVersion(connection),
       serverVersion: () =>
@@ -387,15 +396,8 @@ export const mysql: Driver<ServerTarget> = {
       // What a Read-only connection has open is the Driver's own, and rolled back.
       transaction: () => (!readOnly && inTransaction ? 'open' : undefined),
       lost: () => lost || broken,
-      // A schema of MySQL's is a database. Its own are left out, unless the Connection names one.
-      schemas: async () =>
-        schemasFrom(
-          await listed(
-            `SELECT schema_name AS name, schema_name = DATABASE() AS is_default FROM information_schema.schemata
-              WHERE schema_name = DATABASE()
-                 OR LOWER(schema_name) NOT IN ('information_schema', 'mysql', 'performance_schema', 'sys')`,
-          ),
-        ),
+      schemas,
+      databases: async () => (await schemas()).map(({ name }) => name),
       tables: async (schema) =>
         byName(
           (

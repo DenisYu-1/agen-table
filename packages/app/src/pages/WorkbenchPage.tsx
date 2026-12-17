@@ -448,6 +448,7 @@ export function WorkbenchPage(props: Props) {
               projects={list?.projects.map((project) => project.path) ?? []}
               onSaved={queries.reload}
               onManual={(manual) => consoles.setManual(tab.id, manual)}
+              onDatabase={(database) => consoles.setDatabase(tab.id, database)}
               onTransaction={(state) => noteTransaction(tab.id, state)}
               onReconnected={explorer.reload}
             />

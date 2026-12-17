@@ -1,6 +1,7 @@
 import {
   API_PATHS,
   safetyOf,
+  type ConsoleDatabasesResult,
   type ConsoleExplainResult,
   type ConsoleMoreResult,
   type ConsoleRunResult,
@@ -42,9 +43,11 @@ interface Own {
   ref: ConnectionRef;
   /** The Connection it is of, and how that led there when it was opened: see `leadingTo`. */
   of: string;
+  /** The database it was opened on, if not the Connection's own. */
+  database?: string;
   opening: Promise<Opened & { serverVersion?: string }>;
   engine: Engine;
-  /** The Connection as it is saved now. */
+  /** The Connection as it is saved now, with `database` in place of its own. */
   target: ConnectionInput;
   /** There once it is open. */
   session?: Session;
@@ -108,6 +111,10 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
   const ofWhat = (ref: ConnectionRef, target: ConnectionInput | undefined) =>
     JSON.stringify([ref.id, ref.project ?? '', leadingTo(target)]);
 
+  /** The target, on the database that was picked for the Console. */
+  const on = (target: ConnectionInput | undefined, database: string | undefined) =>
+    target && target.engine !== 'sqlite' && database ? { ...target, database } : target;
+
   /** What the Console has open, for an answer from its session. */
   function stateOf(own: Own): ConsoleTransaction {
     const { session } = own;
@@ -124,7 +131,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
    * Whether the Console's session cannot be gone on with, and a transaction goes with it: then it is dropped, and
    * that is all that is to be answered, so that nothing runs outside the transaction it was meant for.
    */
-  function lostWith(id: string, ref: ConnectionRef): boolean {
+  function lostWith(id: string, ref: ConnectionRef, database: string | undefined): boolean {
     const there = open.get(id);
     if (!there?.transaction) return false;
     let target;
@@ -133,7 +140,8 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     } catch {
       // Its file cannot be read, or its Project was closed.
     }
-    if (target && there.of === ofWhat(ref, target) && !there.session?.lost()) return false;
+    const same = target && there.of === ofWhat(ref, target) && there.database === database;
+    if (same && !there.session?.lost()) return false;
     drop(id);
     return true;
   }
@@ -149,16 +157,17 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
       throw error;
     }
     const of = ofWhat(ref, target);
+    const database = body.database as string | undefined;
     const there = open.get(id);
-    if (there?.of === of && !there.session?.lost()) {
-      there.target = target!;
+    if (there?.of === of && there.database === database && !there.session?.lost()) {
+      there.target = on(target, database)!;
       return { own: there, opens: false };
     }
     drop(id);
     // Without a target, opening says what is wrong.
-    const own = { ref, of, engine: target?.engine, target, cancels: 0, busy: 0 } as Own;
+    const own = { ref, of, database, engine: target?.engine, target: on(target, database), cancels: 0, busy: 0 } as Own;
     own.opening = (async () => {
-      const opened = await sessions.open(ref, answersIn(body));
+      const opened = await sessions.open(ref, answersIn(body), database);
       if (!opened.session) return opened;
       try {
         const serverVersion = await opened.session.serverVersion();
@@ -175,13 +184,19 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
 
   /** The Console, Connection and SQL a body names. */
   function sentIn(body: Record<string, unknown>) {
-    const { console: id, id: connection, project, sql, delimiter = ';' } = body;
-    for (const value of [id, connection, sql, project ?? '']) {
-      if (typeof value !== 'string') throw httpError(400, 'console, id, project and sql must be text');
+    const { console: id, id: connection, project, sql, delimiter = ';', database } = body;
+    for (const value of [id, connection, sql, project ?? '', database ?? '']) {
+      if (typeof value !== 'string') throw httpError(400, 'console, id, project, sql and database must be text');
     }
     if (typeof delimiter !== 'string' || !delimiter) throw httpError(400, 'delimiter must be text');
     const ref = { id: connection as string, ...(project !== undefined && { project: project as string }) };
-    return { console: id as string, ref: ref as ConnectionRef, sql: sql as string, delimiter };
+    return {
+      console: id as string,
+      ref: ref as ConnectionRef,
+      sql: sql as string,
+      delimiter,
+      database: database as string | undefined,
+    };
   }
 
   /** The Console's open session; without one, what is to be answered instead. */
@@ -224,7 +239,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
       own.engine,
       texts,
       { confirmWrites, manual, inTransaction },
-      [own.of, name, tier, delimiter],
+      [own.of, own.database, name, tier, delimiter],
       sql,
       run.confirmed,
     );
@@ -264,14 +279,23 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     type: 'object',
     required: ['console', 'id', 'sql'],
     // Checked below as well: the body is not coerced, so a number is not the id that reads the same.
-    properties: { console: {}, id: {}, project: {}, sql: {}, delimiter: {}, manual: {}, confirmed: {} },
+    properties: {
+      console: {},
+      id: {},
+      project: {},
+      sql: {},
+      delimiter: {},
+      database: {},
+      manual: {},
+      confirmed: {},
+    },
   };
   app.post<{ Body: Record<string, unknown> }>(
     API_PATHS.consoleRun,
     { schema: { body: run }, bodyLimit: SQL_LIMIT },
     async (req): Promise<ConsoleRunResult> => {
-      const { console: id, ref, sql, delimiter } = sentIn(req.body);
-      if (lostWith(id, ref)) return { transactionLost: true };
+      const { console: id, ref, sql, delimiter, database } = sentIn(req.body);
+      if (lostWith(id, ref, database)) return { transactionLost: true };
       const found = sessionOf(id, ref, req.body);
       const { own } = found;
       return working(id, own, async (cancelled) => {
@@ -381,7 +405,7 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
       const own = consoleOf(req.body);
       const id = req.body.console as string;
       // No session, no transaction: whoever asks to end one had it, and it is gone.
-      if (!own?.session || lostWith(id, own.ref) || own.session.lost()) return { transactionLost: true };
+      if (!own?.session || lostWith(id, own.ref, own.database) || own.session.lost()) return { transactionLost: true };
       const { session, ref, target } = own;
       if (!session.transaction()) return stateOf(own);
       if (action === 'commit' && session.transaction() === 'failed') {
@@ -411,8 +435,8 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
     API_PATHS.consoleExplain,
     { schema: { body: run }, bodyLimit: SQL_LIMIT },
     async (req): Promise<ConsoleExplainResult> => {
-      const { console: id, ref, sql, delimiter } = sentIn(req.body);
-      if (lostWith(id, ref)) return { transactionLost: true };
+      const { console: id, ref, sql, delimiter, database } = sentIn(req.body);
+      if (lostWith(id, ref, database)) return { transactionLost: true };
       const found = sessionOf(id, ref, req.body);
       const { own } = found;
       return working(id, own, async (cancelled) => {
@@ -437,6 +461,28 @@ export function consoleRoutes(app: FastifyInstance, dependencies: ExplorerDepend
           return { ...answer, ...stateOf(own), failure };
         }
       });
+    },
+  );
+  // Over a session of its own on the Connection's database: the Console's is left alone, and the list is there
+  // when the picked database no longer is.
+  app.post<{ Body: Record<string, unknown> }>(
+    API_PATHS.consoleDatabases,
+    { schema: { body: { type: 'object' } } },
+    async (req): Promise<ConsoleDatabasesResult> => {
+      const { id, project } = req.body;
+      if (typeof id !== 'string' || (project !== undefined && typeof project !== 'string')) {
+        throw httpError(400, 'id and project must be text');
+      }
+      const ref = { id, ...(project !== undefined && { project: project as string }) };
+      const opened = await sessions.open(ref, answersIn(req.body));
+      if (!opened.session) return opened.asked;
+      const { session, passwordProblem } = opened;
+      try {
+        if (!session.databases) throw httpError(404, 'This Engine has no databases to pick from');
+        return { databases: await session.databases(), ...(passwordProblem && { passwordProblem }) };
+      } finally {
+        await session.close();
+      }
     },
   );
   app.delete<{ Querystring: { console: string } }>(

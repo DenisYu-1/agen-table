@@ -115,6 +115,11 @@ export interface Session {
   transaction(): TransactionState | undefined;
   /** The connection is gone: nothing more can be asked. */
   lost(): boolean;
+  /**
+   * The databases of the server that the user may connect to, by name. The Engine's own are left out, unless
+   * the session is on one. Left out if the Engine has no server.
+   */
+  databases?(): Promise<string[]>;
   /** The schemas that can be browsed, by name. The Engine's own are left out, unless one is the default. */
   schemas(): Promise<SchemaInfo[]>;
   /** The tables of a schema, by name; none for a schema that is not there. Views are not tables. */

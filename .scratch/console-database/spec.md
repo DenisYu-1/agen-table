@@ -1,6 +1,6 @@
 # Console: switch database
 
-Status: ready-for-agent
+Status: done
 
 Problem: a Console runs only on the Connection's saved (default) database. The user cannot switch to another
 database of the same server.
