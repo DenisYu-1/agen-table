@@ -1,7 +1,18 @@
 /** The context menu of an explorer row. */
 import type { ReactNode } from 'react';
 
-export function RowMenu({ label, x, y, onClose, children }: { label: string; x: number; y: number; onClose: () => void; children: ReactNode }) {
+interface Props {
+  /** What the menu is of: "Actions of <label>". */
+  label?: string;
+  /** For a menu that is not of a row's actions: all of its name. */
+  'aria-label'?: string;
+  x: number;
+  y: number;
+  onClose: () => void;
+  children: ReactNode;
+}
+
+export function RowMenu({ label, 'aria-label': name, x, y, onClose, children }: Props) {
   return (
     <div
       className="fixed inset-0 z-40"
@@ -13,7 +24,7 @@ export function RowMenu({ label, x, y, onClose, children }: { label: string; x: 
     >
       <div
         role="menu"
-        aria-label={`Actions of ${label}`}
+        aria-label={name ?? `Actions of ${label}`}
         className="menu"
         style={{ position: 'fixed', top: y, left: x }}
         onClick={(event) => event.stopPropagation()}

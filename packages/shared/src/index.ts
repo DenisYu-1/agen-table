@@ -100,6 +100,11 @@ export const API_PATHS = {
   consoles: '/api/consoles',
   /** `POST` a `ConsoleRunRequest`, which answers a `ConsoleRunResult`. */
   consoleRun: '/api/consoles/run',
+  /**
+   * `POST` a `ConsoleDatabasesRequest`, which answers a `ConsoleDatabasesResult`: the databases of the
+   * Connection's server that the user may connect to.
+   */
+  consoleDatabases: '/api/consoles/databases',
   /** The open Console tabs, to be there again after a restart. `GET` and `PUT` carry `OpenConsoles`. */
   consoleTabs: '/api/consoles/tabs',
   /**
@@ -853,6 +858,8 @@ export type ConsoleRunRequest = ConnectionRef &
     console: string;
     sql: string;
     delimiter?: string;
+    /** The database of the Connection's server to run on, if not the Connection's own. */
+    database?: string;
     /**
      * Manual transaction mode: a statement that finds no transaction open has one begun before it, unless it is
      * itself about transactions or settings. Nothing is committed but by Commit or the SQL. Without it, each
@@ -862,6 +869,15 @@ export type ConsoleRunRequest = ConnectionRef &
     /** The `approval` of a `confirm` the user has just agreed to: what it listed runs without being asked about. */
     confirmed?: string;
   };
+
+export type ConsoleDatabasesRequest = ConnectionRef & ConnectAnswers;
+
+/** Either the databases, or the user has to be asked for what the questions say. */
+export interface ConsoleDatabasesResult extends ConnectQuestions {
+  databases?: string[];
+  /** Why a secret that was to be kept was not. */
+  passwordProblem?: string;
+}
 
 /** One statement the user is to confirm: where it is in the SQL that was sent. */
 export interface WriteToConfirm {
@@ -1137,6 +1153,8 @@ export interface OpenConsole {
   saved?: SavedQueryRef;
   /** It is in manual transaction mode. */
   manual?: boolean;
+  /** The database it runs on, if not the Connection's own. */
+  database?: string;
 }
 
 export interface OpenConsoles {

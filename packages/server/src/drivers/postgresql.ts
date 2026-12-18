@@ -279,6 +279,13 @@ export const postgresql: Driver<ServerTarget> = {
       // What a Read-only connection has open is the Driver's own, and rolled back.
       transaction: () => (readOnly || reading ? undefined : transaction),
       lost: () => lost,
+      databases: async () =>
+        byName(
+          (await listed(
+            `SELECT datname AS name FROM pg_database
+              WHERE NOT datistemplate AND datallowconn AND has_database_privilege(oid, 'CONNECT')`,
+          )) as { name: string }[],
+        ).map(({ name }) => name),
       schemas: async () =>
         schemasFrom(
           await listed(

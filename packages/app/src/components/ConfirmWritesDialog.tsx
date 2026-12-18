@@ -6,6 +6,8 @@ import { TierTag } from './Safety.tsx';
 interface Props {
   confirm: WritesToConfirm;
   engine: Engine;
+  /** The database picked for the Console, if not the Connection's own. */
+  database?: string;
   /** The SQL that was sent: the statements are places in it. */
   sql: string;
   onRun: () => void;
@@ -22,7 +24,7 @@ const estimate = (engine: Engine, rows: string) => {
 };
 
 /** What is about to be written, and where, for the user to agree to. */
-export function ConfirmWritesDialog({ confirm, engine, sql, onRun, onCancel }: Props) {
+export function ConfirmWritesDialog({ confirm, engine, database, sql, onRun, onCancel }: Props) {
   const id = useId();
   const { connection, tier, statements } = confirm;
   const noWhere = statements.some((statement) => statement.noWhere);
@@ -35,6 +37,7 @@ export function ConfirmWritesDialog({ confirm, engine, sql, onRun, onCancel }: P
         </h2>
         <p className="m-0 flex flex-wrap items-center gap-2">
           On <strong>{connection}</strong>
+          {database && <span className="font-mono">· {database}</span>}
           <TierTag tier={tier} />
         </p>
         {noWhere && (

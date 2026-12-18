@@ -2,6 +2,7 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { API_PATHS, TOKEN_HEADER } from '@agentable/shared';
 import { fakeSsh } from '../packages/server/test/fakeSsh.ts';
+import { createWorkerDatabases } from '../test/engines.ts';
 import { expect, type Page } from '@playwright/test';
 import { test } from './hostFixture.ts';
 
@@ -290,5 +291,32 @@ test("shows ssh's PIN prompt when the Explorer connects through the system ssh",
     await expect(pin).toHaveCount(0);
   } finally {
     process.env.PATH = path;
+  }
+});
+
+test("a Console's picked database is back after a reload", async ({ page, host }) => {
+  const databases = await createWorkerDatabases(test.info().workerIndex);
+  const other = `${databases.name}_other`;
+  const headers = { [TOKEN_HEADER]: host.token };
+  await databases.query('postgresql', `CREATE DATABASE ${other}`);
+  try {
+    const { host: at, port, user, database, password } = databases.postgresql;
+    const data = { name: 'Server', engine: 'postgresql', host: at, port, user, database };
+    expect((await page.request.post(host.api + API_PATHS.connections, { headers, data })).ok()).toBe(true);
+    await open(page, host.url, host);
+    await node(page, 'Server').click();
+    await explorer(page).getByRole('button', { name: 'Open query console' }).click();
+    await tabBox(page).getByRole('button', { name: /^Database/ }).click();
+    const dialog = page.getByRole('dialog', { name: /^Password for / });
+    await dialog.getByLabel('Password').fill(password);
+    await dialog.getByRole('button', { name: 'Connect' }).click();
+    const kept = page.waitForResponse((response) => response.url().includes(API_PATHS.tabStates) && response.request().method() === 'PUT');
+    await page.getByRole('menuitemradio', { name: other, exact: true }).click();
+    await kept;
+    await page.reload();
+    await expect(tabBox(page).getByRole('button', { name: `Database ${other}` })).toBeVisible();
+  } finally {
+    await databases.query('postgresql', `DROP DATABASE ${other}`);
+    await databases.drop();
   }
 });

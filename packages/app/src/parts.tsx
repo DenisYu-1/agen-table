@@ -578,6 +578,7 @@ export type ConsoleProps = TabProps;
 interface ConsoleState {
   text: string;
   manual?: boolean;
+  database?: string;
   /** The text as it was last saved as a Saved query: SQL other than that is unsaved work. */
   saved?: string;
 }
@@ -589,6 +590,8 @@ export function Console(props: ConsoleProps) {
   const item = ready ? store.itemOf(connectionId, path) : undefined;
   const session = store.consoleOf(sessionKey, tabId);
   const [manual, setManual] = useState<boolean>();
+  /** What was picked since it mounted; no `name`: the Connection's own. */
+  const [picked, setPicked] = useState<{ name?: string }>();
   const kept = ready ? (store.stateOf(sessionKey, tabId) as ConsoleState | undefined) : undefined;
   const text = useRef<string>(undefined);
   const tab = useMemo((): ConsoleTab | undefined => {
@@ -599,15 +602,23 @@ export function Console(props: ConsoleProps) {
       title: item?.connection.name ?? 'console',
       text: text.current ?? kept?.text ?? '',
       manual: manual ?? kept?.manual,
+      database: picked ? picked.name : kept?.database,
     };
-  }, [ready, session.id, connectionId, item, kept, manual]);
+  }, [ready, session.id, connectionId, item, kept, manual, picked]);
   const tell = useUnsaved(onUnsavedChange);
   const save = (change: Partial<ConsoleState>) => {
     const before = store.stateOf(sessionKey, tabId) as ConsoleState | undefined;
-    const now = { text: text.current ?? before?.text ?? '', manual: manual ?? before?.manual, saved: before?.saved, ...change };
+    const now = {
+      text: text.current ?? before?.text ?? '',
+      manual: manual ?? before?.manual,
+      database: before?.database,
+      saved: before?.saved,
+      ...change,
+    };
     store.keep(sessionKey, tabId, {
       text: now.text,
       ...(now.manual && { manual: true }),
+      ...(now.database !== undefined && { database: now.database }),
       ...(now.saved !== undefined && { saved: now.saved }),
     });
     tell(store.unsavedNow(sessionKey, tabId) !== undefined);
@@ -665,6 +676,10 @@ export function Console(props: ConsoleProps) {
           onManual={(next) => {
             setManual(next);
             save({ manual: next });
+          }}
+          onDatabase={(name) => {
+            setPicked({ name });
+            save({ database: name });
           }}
           onTransaction={onTransaction}
           onReconnected={() => store.connectionsChanged()}

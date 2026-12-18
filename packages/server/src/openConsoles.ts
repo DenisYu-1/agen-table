@@ -19,7 +19,8 @@ function isTab(value: unknown): value is OpenConsole {
   const { saved } = tab;
   const from = saved === undefined || (isText(saved?.name) && isOptionalText(saved.project));
   const mode = tab.manual === undefined || typeof tab.manual === 'boolean';
-  return isText(tab.title) && isText(tab.text) && isText(id) && isOptionalText(project) && from && mode;
+  const where = isOptionalText(project) && isOptionalText(tab.database);
+  return isText(tab.title) && isText(tab.text) && isText(id) && where && from && mode;
 }
 
 const isOpenConsoles = ({ tabs, active }: Partial<OpenConsoles>) =>

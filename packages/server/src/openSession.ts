@@ -56,6 +56,10 @@ export interface Link {
   close(): Promise<void>;
 }
 
+/** The target on `database` of its server in place of its own, if one is named. */
+export const onDatabase = (target: ConnectionInput, database: string | undefined): ConnectionInput =>
+  database && target.engine !== 'sqlite' ? { ...target, database } : target;
+
 /** What is to be connected to. */
 export interface Wanted {
   target: ConnectionInput;
@@ -65,6 +69,8 @@ export interface Wanted {
   project?: string;
   /** With `id`: that Connection as it is saved. */
   saved?: ConnectionInput;
+  /** The database to sign in to, if not the target's own. Secrets are still those of the target. */
+  database?: string;
 }
 
 /** Either what the user has to be asked for, or the way there with all they had to give. */
@@ -144,7 +150,7 @@ export function sessionsFor(dependencies: SessionDependencies) {
    * Gets what it takes to connect: the files a Project names allowed, the password and the SSH secret. Nothing
    * is reached yet.
    */
-  async function prepare({ target, id, project, saved }: Wanted, answers: ConnectAnswers): Promise<Prepared> {
+  async function prepare({ target, id, project, saved, database }: Wanted, answers: ConnectAnswers): Promise<Prepared> {
     const asked = (questions: ConnectQuestions) => ({ asked: questions });
     // Only a Connection that is saved has anything of its own.
     const owner = id === undefined ? undefined : { id, project };
@@ -198,20 +204,24 @@ export function sessionsFor(dependencies: SessionDependencies) {
       }
       return problem;
     };
-    return { link: linkTo(target, { password, sshSecret, trustHostKey: answers.trustHostKey }), keep };
+    return { link: linkTo(onDatabase(target, database), { password, sshSecret, trustHostKey: answers.trustHostKey }), keep };
   }
 
   /**
    * Opens a session for the saved Connection, or answers what the user has to be asked for. The session stays
    * open until it is closed or `signal` is aborted, and its tunnel with it. A failure to connect throws.
    */
-  async function open({ id, project }: ConnectionRef, answers: ConnectAnswers = {}): Promise<Opened> {
+  async function open(
+    { id, project }: ConnectionRef,
+    answers: ConnectAnswers = {},
+    database?: string,
+  ): Promise<Opened> {
     const found = fileOf(project)
       .list()
       .find((connection) => connection.id === id);
     if (!found) throw httpError(404, 'There is no such connection; it may have been deleted');
     const target = inputOf(found);
-    const prepared = await prepare({ target, id, project, saved: target }, answers);
+    const prepared = await prepare({ target, id, project, saved: target, database }, answers);
     if (!prepared.link) return { asked: prepared.asked };
     const { link, keep } = prepared;
     const passed = { tunnel: false, signIn: false };

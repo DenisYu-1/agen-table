@@ -18,6 +18,8 @@ export interface ConsoleTab {
   saved?: SavedQueryRef;
   /** It is in manual transaction mode. */
   manual?: boolean;
+  /** The database it runs on, if not the Connection's own. */
+  database?: string;
 }
 
 // Not `randomUUID`, which a host's page served over plain http does not have.
@@ -42,7 +44,14 @@ interface State {
 function toSave({ tabs, active }: State): string {
   const at = tabs.findIndex(({ id }) => id === active);
   const saved: OpenConsoles = {
-    tabs: tabs.map(({ connection, title, text, saved, manual }) => ({ connection, title, text, saved, manual })),
+    tabs: tabs.map(({ connection, title, text, saved, manual, database }) => ({
+      connection,
+      title,
+      text,
+      saved,
+      manual,
+      database,
+    })),
     ...(at >= 0 && { active: at }),
   };
   return JSON.stringify(saved);
@@ -158,10 +167,10 @@ export function useConsoles(fetchJson: FetchJson) {
     loaded,
     /** Why the tabs are not kept, or not back. */
     problem,
-    open(connection: ConnectionRef, text = '', saved?: SavedQueryRef) {
+    open(connection: ConnectionRef, text = '', saved?: SavedQueryRef, database?: string) {
       const id = newId();
       set((now) => {
-        const tab = { id, connection, text, saved, title: titleAfter(now.tabs, saved?.name) };
+        const tab = { id, connection, text, saved, database, title: titleAfter(now.tabs, saved?.name) };
         return { tabs: [...now.tabs, tab], active: id };
       });
     },
@@ -179,6 +188,9 @@ export function useConsoles(fetchJson: FetchJson) {
         ...now,
         tabs: now.tabs.map((tab) => (tab.id === id ? { ...tab, manual: manual || undefined } : tab)),
       })),
+    /** Has a tab run on another database; left out, on the Connection's own. */
+    setDatabase: (id: string, database?: string) =>
+      set((now) => ({ ...now, tabs: now.tabs.map((tab) => (tab.id === id ? { ...tab, database } : tab)) })),
     /** Closing the one that shows, its neighbour shows next. */
     close: (id: string) =>
       set((now) => {
