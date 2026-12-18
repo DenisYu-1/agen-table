@@ -305,7 +305,7 @@
 /* Separate borders, so that they stay with the header that stays. */
 .agentable .dg { border-collapse: separate; border-spacing: 0; font-family: var(--font-mono); font-size: 12px; }
 .agentable .dg th, .agentable .dg td { border-bottom: 1px solid var(--color-divider); border-right: 1px solid var(--color-divider); padding: 3px 10px; text-align: left; white-space: pre; max-width: 280px; overflow: hidden; text-overflow: ellipsis; }
-.agentable .dg th { position: sticky; top: 0; z-index: 1; background: var(--color-neutral-100); padding: 4px 10px; font-weight: 600; }
+.agentable .dg th { user-select: none; position: sticky; top: 0; z-index: 1; background: var(--color-neutral-100); padding: 4px 10px; font-weight: 600; }
 .agentable.dark .dg th, .agentable.dark .dg td.rn { background: var(--color-neutral-200); }
 .agentable .dg .num { text-align: right; }
 /* Sized by the user: the widths are the columns', whatever is in them. */
@@ -314,6 +314,9 @@
 .agentable .dg.sized .cellinput { min-width: 0; }
 .agentable .dg .colsize { position: absolute; top: 0; right: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; }
 .agentable .dg .colsize:hover, .agentable .dg .colsize:active { background: var(--color-accent); }
+/* Where a dragged column would land. */
+.agentable .dg th.drop-before { box-shadow: inset 2px 0 0 var(--color-accent); }
+.agentable .dg th.drop-after { box-shadow: inset -2px 0 0 var(--color-accent); }
 /* The Current row. First, so that what marks a single cell shows over it. */
 .agentable .dg [aria-current] td { background: color-mix(in srgb, var(--color-accent) 10%, transparent); }
 .agentable .dg td.rn { text-align: right; padding: 0 8px; color: var(--color-neutral-600); background: var(--color-neutral-100); }

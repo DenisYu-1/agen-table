@@ -72,6 +72,8 @@ export function ResultPane(props: Props) {
   const [picked, setPicked] = useState<number>();
   /** The columns the user sized, by statement. */
   const [widths, setWidths] = useState<Record<number, ColumnWidths>>({});
+  /** And the columns they moved. */
+  const [orders, setOrders] = useState<Record<number, string[] | undefined>>({});
   const shown = picked ?? firstShown(outcomes ?? []);
   const outcome = outcomes?.[shown];
   const last = shown === (outcomes?.length ?? 0) - 1;
@@ -166,6 +168,8 @@ export function ResultPane(props: Props) {
             rowAt={(at) => outcome.rows[at]}
             widths={widths[shown]}
             onWidths={(next) => setWidths((now) => ({ ...now, [shown]: next }))}
+            order={orders[shown]}
+            onOrder={(next) => setOrders((now) => ({ ...now, [shown]: next }))}
           />
         )}
         {tab === 'Result' && error === undefined && outcome && 'rows' in outcome && outcome.more && (

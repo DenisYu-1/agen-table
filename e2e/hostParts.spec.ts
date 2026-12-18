@@ -138,6 +138,25 @@ test("a Table tab's column widths are back after a reload", async ({ page, host 
   expect(await width()).toBe(before + 60);
 });
 
+test("a Table tab's column order is back after a reload", async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'customers').dblclick();
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Ada Park');
+  const header = (at: number) => grid(page, 'customers').locator('thead th:not(.rn)').nth(at);
+  const from = (await header(1).boundingBox())!;
+  const to = (await header(0).boundingBox())!;
+  const kept = page.waitForResponse((response) => response.url().includes(API_PATHS.tabStates) && response.request().method() === 'PUT');
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 3, to.y + to.height / 2, { steps: 5 });
+  await page.mouse.up();
+  await expect(cell(page, 'customers', 0, 0)).toHaveText('Ada Park');
+  await kept;
+  await page.reload();
+  await expect(cell(page, 'customers', 0, 0)).toHaveText('Ada Park');
+});
+
 test('a Table tab with pending changes reports them and asks before the host closes it', async ({ page, host }) => {
   await open(page, host.url, host);
   await connectSample(page);

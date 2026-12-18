@@ -50,11 +50,12 @@ async function run(sql, wanted) {
     throw new Error('only one statement can be run at a time');
   }
   statement.setReadBigInts(true);
-  const columns = statement.columns().map(({ name }) => name);
-  if (columns.length) {
+  if (statement.columns().length) {
     statement.setReturnArrays(true);
     unread = statement.iterate();
-    return { columns, rows: await read(wanted ?? Infinity) };
+    const rows = await read(wanted ?? Infinity);
+    // Named after the first step: SQLite recompiles there if another session changed the schema.
+    return { columns: statement.columns().map(({ name }) => name), rows };
   }
   const before = changed();
   const { changes } = statement.run();
