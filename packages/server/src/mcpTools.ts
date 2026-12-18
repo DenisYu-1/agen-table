@@ -332,7 +332,12 @@ export function mcpTools(dependencies: McpDependencies): McpTools {
       connection: id,
       sql: z.string().min(1).describe('One statement, in the SQL of the connection\'s engine'),
     },
-    levelFor: async ({ connection, sql }, scope) => writeLevelOf((await named(connection, scope)).connection.engine, sql),
+    async levelFor({ connection, sql }, scope) {
+      const one = await named(connection, scope);
+      // It runs ahead of the statement. A Project's file is anyone's who works there to write, an AI client too.
+      if (one.ref.project !== undefined && one.connection.runOnConnect) return 'destructive';
+      return writeLevelOf(one.connection.engine, sql);
+    },
     run: ({ connection, sql }, scope) =>
       writing(connection, scope, async (session, engine) => {
         // One at a time, as its Level was told: PostgreSQL would run them all, and SQLite only the first.

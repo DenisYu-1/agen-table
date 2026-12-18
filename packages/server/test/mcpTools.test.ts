@@ -232,6 +232,15 @@ describe('the MCP tools', () => {
         columns: [{ name: 'id' }, { name: 'password' }],
       });
       await expect(call('db_query', { connection: id, sql: 'DROP TABLE users' })).rejects.toThrow('only a single');
+      // A read-only session does not keep `INTO OUTFILE` from writing a file on the server.
+      if (engine !== 'postgresql') {
+        for (const hidden of [
+          "SELECT 1 -- \r'\nINTO OUTFILE '/tmp/agentable-probe' -- '",
+          "SELECT 'a\\' INTO OUTFILE '/tmp/agentable-probe' FROM users -- '",
+        ]) {
+          await expect(call('db_query', { connection: id, sql: hidden })).rejects.toThrow('only a single');
+        }
+      }
       // It passes for a read, and the Engine's read-only session stops what it does.
       const sneaky =
         engine === 'postgresql' ? "SELECT setval('counted', 7)" : 'SELECT writes() AS written';
@@ -405,6 +414,20 @@ describe('the MCP tools', () => {
         "UPDATE users SET email = 'never closed WHERE id = 1",
         'gibberish',
         '-- nothing',
+        // `where` that is no clause: part of a longer name, a parameter, a label.
+        "UPDATE users AS éwhere SET email = 'x'",
+        'DELETE FROM users AS éwhere',
+        'UPDATE users SET email = $where',
+        "UPDATE users SET email = 'x' RETURNING 1 AS where",
+        'ALTER TABLE xéadd DROP COLUMN password',
+        // SQLite reads no further than a NUL.
+        "UPDATE users SET email = 'x' \0 WHERE id = 1",
+        // Only PostgreSQL ends a line comment at a carriage return.
+        ...(engine === 'postgresql' ? [] : ["UPDATE users SET email = 'x' -- \r WHERE id = 1"]),
+        // A continued `E` string goes on with its backslash escapes.
+        ...(engine === 'postgresql' ? ["UPDATE users SET email = E'x'\n'\\' WHERE id = 1 --'"] : []),
+        // Where the server's settings decide whether a backslash escapes, the quotes cannot be told.
+        ...(engine === 'sqlite' ? [] : ["UPDATE users SET email = 'x\\', id = ' WHERE id = 1 -- '"]),
         ...(mysql
           ? [
               'INSERT INTO users (id) VALUES (1) /*! ; DROP TABLE users */',
@@ -428,6 +451,20 @@ describe('the MCP tools', () => {
       'There is no such connection',
     );
     await expect(execute.levelFor!({ connection: id }, { project })).rejects.toThrow('invalid arguments');
+  });
+
+  it('takes a write on a Project connection that runs something on connect for Destructive', async () => {
+    const { save, mcp } = await start();
+    const file = shopFile();
+    const shared = await save(sqlite('Shared', file, { runOnConnect: 'DELETE FROM users' }), project);
+    const mine = await save(sqlite('Mine', file, { runOnConnect: 'PRAGMA foreign_keys = ON' }));
+    const execute = mcp.tools.find((tool) => tool.name === 'db_execute')!;
+    const level = (connection: string) =>
+      execute.levelFor!({ connection, sql: 'DELETE FROM users WHERE id = 1' }, { project });
+
+    // Anyone who can write the Project's file says what is run: it is not told apart.
+    expect(await level(shared)).toBe('destructive');
+    expect(await level(mine)).toBe('write');
   });
 
   it('writes one statement, and answers what it did', async () => {
