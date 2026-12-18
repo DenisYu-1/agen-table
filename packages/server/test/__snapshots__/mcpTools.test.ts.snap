@@ -72,5 +72,30 @@ exports[`the MCP tools > lists its tools 1`] = `
     "level": "read",
     "name": "db_query",
   },
+  {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "description": "The id of the connection, as db_connections lists it",
+          "minLength": 1,
+          "type": "string",
+        },
+        "sql": {
+          "description": "One statement, in the SQL of the connection's engine",
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "connection",
+        "sql",
+      ],
+      "type": "object",
+    },
+    "level": "write",
+    "name": "db_execute",
+  },
 ]
 `;

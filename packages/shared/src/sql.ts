@@ -250,6 +250,53 @@ export function classify(engine: Engine, sql: string): 'read' | 'write' {
   return CARRIES.includes(first) && code.some((word) => WRITES.includes(word)) ? 'write' : 'read';
 }
 
+/** What `CREATE` may make and be a `write`: what it makes holds nothing that runs later, and replaces nothing. */
+const CREATED = /^create (?:(?:global|local|temp|temporary|unlogged|unique|fulltext|spatial|materialized) )*(?:table|index|view|schema|database|sequence|type) /;
+
+/** Whether every action of an `ALTER TABLE` adds something. */
+function onlyAdds(words: string[]): boolean {
+  if (words[1] !== 'table') return false;
+  let at = 2;
+  while (words[at] === 'if' || words[at] === 'exists' || words[at] === 'only') at++;
+  at++;
+  while (words[at] === '.') at += 2;
+  let depth = 0;
+  const starts = [words[at]];
+  for (const [index, word] of words.entries()) {
+    if (word === '(') depth++;
+    else if (word === ')') depth--;
+    else if (word === ',' && !depth && index > at) starts.push(words[index + 1]);
+  }
+  return starts.every((word) => word === 'add');
+}
+
+/**
+ * What running a statement that is to write may cost: `write` for one surely known to add or change rows that its
+ * `WHERE` picks, or to add to the schema; `destructive` for all else, what cannot be told apart included, and so a
+ * statement that only reads. A function that a `write` calls is not looked into.
+ */
+export function writeLevelOf(engine: Engine, sql: string): 'write' | 'destructive' {
+  const { statements, directive } = scan(engine, sql, ';');
+  if (directive || statements.length !== 1) return 'destructive';
+  if (mysqlLike(engine) && /\/\*M?!/i.test(sql)) return 'destructive';
+  const { text } = statements[0]!;
+  if (tokensOf(engine, text).some((token) => token.open && !(engine === 'sqlite' && token.kind === 'comment'))) {
+    return 'destructive';
+  }
+  if (lacksWhere(engine, text)) return 'destructive';
+  const words = codeOf(engine, text).map(({ word }) => word);
+  const said = `${words.join(' ')} `;
+  const surely =
+    /^(?:insert|replace|update|delete) /.test(said) ||
+    // A verb of a `WITH` follows a parenthesis; `FOR UPDATE` and the like do not.
+    (words[0] === 'with' &&
+      !words.includes('merge') &&
+      words.some((word, at) => ['insert', 'update', 'delete'].includes(word) && ['(', ')'].includes(words[at - 1]!))) ||
+    CREATED.test(said) ||
+    (words[0] === 'alter' && onlyAdds(words));
+  return surely ? 'write' : 'destructive';
+}
+
 /**
  * What manual mode begins no transaction before: statements about transactions themselves, and those an Engine
  * refuses, or ignores, inside one.

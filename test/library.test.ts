@@ -114,7 +114,7 @@ describe('the library tarball', () => {
       console.log(handler.mcp.tools.map((tool) => z.object(tool.inputSchema) && tool.name).join());
       await handler.close();
     `);
-    expect(names.trim()).toBe('db_connections,db_describe,db_query');
+    expect(names.trim()).toBe('db_connections,db_describe,db_query,db_execute');
   });
 
   it('has a component entry and a stylesheet that load', () => {

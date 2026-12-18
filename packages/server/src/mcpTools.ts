@@ -3,7 +3,7 @@
  * log: each says the Level it needs, and the host decides who may call it.
  */
 import { safetyOf, type ConnectQuestions, type Connection, type ConnectionRef, type Engine, type ResultColumn, type Value } from '@agentable/shared';
-import { classify } from '@agentable/shared/sql';
+import { classify, splitStatements, writeLevelOf } from '@agentable/shared/sql';
 import { z } from 'zod';
 import type { connectionsFile } from './connections.ts';
 import type { Session } from './drivers/driver.ts';
@@ -106,22 +106,26 @@ function answerOf(columns: ResultColumn[], rows: Value[][], more: boolean) {
   return { columns: names, rows: kept, ...((more || cut || dropped) && { truncated: true as const }) };
 }
 
-/** A tool whose `run` gets its arguments checked against its own schema. */
+/** A tool whose `run` and `levelFor` get their arguments checked against its own schema. */
 function tool<Shape extends z.ZodRawShape>(of: {
   name: string;
   description: string;
   level: McpLevel;
   inputSchema: Shape;
+  levelFor?(args: z.infer<z.ZodObject<Shape>>, scope: McpScope): Promise<McpLevel>;
   run(args: z.infer<z.ZodObject<Shape>>, scope: McpScope): Promise<object>;
 }): McpTool {
   const schema = z.object(of.inputSchema);
+  const checked = (args: Record<string, unknown>) => {
+    const parsed = schema.safeParse(args);
+    if (!parsed.success) throw new Error(`invalid arguments: ${z.prettifyError(parsed.error)}`);
+    return parsed.data as z.infer<z.ZodObject<Shape>>;
+  };
+  const { levelFor, run, ...described } = of;
   return {
-    ...of,
-    async run(args, scope) {
-      const parsed = schema.safeParse(args);
-      if (!parsed.success) throw new Error(`invalid arguments: ${z.prettifyError(parsed.error)}`);
-      return of.run(parsed.data as z.infer<z.ZodObject<Shape>>, scope);
-    },
+    ...described,
+    ...(levelFor && { levelFor: async (args, scope) => levelFor(checked(args), scope) }),
+    run: async (args, scope) => run(checked(args), scope),
   };
 }
 
@@ -159,18 +163,26 @@ export function mcpTools(dependencies: McpDependencies): McpTools {
     return one;
   }
 
+  async function named(id: string, scope: McpScope): Promise<Reachable> {
+    const one = await find(id, scope);
+    if (!one) throw new Error(`There is no such connection: ${id}`);
+    return one;
+  }
+
   /**
-   * `work` on a session of its own, in which the Engine itself cannot write. Fails, and ends the session, when
-   * the caller gives up or the call takes too long. No error says where the Connection goes or as whom.
+   * `work` on a session of its own. Fails, and ends the session, when the caller gives up or the call takes too
+   * long. No error says where the Connection goes or as whom.
    * ponytail: each call connects anew, tunnel included; keep sessions once that is too slow.
    */
-  function reading<T extends object>(id: string, scope: McpScope, work: (session: Session, engine: Engine) => Promise<T>) {
+  function onSession<T extends object>(
+    scope: McpScope,
+    of: () => Promise<Reachable>,
+    change: Partial<Connection> | undefined,
+    work: (session: Session, engine: Engine) => Promise<T>,
+  ) {
     return within(scope, async (signal) => {
-      const one = await find(id, scope);
-      if (!one) throw new Error(`There is no such connection: ${id}`);
+      const one = await of();
       const { connection, ref } = one;
-      // What the user wants run on connect, and the time zone, are statements that a read-only session refuses.
-      const change = { readOnly: true, timeZone: undefined, runOnConnect: undefined };
       const opened = await sessions(signal)
         .open(ref, {}, undefined, change)
         .catch(async (error: Error) => {
@@ -188,6 +200,24 @@ export function mcpTools(dependencies: McpDependencies): McpTools {
       }
     });
   }
+
+  /** `work` on a session in which the Engine itself cannot write. */
+  const reading = <T extends object>(id: string, scope: McpScope, work: (session: Session, engine: Engine) => Promise<T>) =>
+    // What the user wants run on connect, and the time zone, are statements that a read-only session refuses.
+    onSession(scope, () => named(id, scope), { readOnly: true, timeZone: undefined, runOnConnect: undefined }, work);
+
+  /** `work` on a session that may write; a Read-only connection is refused before it is reached. */
+  const writing = <T extends object>(id: string, scope: McpScope, work: (session: Session, engine: Engine) => Promise<T>) =>
+    onSession(
+      scope,
+      async () => {
+        const one = await named(id, scope);
+        if (safetyOf(one.connection).readOnly) throw new Error('This connection is read only; nothing can be written');
+        return one;
+      },
+      undefined,
+      work,
+    );
 
   /** `work`, but not for longer than a call may take; the signal it is given aborts when it is given up. */
   async function within<T>(scope: McpScope, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
@@ -292,8 +322,35 @@ export function mcpTools(dependencies: McpDependencies): McpTools {
       }),
   });
 
+  const execute = tool({
+    name: 'db_execute',
+    description:
+      'Runs one statement that writes (INSERT, UPDATE, DELETE, CREATE, ALTER, DROP and the like), committed at once. ' +
+      'Answers how many rows it affected, or the rows of a RETURNING clause. Use db_query to read.',
+    level: 'write',
+    inputSchema: {
+      connection: id,
+      sql: z.string().min(1).describe('One statement, in the SQL of the connection\'s engine'),
+    },
+    levelFor: async ({ connection, sql }, scope) => writeLevelOf((await named(connection, scope)).connection.engine, sql),
+    run: ({ connection, sql }, scope) =>
+      writing(connection, scope, async (session, engine) => {
+        // One at a time, as its Level was told: PostgreSQL would run them all, and SQLite only the first.
+        if (splitStatements(engine, sql).length !== 1) throw new Error('only a single statement can be run');
+        const result = await session.run(sql);
+        if (!('columns' in result)) return result;
+        const { columns, rows } = result;
+        try {
+          return answerOf(columns, rows.slice(0, MAX_ROWS), rows.length > MAX_ROWS);
+        } catch (error) {
+          // It is written already: a failure would have the caller write it again.
+          return { columns: [], rows: [], notice: `done, but its rows are not shown: ${(error as Error).message}` };
+        }
+      }),
+  });
+
   return {
-    tools: [connections, describe, query],
+    tools: [connections, describe, query, execute],
     connectionOf: (args) => (typeof args.connection === 'string' ? args.connection : undefined),
     async connectionInfo(id, scope) {
       const one = await find(id, scope);

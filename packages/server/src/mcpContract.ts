@@ -19,6 +19,11 @@ export interface McpTool {
   name: string;
   description: string;
   level: McpLevel;
+  /**
+   * The Level one call needs, where its arguments decide it; `level` is then the least it is. Fails where that
+   * cannot be told: the call must then not be run.
+   */
+  levelFor?(args: Record<string, unknown>, scope: McpScope): Promise<McpLevel>;
   /** A zod shape: the fields of the arguments. */
   inputSchema: z.ZodRawShape;
   run(args: Record<string, unknown>, scope: McpScope): Promise<unknown>;

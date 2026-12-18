@@ -245,6 +245,16 @@ describe('the MCP tools', () => {
       await expect(call('db_query', { connection: id, sql: sneaky })).rejects.toThrow(/read.only/i);
       expect(await databases.query(engine, 'SELECT id FROM users')).toHaveLength(1);
     });
+
+    it('writes', async () => {
+      const { save, call } = await start();
+      const id = await save(connection());
+
+      expect(await call('db_execute', { connection: id, sql: "INSERT INTO users VALUES (3, 'y');" })).toEqual({
+        affected: 1,
+      });
+      expect(await databases.query(engine, 'SELECT id FROM users WHERE id = 3')).toHaveLength(1);
+    });
   });
 
   const unreachable = { engine: 'postgresql', host: '127.0.0.1', port: 1, user: 'sesame-user', password: 'sesame-pass' };
@@ -273,9 +283,9 @@ describe('the MCP tools', () => {
     const id = await save({ name: 'S', engine: 'postgresql', ...SERVERS.postgresql, database: 'postgres', tlsMode: 'prefer' });
     const sql = `SELECT * FROM "${user}@${host}:${port} ${password}"`;
 
-    await expect(call('db_query', { connection: id, sql })).rejects.toThrow(
-      'relation "●●●@●●●:●●● ●●●" does not exist',
-    );
+    for (const name of ['db_query', 'db_execute']) {
+      await expect(call(name, { connection: id, sql })).rejects.toThrow('relation "●●●@●●●:●●● ●●●" does not exist');
+    }
   });
 
   it('fails a call at once when something would have to be asked of the user', async () => {
@@ -319,6 +329,155 @@ describe('the MCP tools', () => {
 
     expect(await call('db_query', { connection: shared, sql })).toMatchObject({ rows: [{ n: '2' }] });
     await expect(call('db_query', { connection: keyed, sql })).rejects.toThrow('connect it in the app first');
+  });
+
+  describe.each(['mysql', 'mariadb', 'postgresql', 'sqlite'] as const)('the Level db_execute needs on %s', (engine) => {
+    /** Saved, and never connected to: the Level is told from the statement. */
+    async function levels() {
+      const { save, mcp } = await start();
+      const server = { host: '127.0.0.1', port: 1, user: 'u', database: 'd' };
+      const id = await save(engine === 'sqlite' ? sqlite('Shop', shopFile()) : { name: 'Shop', engine, ...server });
+      const execute = mcp.tools.find((tool) => tool.name === 'db_execute')!;
+      return async (statements: string[]) =>
+        Object.fromEntries(
+          await Promise.all(
+            statements.map(async (sql) => [sql, await execute.levelFor!({ connection: id, sql }, { project })] as const),
+          ),
+        );
+    }
+    const each = (statements: string[], level: string) =>
+      Object.fromEntries(statements.map((sql) => [sql, level]));
+    const mysql = engine === 'mysql' || engine === 'mariadb';
+
+    it('is Write for what surely only writes', async () => {
+      const writes = [
+        "INSERT INTO users (email) VALUES ('a;b -- drop')",
+        'INSERT INTO users (email) SELECT email FROM users;',
+        "UPDATE users SET email = 'x' WHERE id = 1",
+        '/* DROP TABLE users */ DELETE FROM users WHERE id = 1 -- ; TRUNCATE users',
+        'WITH old AS (SELECT id FROM users) DELETE FROM users WHERE id IN (SELECT id FROM old)',
+        'CREATE TABLE t (id INTEGER PRIMARY KEY)',
+        'CREATE UNIQUE INDEX i ON users (email)',
+        'CREATE VIEW v AS SELECT id FROM users',
+        'ALTER TABLE users ADD COLUMN age INTEGER',
+        ...(engine === 'sqlite' ? ["INSERT OR REPLACE INTO users (id, email) VALUES (1, 'x')"] : []),
+        ...(mysql ? ["REPLACE INTO users (id, email) VALUES (1, 'x')", 'ALTER TABLE users ADD a INT, ADD INDEX (a)'] : []),
+        ...(mysql ? ["INSERT INTO users (id) VALUES (1) ON DUPLICATE KEY UPDATE email = 'x'"] : []),
+        ...(engine === 'postgresql'
+          ? [
+              'WITH gone AS (DELETE FROM users WHERE id = 1 RETURNING *) INSERT INTO old SELECT * FROM gone',
+              "INSERT INTO users (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET email = 'x'",
+            ]
+          : []),
+      ];
+      const level = await levels();
+      expect(await level(writes)).toEqual(each(writes, 'write'));
+    });
+
+    it('is Destructive for what drops, changes every row, or cannot be told', async () => {
+      const destructive = [
+        'DROP TABLE users',
+        'drop/**/table users',
+        'TRUNCATE TABLE users',
+        'ALTER TABLE users DROP COLUMN password',
+        'ALTER TABLE users ADD COLUMN age INTEGER, DROP COLUMN password',
+        'ALTER TABLE users RENAME TO people',
+        'ALTER TABLE users MODIFY email VARCHAR(1)',
+        'ALTER TABLE users ALTER COLUMN email TYPE VARCHAR(1)',
+        "UPDATE users SET email = 'x'",
+        'DELETE FROM users',
+        'UPDATE users SET email = (SELECT email FROM other WHERE other.id = 1)',
+        'DELETE FROM users -- WHERE id = 1',
+        'WITH old AS (SELECT id FROM users WHERE id = 1) DELETE FROM users',
+        'WITH gone AS (DELETE FROM users RETURNING *) SELECT * FROM gone WHERE id = 1',
+        "INSERT INTO users (email) VALUES ('x'); DROP TABLE users",
+        "UPDATE users SET email = 'x' WHERE id = 1; UPDATE users SET email = 'y' WHERE id = 2",
+        'CREATE OR REPLACE VIEW v AS SELECT 1',
+        'CREATE TRIGGER t AFTER INSERT ON users BEGIN DELETE FROM users; END',
+        'GRANT ALL ON users TO someone',
+        'VACUUM',
+        'PRAGMA user_version = 3',
+        'SELECT wipe_everything()',
+        'WITH a AS (SELECT 1) SELECT * FROM a',
+        'EXPLAIN ANALYZE DELETE FROM users WHERE id = 1',
+        'MERGE INTO users USING other ON users.id = other.id WHEN MATCHED THEN DELETE',
+        'DO $$ BEGIN DELETE FROM users; END $$',
+        "UPDATE users SET email = 'never closed WHERE id = 1",
+        'gibberish',
+        '-- nothing',
+        ...(mysql
+          ? [
+              'INSERT INTO users (id) VALUES (1) /*! ; DROP TABLE users */',
+              'DELETE FROM users /*!50000 WHERE id = 1 */',
+              'ALTER IGNORE TABLE users ADD UNIQUE (email)',
+              'DELIMITER $$\nINSERT INTO users (id) VALUES (1)$$',
+            ]
+          : []),
+      ];
+      const level = await levels();
+      expect(await level(destructive)).toEqual(each(destructive, 'destructive'));
+    });
+  });
+
+  it('has no Level for a call it cannot tell about', async () => {
+    const { save, mcp } = await start();
+    const id = await save(sqlite('Other', shopFile()), join(root, 'other'));
+    const execute = mcp.tools.find((tool) => tool.name === 'db_execute')!;
+
+    await expect(execute.levelFor!({ connection: id, sql: 'DELETE FROM users' }, { project })).rejects.toThrow(
+      'There is no such connection',
+    );
+    await expect(execute.levelFor!({ connection: id }, { project })).rejects.toThrow('invalid arguments');
+  });
+
+  it('writes one statement, and answers what it did', async () => {
+    const { save, call } = await start();
+    const id = await save(sqlite('Shop', shopFile()));
+    const execute = (sql: string) => call('db_execute', { connection: id, sql });
+
+    expect(await execute("UPDATE users SET email = 'eve@example.com' WHERE id = 2")).toEqual({ affected: 1 });
+    expect(await execute('DELETE FROM users WHERE id = 1 RETURNING id, email')).toEqual({
+      columns: ['id', 'email'],
+      rows: [{ id: '1', email: 'ada@example.com' }],
+    });
+    await expect(execute("INSERT INTO users (email) VALUES ('a'); DELETE FROM users")).rejects.toThrow(
+      'only a single statement',
+    );
+    await expect(execute('DELETE FROM nowhere WHERE id = 1')).rejects.toThrow('no such table');
+    expect(await call('db_query', { connection: id, sql: 'SELECT email FROM users' })).toMatchObject({
+      rows: [{ email: 'eve@example.com' }],
+    });
+  });
+
+  it('cuts the rows a write returns, and does not fail a write that was done', async () => {
+    const { save, call } = await start();
+    const id = await save(sqlite('Shop', shopFile()));
+    const execute = (sql: string) => call<{ rows: unknown[]; truncated?: true; notice?: string }>('db_execute', { connection: id, sql });
+
+    const many = await execute(
+      'WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1500) ' +
+        "INSERT INTO users (email) SELECT 'x' FROM n RETURNING id",
+    );
+    expect([many.rows.length, many.truncated]).toEqual([1000, true]);
+
+    const twice = await execute('DELETE FROM users WHERE id = 1 RETURNING id, id');
+    expect(twice.notice).toContain('two columns are called id');
+    expect(await call('db_query', { connection: id, sql: 'SELECT count(*) AS n FROM users' })).toMatchObject({
+      rows: [{ n: '1501' }],
+    });
+  });
+
+  it('writes nothing on a Read-only connection', async () => {
+    const { save, call } = await start();
+    const file = shopFile();
+    const id = await save(sqlite('Shop', file, { readOnly: true }));
+
+    await expect(call('db_execute', { connection: id, sql: 'DELETE FROM users WHERE id = 1' })).rejects.toThrow(
+      'read only',
+    );
+    expect(await call('db_query', { connection: id, sql: 'SELECT count(*) AS n FROM users' })).toMatchObject({
+      rows: [{ n: '2' }],
+    });
   });
 
   it('lists its tools', async () => {
