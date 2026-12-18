@@ -2,7 +2,7 @@
  * The database tools an Embedding host lends to AI clients (ADR 0001). They hold no AI access check, approval or
  * log: each says the Level it needs, and the host decides who may call it.
  */
-import { safetyOf, type ConnectQuestions, type Connection, type ConnectionRef, type Engine, type ResultColumn, type Value } from '@agentable/shared';
+import { safetyOf, type ConnectQuestions, type Connection, type ConnectionInput, type ConnectionRef, type Engine, type ResultColumn, type Value } from '@agentable/shared';
 import { classify, splitStatements, writeLevelOf } from '@agentable/shared/sql';
 import { z } from 'zod';
 import type { connectionsFile } from './connections.ts';
@@ -61,6 +61,29 @@ function unreachable(error: Error): Error {
   const cause = error.cause as (NodeJS.ErrnoException & { errors?: NodeJS.ErrnoException[] }) | undefined;
   const code = cause?.code ?? cause?.errors?.[0]?.code;
   return new Error(`could not connect to the database${code ? ` (${code})` : ''}; test the connection in the app`);
+}
+
+/** Letters, digits and `._:+[]-`, with `user@` before it; no part starts with `-`. */
+const PLAIN_HOST = /^(?!-)(?!.*@-)[\p{L}\p{N}._:+[\]@-]+$/u;
+
+/**
+ * A Project's file is anyone's who works there to write, an AI client too, and no one is asked before a lent tool
+ * connects: it may not say what runs on this machine.
+ */
+function runsNothing(target: ConnectionInput) {
+  if (target.engine === 'sqlite' || !target.sshHost) return;
+  if (target.sshPath !== undefined) {
+    throw new Error(
+      "this project connection names the ssh program to run (sshPath), which these tools never do; remove it from the project's file, or use a personal connection",
+    );
+  }
+  // The system `ssh` puts the name into commands of the user's configuration that a shell runs (`%h` in
+  // `ProxyCommand`, `Match exec`), and before OpenSSH 9.6 it does so whatever the name holds.
+  if (target.sshAuth === 'system' && !PLAIN_HOST.test(target.sshHost)) {
+    throw new Error(
+      'this project connection has an SSH host that is not a plain host name or alias (sshHost), so these tools do not hand it to ssh',
+    );
+  }
 }
 
 /** Why a call cannot go on, when going on would take an answer from the user. */
@@ -184,7 +207,7 @@ export function mcpTools(dependencies: McpDependencies): McpTools {
       const one = await of();
       const { connection, ref } = one;
       const opened = await sessions(signal)
-        .open(ref, {}, undefined, change)
+        .open(ref, {}, undefined, change, ref.project === undefined ? undefined : runsNothing)
         .catch(async (error: Error) => {
           // With a cause it is the database's or the tunnel's own, which may name an address or a user.
           if (error.cause === undefined || connection.engine === 'sqlite') throw await scrubbed(error, one);

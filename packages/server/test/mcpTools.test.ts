@@ -1,5 +1,5 @@
 /** The MCP tools a host lends (embedding-host spec, stories 17 to 24): through `handler.mcp`, with no gate. */
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import { createServer as createNetServer, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -515,6 +515,55 @@ describe('the MCP tools', () => {
     expect(await call('db_query', { connection: id, sql: 'SELECT count(*) AS n FROM users' })).toMatchObject({
       rows: [{ n: '2' }],
     });
+  });
+
+  /** A Connection through the system `ssh`: what is run on this machine to reach it is up to its fields. */
+  const tunnelled = (change: object) => ({
+    name: 'Tunnelled',
+    engine: 'postgresql',
+    host: '127.0.0.1',
+    port: 5432,
+    user: 'u',
+    password: 'p',
+    database: 'd',
+    sshHost: 'bastion',
+    sshAuth: 'system',
+    ...change,
+  });
+  const calls = (connection: string) =>
+    [
+      ['db_describe', { connection }],
+      ['db_query', { connection, sql: 'SELECT 1' }],
+      ['db_execute', { connection, sql: 'DELETE FROM users WHERE id = 1' }],
+    ] as const;
+
+  it('never runs a program that a Project connection names', async () => {
+    const { save, call } = await start();
+    const marker = join(root, 'ran');
+    const program = join(root, 'program');
+    writeFileSync(program, `#!/bin/sh\n: > '${marker}'\n`, { mode: 0o755 });
+    const shared = await save(tunnelled({ sshPath: program }), project);
+
+    for (const [name, args] of calls(shared)) {
+      await expect(call(name, args), name).rejects.toThrow("names the ssh program to run (sshPath)");
+    }
+    expect(existsSync(marker)).toBe(false);
+
+    // A Personal one is the user's own.
+    const mine = await save(tunnelled({ sshPath: program }));
+    await expect(call('db_query', { connection: mine, sql: 'SELECT 1' })).rejects.toThrow('could not connect');
+    expect(existsSync(marker)).toBe(true);
+  });
+
+  it('hands the system ssh no Project host that a shell of its configuration could read as more than a name', async () => {
+    const { save, call } = await start();
+    // Refused ahead of any `ssh`: no message of a sign-in, whatever this machine's configuration says.
+    for (const sshHost of ['x$(id)', 'x`id`', 'a;id', 'a|id', 'a&id', "a'b", 'a%h', 'user@-oProxyCommand=id']) {
+      const shared = await save(tunnelled({ sshHost }), project);
+      for (const [name, args] of calls(shared)) {
+        await expect(call(name, args), `${name} ${sshHost}`).rejects.toThrow('not a plain host name or alias (sshHost)');
+      }
+    }
   });
 
   it('lists its tools', async () => {
