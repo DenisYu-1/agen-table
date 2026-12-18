@@ -98,6 +98,8 @@ export interface TableTabState {
   pending?: PendingJson;
   /** The columns the user sized. */
   widths?: ColumnWidths;
+  /** The columns as the user arranged them. */
+  order?: string[];
 }
 
 /** What a Table tab tells an Agent of itself: the table, what narrows its rows, and the Connection. */
@@ -146,6 +148,7 @@ export function TableTab(props: Props) {
   const [editable, setEditable] = useState<GridEditable>();
   const [reviewing, setReviewing] = useState(false);
   const [widths, setWidths] = useState(kept?.widths);
+  const [order, setOrder] = useState(kept?.order);
 
   /** The rows read, by page. */
   const pages = useRef(new Map<number, Value[][]>());
@@ -329,8 +332,8 @@ export function TableTab(props: Props) {
   const { pending } = edits;
   useEffect(() => {
     const changed = pendingCount(pending) > 0;
-    onState?.({ ...applied, ...(changed && { pending: pendingToJson(pending) }), ...(widths && { widths }) });
-  }, [onState, applied, pending, widths]);
+    onState?.({ ...applied, ...(changed && { pending: pendingToJson(pending) }), ...(widths && { widths }), ...(order && { order }) });
+  }, [onState, applied, pending, widths, order]);
   /** The host asked to close the tab, and waits for the answer. */
   const [closing, setClosing] = useState<(agreed: boolean) => void>();
   const revertAll = useRef(edits.revertAll);
@@ -489,6 +492,8 @@ export function TableTab(props: Props) {
         editing={edits.editing}
         widths={widths}
         onWidths={setWidths}
+        order={order}
+        onOrder={setOrder}
       />}
       {!lost && <div className="flex h-7 flex-none items-center gap-3 border-t border-divider px-2">
         <span role="status" aria-label="Row count" className="help">

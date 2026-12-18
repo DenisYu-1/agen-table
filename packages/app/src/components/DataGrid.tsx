@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ClipboardEvent,
@@ -37,14 +38,28 @@ const NEW_WIDTH = 160;
 /** Columns the user sized, by `widthKeys`. Once there is one, every column keeps its width. */
 export type ColumnWidths = Record<string, number>;
 
+/** A drag of a header shorter than this, in pixels, is a click. */
+const DRAG_FROM = 5;
+
 /** A column's name; two columns may have one, and then the later ones are numbered. */
-function widthKeys(columns: GridColumn[]): string[] {
+function columnKeys(columns: GridColumn[]): string[] {
   const seen = new Map<string, number>();
   return columns.map(({ name }) => {
     const before = seen.get(name) ?? 0;
     seen.set(name, before + 1);
     return before ? `${name}\n${before}` : name;
   });
+}
+
+/** Which column of the data shows at each place: the kept order, then the columns it does not name. */
+function placesOf(columns: GridColumn[], order: string[] = []): number[] {
+  const left = new Map(columnKeys(columns).map((key, at) => [key, at]));
+  const named = order.flatMap((key) => {
+    const at = left.get(key);
+    left.delete(key);
+    return at === undefined ? [] : [at];
+  });
+  return [...named, ...left.values()];
 }
 
 /** How wide a cell has to be to show all it holds, its own buttons and the resize handle aside. */
@@ -126,6 +141,7 @@ const Row = memo(function Row({
   row,
   index,
   columns,
+  places,
   from,
   to,
   cursor,
@@ -137,6 +153,8 @@ const Row = memo(function Row({
   index: number;
   editing?: GridEditing;
   columns: GridColumn[];
+  /** The column of the data at each place shown; `from`, `to` and `cursor` are places shown. */
+  places: number[];
   /** The selected columns of this row; `from` is -1 where it has none. */
   from: number;
   to: number;
@@ -153,34 +171,35 @@ const Row = memo(function Row({
       <td className={from === 0 && to === columns.length - 1 ? 'rn sel' : 'rn'} data-r={index}>
         {index + 1}
       </td>
-      {columns.map(({ numeric, uuid, picker, follows }, at) => {
+      {places.map((column, at) => {
+        const { numeric, uuid, picker, follows } = columns[column]!;
         const selected = at >= from && at <= to;
-        const { value, changed } = editing && row ? editing.cell(index, at, row) : { value: row?.[at], changed: false };
+        const { value, changed } = editing && row ? editing.cell(index, column, row) : { value: row?.[column], changed: false };
         const className = [numeric && 'num', selected && 'sel', at === cursor && 'cur', follows && 'fk', changed && 'chg'].filter(Boolean).join(' ');
-        const typing = editing?.editing?.target === index && editing.editing.column === at ? editing.editing : undefined;
+        const typing = editing?.editing?.target === index && editing.editing.column === column ? editing.editing : undefined;
         return (
           <td
-            key={at}
+            key={column}
             className={className || undefined}
             data-r={index}
             data-c={at}
             data-selected={selected || undefined}
             data-changed={changed || undefined}
-            onDoubleClick={editing && row ? () => editing.onEdit(index, at, row) : undefined}
+            onDoubleClick={editing && row ? () => editing.onEdit(index, column, row) : undefined}
           >
             {typing && editing ? (
               <CellInput editing={editing} text={typing.text} invalid={typing.invalid} picker={picker} uuid={uuid} />
             ) : row ? (
               <>
                 <Cell value={value} uuid={uuid} />
-                {follows && onFollow && row[at] !== null && (
+                {follows && onFollow && row[column] !== null && (
                   <button
                     type="button"
                     className="fk-go"
                     aria-label="Follow foreign key"
                     title="Follow foreign key (Ctrl/Cmd+click)"
                     // Mousedown bubbles to the grid and selects the cell; Ctrl/Cmd+mousedown already followed.
-                    onClick={(event) => !(event.ctrlKey || event.metaKey) && onFollow(row, at)}
+                    onClick={(event) => !(event.ctrlKey || event.metaKey) && onFollow(row, column)}
                   >
                     <Link2 size={12} strokeWidth={1.75} aria-hidden />
                   </button>
@@ -238,24 +257,25 @@ function CellInput({
 }
 
 /** A new row, above the rows read: its cells are told by a target below zero. */
-function NewRow({ target, columns, editing }: { target: number; columns: GridColumn[]; editing: GridEditing }) {
+function NewRow({ target, columns, places, editing }: { target: number; columns: GridColumn[]; places: number[]; editing: GridEditing }) {
   return (
     <tr className="new" data-target={target} aria-current={editing.active?.target === target || undefined}>
       <td className="rn">+</td>
-      {columns.map(({ numeric, uuid, picker }, at) => {
-        const { value, changed } = editing.cell(target, at);
-        const active = editing.active?.target === target && editing.active.column === at;
-        const typing = editing.editing?.target === target && editing.editing.column === at ? editing.editing : undefined;
+      {places.map((column) => {
+        const { numeric, uuid, picker } = columns[column]!;
+        const { value, changed } = editing.cell(target, column);
+        const active = editing.active?.target === target && editing.active.column === column;
+        const typing = editing.editing?.target === target && editing.editing.column === column ? editing.editing : undefined;
         const className = [numeric && 'num', changed && 'chg', active && 'act'].filter(Boolean).join(' ');
         return (
           <td
-            key={at}
+            key={column}
             className={className || undefined}
             data-changed={changed || undefined}
-            onClick={() => editing.onActivate(target, at)}
-            onDoubleClick={() => editing.onEdit(target, at)}
+            onClick={() => editing.onActivate(target, column)}
+            onDoubleClick={() => editing.onEdit(target, column)}
             // Before it bubbles to the grid, which opens the cell menu.
-            onContextMenu={() => editing.onActivate(target, at)}
+            onContextMenu={() => editing.onActivate(target, column)}
           >
             {typing ? (
               <CellInput editing={editing} text={typing.text} invalid={typing.invalid} picker={picker} uuid={uuid} />
@@ -296,13 +316,16 @@ interface Props {
   /** Left out, each column is as wide as what it shows. */
   widths?: ColumnWidths;
   onWidths: (widths: ColumnWidths) => void;
+  /** The columns as the user arranged them, by `columnKeys`; left out, as the data has them. */
+  order?: string[];
+  onOrder: (order: string[] | undefined) => void;
 }
 
 /**
  * Rows in a table, of which only those in view are drawn: a large table scrolls as smoothly as a small one.
  * It is the one grid of Console results and of tables.
  */
-export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, conditionOf, onFilter, editing, widths, onWidths }: Props) {
+export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, conditionOf, onFilter, editing, widths, onWidths, order, onOrder }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: GUESSED_HEIGHT });
   const [selection, setSelection] = useState<Selection>();
@@ -344,6 +367,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     if (to > from) onView?.(from, to);
   }, [from, to, onView, version]);
 
+  // Everything the user points at is a place shown; what the data and the changes are told by is `places` of it.
+  const places = useMemo(() => placesOf(columns, order), [columns, order]);
   const last = { row: rowCount - 1, col: columns.length - 1 };
   const live = rowCount > 0 && columns.length > 0;
   // Held to what is there: the rows or columns may have become fewer.
@@ -359,6 +384,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const active = onNewRow ? undefined : chosen;
   const range = active && selectedRange(active);
   const cursor = active?.cursor;
+  /** The column of the data under the cursor. */
+  const at = cursor && places[cursor.col];
 
   /** Scrolls the rows so that the cursor's row shows; its column is brought in once its cell is drawn. */
   const reveal = (row: number) => {
@@ -389,7 +416,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const onActivate = editing?.onActivate;
   // Before the next key can be pressed: Copy must not still mean the new row that was left.
   useLayoutEffect(() => {
-    if (chosen && onActivate) onActivate(chosen.cursor.row, chosen.cursor.col);
+    if (chosen && onActivate) onActivate(chosen.cursor.row, places[chosen.cursor.col]!);
     // `selection` too: a click on the cursor's cell comes back to it from a new row. And so does a new row that is gone.
   }, [selection, chosen?.cursor.row, chosen?.cursor.col, onActivate, target === undefined]);
 
@@ -401,7 +428,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const cellAt = (target: number, column: number): ActedCell =>
     isNewRow(target) ? { target, column, added: editing?.added ?? 0 } : { target, column, read: rowAt(target) };
   /** The cell the keys act on. */
-  const keysCell = onNewRow ? cellAt(target, editing!.active!.column) : cursor && cellAt(cursor.row, cursor.col);
+  const keysCell = onNewRow ? cellAt(target, editing!.active!.column) : cursor && cellAt(cursor.row, at!);
   /** The cell is still where it was: its row was not replaced by another. */
   const inPlace = (cell: ActedCell) => ('added' in cell ? cell.added === editing?.added : rowAt(cell.target) === cell.read);
   const canChange = (cell: ActedCell) =>
@@ -436,15 +463,15 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     if (onNewRow && !(modified && event.key === 'a')) {
       // The new rows are above the rows read, the first one on top.
       const { added, active: on, onActivate: activate } = editing!;
-      const at = { row: insertOf(target), col: on!.column };
-      const next = moveSelection({ anchor: at, cursor: at }, { key: event.key, shift: event.shiftKey, ctrl: modified }, { rows: added + rowCount, cols: columns.length, page })?.cursor;
+      const from = { row: insertOf(target), col: places.indexOf(on!.column) };
+      const next = moveSelection({ anchor: from, cursor: from }, { key: event.key, shift: event.shiftKey, ctrl: modified }, { rows: added + rowCount, cols: columns.length, page })?.cursor;
       if (!next) return;
       event.preventDefault();
       if (next.row >= added) {
         const cell = { row: next.row - added, col: next.col };
         return pick({ anchor: cell, cursor: cell });
       }
-      activate(newRow(next.row), next.col);
+      activate(newRow(next.row), places[next.col]!);
       scroller.current!.querySelectorAll('tr.new')[next.row]?.children[next.col + 1]?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       return;
     }
@@ -456,9 +483,9 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     }
     if (modified && event.key === 'Enter') {
       const row = cursor && rowAt(cursor.row);
-      if (cursor && row && columns[cursor.col]?.follows) {
+      if (row && columns[at!]?.follows) {
         event.preventDefault();
-        onFollow?.(row, cursor.col);
+        onFollow?.(row, at!);
       }
       return;
     }
@@ -494,11 +521,12 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     byMouse.current = true;
     // Ctrl/Cmd+click on a foreign key cell opens the row it points at.
     const clicked = found.col === undefined ? undefined : rowAt(found.row);
-    if ((event.ctrlKey || event.metaKey) && clicked && found.col !== undefined && columns[found.col]?.follows && clicked[found.col] !== null) {
+    const column = found.col === undefined ? undefined : places[found.col]!;
+    if ((event.ctrlKey || event.metaKey) && clicked && column !== undefined && columns[column]?.follows && clicked[column] !== null) {
       event.preventDefault();
-      const cell = { row: found.row, col: found.col };
+      const cell = { row: found.row, col: found.col! };
       setSelection({ anchor: cell, cursor: cell });
-      onFollow?.(clicked, found.col);
+      onFollow?.(clicked, column);
       return;
     }
     // A row number takes the whole row.
@@ -528,8 +556,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         byMouse.current = true;
         setSelection({ anchor: { row, col }, cursor: { row, col } });
       }
-      on = inside ? cellAt(cursor!.row, cursor!.col) : cellAt(row, col);
-    } else if (added) on = cellAt(Number(added.parentElement!.dataset.target), added.cellIndex - 1);
+      on = inside ? cellAt(cursor!.row, at!) : cellAt(row, places[col]!);
+    } else if (added) on = cellAt(Number(added.parentElement!.dataset.target), places[added.cellIndex - 1]!);
     else return;
     event.preventDefault();
     openMenu(event.clientX, event.clientY, on);
@@ -549,7 +577,11 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
       const { column } = editing!.active!;
       return copied(editing!.cell(target, column).value, columns[column]?.uuid);
     }
-    return active && toTsv(rowAt, active, columns.map(({ uuid }) => !!uuid));
+    const shownRow = (index: number) => {
+      const row = rowAt(index);
+      return row && places.map((column) => row[column]!);
+    };
+    return active && toTsv(shownRow, active, places.map((column) => !!columns[column]!.uuid));
   };
   const copy = async () => {
     try {
@@ -593,24 +625,25 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   };
 
   const cursorRow = cursor && rowAt(cursor.row);
-  const cursorColumn = cursor && columns[cursor.col];
-  const shownValue = cursorRow && cursor ? cursorRow[cursor.col] : undefined;
-  const condition = menu && cursorRow && cursor ? conditionOf?.(cursorRow, cursor.col) : undefined;
+  const cursorColumn = cursor && columns[at!];
+  const shownValue = cursorRow ? cursorRow[at!] : undefined;
+  const condition = menu && cursorRow ? conditionOf?.(cursorRow, at!) : undefined;
   const viewed = shownValue === undefined ? undefined : valueView(shownValue, cursorColumn?.uuid);
 
   const rows = [];
-  for (let at = from; at < to; at++) {
-    const inside = range && at >= range.fromRow && at <= range.toRow;
+  for (let index = from; index < to; index++) {
+    const inside = range && index >= range.fromRow && index <= range.toRow;
     rows.push(
       <Row
-        key={at}
-        row={rowAt(at)}
-        index={at}
+        key={index}
+        row={rowAt(index)}
+        index={index}
         columns={columns}
+        places={places}
         from={inside ? range.fromCol : -1}
         to={inside ? range.toCol : -1}
-        cursor={cursor?.row === at ? cursor.col : -1}
-        current={cursor?.row === at}
+        cursor={cursor?.row === index ? cursor.col : -1}
+        current={cursor?.row === index}
         editing={editing}
         onFollow={onFollow && follow}
       />,
@@ -618,22 +651,24 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   }
   const added = [];
   for (let at = 0; editing && at < editing.added; at++) {
-    added.push(<NewRow key={`new${at}`} target={newRow(at)} columns={columns} editing={editing} />);
+    added.push(<NewRow key={`new${at}`} target={newRow(at)} columns={columns} places={places} editing={editing} />);
   }
   const span = columns.length + 1;
 
-  const keys = widthKeys(columns);
-  const sized = widths && keys.map((key) => widths[key] ?? NEW_WIDTH);
+  const keys = columnKeys(columns);
+  const sized = widths && places.map((column) => widths[keys[column]!] ?? NEW_WIDTH);
   /** The row numbers, which the user does not size: room for the last one. */
   const numbers = `calc(${Math.max(2, String(rowCount).length)}ch + 17px)`;
   /** Every column as wide as it is now: what a first resize starts from. */
   const measured = (): ColumnWidths => {
     const headers = scroller.current!.querySelectorAll<HTMLElement>('thead th:not(.rn)');
-    return Object.fromEntries(keys.map((key, at) => [key, headers[at]!.getBoundingClientRect().width]));
+    return Object.fromEntries(places.map((column, at) => [keys[column]!, headers[at]!.getBoundingClientRect().width]));
   };
   const drag = useRef<{ x: number; key: string; from: ColumnWidths; moved: boolean }>(undefined);
   const startResize = (event: PointerEvent<HTMLElement>, key: string) => {
     if (event.button !== 0) return;
+    // The edge is not for moving the column.
+    event.stopPropagation();
     // No text is selected by the drag.
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
@@ -650,6 +685,48 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     const cells = scroller.current!.querySelectorAll<HTMLElement>(`tr > :nth-child(${at + 2})`);
     onWidths({ ...measured(), [key]: Math.max(MIN_WIDTH, ...Array.from(cells, contentWidth)) });
   };
+  /** Shows the columns at other places. */
+  const arrange = (next: number[]) => {
+    onOrder(next.some((column, place) => column !== place) ? next.map((column) => keys[column]!) : undefined);
+    // The cursor stays with its column; a range may not be one block any more. A new row is told by its column.
+    if (!active) return setSelection(undefined);
+    const cell = { row: active.cursor.row, col: next.indexOf(at!) };
+    byMouse.current = cell.col !== active.cursor.col;
+    setSelection({ anchor: cell, cursor: cell });
+  };
+  /** A header being dragged: the place it left, and the place it would be dropped before, once it is a drag. */
+  const [move, setMove] = useState<{ from: number; before?: number }>();
+  const press = useRef<{ x: number; from: number }>(undefined);
+  /** The pointer was dragged since it went down: the click that follows is not one. */
+  const dragged = useRef(false);
+  const startMove = (event: PointerEvent, from: number) => {
+    dragged.current = false;
+    if (event.button !== 0) return;
+    // On what was pressed, so that a click still reaches its button.
+    (event.target as Element).setPointerCapture(event.pointerId);
+    press.current = { x: event.clientX, from };
+  };
+  const moving = (event: PointerEvent) => {
+    const now = press.current;
+    if (!now || (!dragged.current && Math.abs(event.clientX - now.x) < DRAG_FROM)) return;
+    dragged.current = true;
+    const headers = [...scroller.current!.querySelectorAll('thead th:not(.rn)')];
+    const before = headers.filter((header) => {
+      const { left, width } = header.getBoundingClientRect();
+      return left + width / 2 < event.clientX;
+    }).length;
+    setMove({ from: now.from, before });
+  };
+  const drop = () => {
+    press.current = undefined;
+    setMove(undefined);
+    if (move?.before === undefined || move.before === move.from || move.before === move.from + 1) return;
+    const next = places.filter((_, place) => place !== move.from);
+    next.splice(move.before > move.from ? move.before - 1 : move.before, 0, places[move.from]!);
+    arrange(next);
+  };
+  const dropMark = (place: number) =>
+    move?.before === place ? 'drop-before' : move?.before === places.length && place === places.length - 1 ? 'drop-after' : undefined;
   const menuTarget = menu && canChange(menu.cell) ? menu.cell : undefined;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -679,9 +756,9 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
           <thead>
             <tr>
               <th className="rn" aria-label="Row" />
-              {columns.map((column, at) => {
-                const { name, numeric, type, primary, foreign } = column;
-                const order = sorted?.column === name ? (sorted.descending ? 'descending' : 'ascending') : undefined;
+              {places.map((column, place) => {
+                const { name, numeric, type, primary, foreign } = columns[column]!;
+                const direction = sorted?.column === name ? (sorted.descending ? 'descending' : 'ascending') : undefined;
                 const marks = (
                   <>
                     {primary && <KeyRound size={11} strokeWidth={1.75} role="img" aria-label="Primary key" />}
@@ -690,14 +767,26 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                 );
                 return (
                   // Two columns may have one name.
-                  <th key={at} className={numeric ? 'num' : undefined} aria-sort={order}>
+                  <th
+                    key={column}
+                    className={[numeric && 'num', dropMark(place)].filter(Boolean).join(' ') || undefined}
+                    aria-sort={direction}
+                    onPointerDown={(event) => startMove(event, place)}
+                    onPointerMove={moving}
+                    onPointerUp={drop}
+                    onLostPointerCapture={() => {
+                      press.current = undefined;
+                      setMove(undefined);
+                    }}
+                  >
                     {onSort ? (
-                      <button type="button" className="sortbtn" onClick={() => onSort(name)}>
+                      // A click from the keyboard has no `detail`.
+                      <button type="button" className="sortbtn" onClick={(event) => !(dragged.current && event.detail) && onSort(name)}>
                         <span>{name}</span>
                         {marks}
                         {type && <span className="ty">{type}</span>}
-                        {order === 'ascending' && <ArrowUp size={11} strokeWidth={1.75} aria-hidden />}
-                        {order === 'descending' && <ArrowDown size={11} strokeWidth={1.75} aria-hidden />}
+                        {direction === 'ascending' && <ArrowUp size={11} strokeWidth={1.75} aria-hidden />}
+                        {direction === 'descending' && <ArrowDown size={11} strokeWidth={1.75} aria-hidden />}
                       </button>
                     ) : (
                       <>
@@ -710,10 +799,10 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                     <span
                       className="colsize"
                       aria-hidden
-                      onPointerDown={(event) => startResize(event, keys[at]!)}
+                      onPointerDown={(event) => startResize(event, keys[column]!)}
                       onPointerMove={resize}
                       onLostPointerCapture={() => (drag.current = undefined)}
-                      onDoubleClick={() => fit(keys[at]!, at)}
+                      onDoubleClick={() => fit(keys[column]!, place)}
                     />
                   </th>
                 );
@@ -757,6 +846,11 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         <button type="button" className="btn btn-sm" aria-pressed={panel} onClick={() => setPanel(!panel)}>
           <PanelBottom size={13} strokeWidth={1.75} aria-hidden /> Value
         </button>
+        {places.some((column, place) => column !== place) && (
+          <button type="button" className="btn btn-sm" onClick={() => arrange(columns.map((_, column) => column))}>
+            Reset column order
+          </button>
+        )}
         {failed && (
           <span role="alert" className="help">
             {failed}
@@ -775,7 +869,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                   {viewed.kind === 'binary' && `, binary, ${viewed.bytes} ${viewed.bytes === 1 ? 'byte' : 'bytes'}`}
                 </span>
                 {cursorColumn.follows && shownValue !== null && cursorRow && (
-                  <button type="button" className="btn btn-sm" onClick={() => onFollow?.(cursorRow, cursor.col)}>
+                  <button type="button" className="btn btn-sm" onClick={() => onFollow?.(cursorRow, at!)}>
                     <Link2 size={13} strokeWidth={1.75} aria-hidden /> Follow foreign key
                   </button>
                 )}
