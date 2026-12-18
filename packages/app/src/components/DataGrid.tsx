@@ -40,6 +40,9 @@ export type ColumnWidths = Record<string, number>;
 
 /** A drag of a header shorter than this, in pixels, is a click. */
 const DRAG_FROM = 5;
+/** A header dragged this near a side of the view scrolls it, by this much per tick. */
+const SCROLL_EDGE = 32;
+const SCROLL_STEP = 16;
 
 /** A column's name; two columns may have one, and then the later ones are numbered. */
 function columnKeys(columns: GridColumn[]): string[] {
@@ -711,17 +714,35 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     (event.target as Element).setPointerCapture(event.pointerId);
     headerPress.current = { x: event.clientX, y: event.clientY, from };
   };
+  /** Where the dragged header's pointer is, for the scrolling that goes on while it stays still. */
+  const pointerX = useRef(0);
+  /** The place a header dropped at `x` would land before. */
+  const placeBefore = (x: number) =>
+    [...scroller.current!.querySelectorAll('thead th:not(.rn)')].filter((header) => {
+      const { left, width } = header.getBoundingClientRect();
+      return left + width / 2 < x;
+    }).length;
+  const movingHeader = headerMove !== undefined;
+  useEffect(() => {
+    if (!movingHeader) return;
+    const timer = setInterval(() => {
+      const element = scroller.current!;
+      const x = pointerX.current;
+      const { left, right } = element.getBoundingClientRect();
+      const step = x > right - SCROLL_EDGE ? SCROLL_STEP : x < left + SCROLL_EDGE ? -SCROLL_STEP : 0;
+      if (!step) return;
+      element.scrollLeft += step;
+      setHeaderMove((move) => move && { ...move, before: placeBefore(x) });
+    }, 30);
+    return () => clearInterval(timer);
+  }, [movingHeader]);
   const moveHeader = (event: PointerEvent) => {
     const now = headerPress.current;
     // Up and down counts too: a drag never sorts.
     if (!now || (!headerDragged.current && Math.hypot(event.clientX - now.x, event.clientY - now.y) < DRAG_FROM)) return;
     headerDragged.current = true;
-    const headers = [...scroller.current!.querySelectorAll('thead th:not(.rn)')];
-    const before = headers.filter((header) => {
-      const { left, width } = header.getBoundingClientRect();
-      return left + width / 2 < event.clientX;
-    }).length;
-    setHeaderMove({ from: now.from, before });
+    pointerX.current = event.clientX;
+    setHeaderMove({ from: now.from, before: placeBefore(event.clientX) });
   };
   const dropHeader = () => {
     headerPress.current = undefined;

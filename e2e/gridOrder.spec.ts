@@ -247,3 +247,34 @@ test('a table keeps its order over a filter, an order and Reload, and loses it w
   await expect(names(grid)).toHaveText(['id', 'note', 'extra']);
   await databases.query('postgresql', `DROP TABLE ${TABLE}`);
 });
+
+test('a header held at the side of a wide table scrolls it', async ({ page, server, databases }) => {
+  const names = Array.from({ length: 30 }, (_, at) => `column_number_${at}`);
+  await databases.query('sqlite', 'DROP TABLE IF EXISTS dg_wide');
+  await databases.query('sqlite', `CREATE TABLE dg_wide (${names.join(', ')})`);
+  await databases.query('sqlite', `INSERT INTO dg_wide (column_number_0) VALUES (1)`);
+  await openTable(page, server, 'sqlite', databases, 'dg_wide');
+  const grid = tableGrid(page, 'dg_wide');
+  const cells = page.getByLabel('Rows of dg_wide, cells');
+  const scrolled = () => cells.evaluate((element) => [element.scrollLeft, element.scrollWidth - element.clientWidth]);
+
+  const from = (await header(grid, 'column_number_0').boundingBox())!;
+  const view = (await cells.boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + from.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(view.x + view.width - 4, from.y + from.height / 2, { steps: 5 });
+  // Held still there, it goes on to the end.
+  const long = { timeout: 20_000 };
+  await expect.poll(async () => (([at, end]) => end! - at!)(await scrolled()), long).toBeLessThan(1);
+  await page.mouse.up();
+  await expect(grid.locator('thead th:not(.rn)').last()).toContainText('column_number_0');
+
+  // And back at the other side.
+  const back = (await header(grid, 'column_number_0').boundingBox())!;
+  await page.mouse.move(back.x + back.width / 2, back.y + back.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(view.x + 4, back.y + back.height / 2, { steps: 5 });
+  await expect.poll(async () => (await scrolled())[0], long).toBe(0);
+  await page.mouse.up();
+  await expect(grid.locator('thead th:not(.rn)').first()).toContainText('column_number_0');
+});

@@ -19,4 +19,4 @@ Status: done
 - [x] Export, Modify table, Copy DDL, the explorer tree and generated SQL keep the database's order
 - [x] E2e, like the column width spec: move, no sort on drag, width kept, Copy order, edit after a move lands in the right column, order after reload / new filter / Reload, Console order gone after a new run, Reset
 
-**Decisions:** a move collapses the selection to the cursor cell, which goes with its column (a range may no longer be one block). An order equal to the data order is not kept. The Grid does not scroll by itself while a header is dragged past the edge of the view.
+**Decisions:** a move collapses the selection to the cursor cell, which goes with its column (a range may no longer be one block). An order equal to the data order is not kept. A header dragged to a side of the view scrolls the Grid.

@@ -18,7 +18,7 @@ test.beforeAll(async ({ databases }) => {
 });
 
 const header = (grid: Locator, name: string) => grid.getByRole('columnheader', { name: new RegExp(`^${name}`) });
-const width = async (grid: Locator, name: string) => Math.round((await header(grid, name).boundingBox())!.width);
+const width = async (grid: Locator, name: string) => Math.round((await header(grid, name).boundingBox())?.width ?? 0);
 
 /** Drags the right edge of a column by `by` pixels. */
 async function drag(page: Page, grid: Locator, name: string, by: number) {
