@@ -36,7 +36,7 @@ async function move(page: Page, grid: Locator, name: string, onto: string, half:
   await page.mouse.up();
 }
 
-const tableGrid = (page: Page) => page.getByRole('table', { name: `Rows of ${TABLE}` });
+const tableGrid = (page: Page, table = TABLE) => page.getByRole('table', { name: `Rows of ${table}` });
 
 test('a column of a table is moved, with its cells and width, and nothing is sorted', async ({ page, server, databases }) => {
   await openTable(page, server, 'sqlite', databases, TABLE);
@@ -70,6 +70,14 @@ test('a column of a table is moved, with its cells and width, and nothing is sor
   expect([await width('id'), await width('name'), await width('note')]).toEqual(widths);
   await expect(grid.locator('th[aria-sort]')).toHaveCount(0);
   await expect(grid.locator('thead th').first()).toHaveClass('rn');
+
+  // A drag up and down is a drag too, also when it is let go on the header.
+  const still = (await header(grid, 'id').boundingBox())!;
+  await page.mouse.move(still.x + still.width / 2, still.y + 4);
+  await page.mouse.down();
+  await page.mouse.move(still.x + still.width / 2 + 2, still.y + still.height - 4, { steps: 5 });
+  await page.mouse.up();
+  await expect(grid.locator('th[aria-sort]')).toHaveCount(0);
 
   // A click still sorts.
   await header(grid, 'id').getByRole('button').click();
@@ -149,6 +157,31 @@ test('after a move, edits and paste change the column under the cursor, and what
     { id: 1, name: 'pasted', note: 'typed' },
     { id: 2, name: 'BETA', note: null },
   ]);
+});
+
+test('after a move, Follow foreign key follows the column under the cursor', async ({ page, server, databases }) => {
+  // The other number would lead to another row, were the places mixed up.
+  await databases.query('sqlite', 'DROP TABLE IF EXISTS dg_order_child');
+  await databases.query('sqlite', `CREATE TABLE dg_order_child (id INTEGER PRIMARY KEY, parent_id INTEGER REFERENCES ${TABLE} (id))`);
+  await databases.query('sqlite', 'INSERT INTO dg_order_child VALUES (1, 2)');
+  await openTable(page, server, 'sqlite', databases, 'dg_order_child');
+  const grid = tableGrid(page, 'dg_order_child');
+  await move(page, grid, 'parent_id', 'id', 'left');
+  await expect(firstRow(grid)).toHaveText(['2', '1']);
+
+  const followed = tableGrid(page).locator('tbody td:not(.rn):visible');
+  const back = () => page.getByRole('tab', { name: /dg_order_child/ }).click();
+  await cell(grid, 0, 0).click();
+  await page.keyboard.press('ControlOrMeta+Enter');
+  await expect(followed).toHaveText(['2', 'beta', 'y']);
+  await back();
+  await button(page, 'Value').click();
+  await page.getByRole('region', { name: 'Value panel' }).getByRole('button', { name: 'Follow foreign key' }).click();
+  await expect(followed).toHaveText(['2', 'beta', 'y']);
+  await back();
+  await cell(grid, 0, 0).click({ modifiers: ['ControlOrMeta'] });
+  await expect(followed).toHaveText(['2', 'beta', 'y']);
+  await databases.query('sqlite', 'DROP TABLE dg_order_child');
 });
 
 test('two columns with one name move on their own, in a Console until the next run', async ({ page, server, databases }) => {

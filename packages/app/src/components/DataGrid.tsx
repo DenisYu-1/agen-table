@@ -53,14 +53,17 @@ function columnKeys(columns: GridColumn[]): string[] {
 
 /** Which column of the data shows at each place: the kept order, then the columns it does not name. */
 function placesOf(columns: GridColumn[], order: string[] = []): number[] {
-  const left = new Map(columnKeys(columns).map((key, at) => [key, at]));
+  const left = new Map(columnKeys(columns).map((key, column) => [key, column]));
   const named = order.flatMap((key) => {
-    const at = left.get(key);
+    const column = left.get(key);
     left.delete(key);
-    return at === undefined ? [] : [at];
+    return column === undefined ? [] : [column];
   });
   return [...named, ...left.values()];
 }
+
+/** The order shown differs from the data's. */
+const isArranged = (places: number[]) => places.some((column, place) => column !== place);
 
 /** How wide a cell has to be to show all it holds, its own buttons and the resize handle aside. */
 function contentWidth(cell: HTMLElement): number {
@@ -171,18 +174,18 @@ const Row = memo(function Row({
       <td className={from === 0 && to === columns.length - 1 ? 'rn sel' : 'rn'} data-r={index}>
         {index + 1}
       </td>
-      {places.map((column, at) => {
+      {places.map((column, place) => {
         const { numeric, uuid, picker, follows } = columns[column]!;
-        const selected = at >= from && at <= to;
+        const selected = place >= from && place <= to;
         const { value, changed } = editing && row ? editing.cell(index, column, row) : { value: row?.[column], changed: false };
-        const className = [numeric && 'num', selected && 'sel', at === cursor && 'cur', follows && 'fk', changed && 'chg'].filter(Boolean).join(' ');
+        const className = [numeric && 'num', selected && 'sel', place === cursor && 'cur', follows && 'fk', changed && 'chg'].filter(Boolean).join(' ');
         const typing = editing?.editing?.target === index && editing.editing.column === column ? editing.editing : undefined;
         return (
           <td
             key={column}
             className={className || undefined}
             data-r={index}
-            data-c={at}
+            data-c={place}
             data-selected={selected || undefined}
             data-changed={changed || undefined}
             onDoubleClick={editing && row ? () => editing.onEdit(index, column, row) : undefined}
@@ -385,7 +388,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const range = active && selectedRange(active);
   const cursor = active?.cursor;
   /** The column of the data under the cursor. */
-  const at = cursor && places[cursor.col];
+  const cursorData = cursor && places[cursor.col];
 
   /** Scrolls the rows so that the cursor's row shows; its column is brought in once its cell is drawn. */
   const reveal = (row: number) => {
@@ -414,11 +417,13 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   }, [cursor?.row, cursor?.col]);
 
   const onActivate = editing?.onActivate;
+  /** As `cursorData`, but of a selection also while a new row is acted on. */
+  const chosenData = chosen && places[chosen.cursor.col];
   // Before the next key can be pressed: Copy must not still mean the new row that was left.
   useLayoutEffect(() => {
-    if (chosen && onActivate) onActivate(chosen.cursor.row, places[chosen.cursor.col]!);
+    if (chosen && onActivate) onActivate(chosen.cursor.row, chosenData!);
     // `selection` too: a click on the cursor's cell comes back to it from a new row. And so does a new row that is gone.
-  }, [selection, chosen?.cursor.row, chosen?.cursor.col, onActivate, target === undefined]);
+  }, [selection, chosen?.cursor.row, chosen?.cursor.col, chosenData, onActivate, target === undefined]);
 
   const pick = (next: Selection) => {
     setSelection(next);
@@ -428,7 +433,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const cellAt = (target: number, column: number): ActedCell =>
     isNewRow(target) ? { target, column, added: editing?.added ?? 0 } : { target, column, read: rowAt(target) };
   /** The cell the keys act on. */
-  const keysCell = onNewRow ? cellAt(target, editing!.active!.column) : cursor && cellAt(cursor.row, at!);
+  const keysCell = onNewRow ? cellAt(target, editing!.active!.column) : cursor && cellAt(cursor.row, cursorData!);
   /** The cell is still where it was: its row was not replaced by another. */
   const inPlace = (cell: ActedCell) => ('added' in cell ? cell.added === editing?.added : rowAt(cell.target) === cell.read);
   const canChange = (cell: ActedCell) =>
@@ -483,9 +488,9 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     }
     if (modified && event.key === 'Enter') {
       const row = cursor && rowAt(cursor.row);
-      if (row && columns[at!]?.follows) {
+      if (row && columns[cursorData!]?.follows) {
         event.preventDefault();
-        onFollow?.(row, at!);
+        onFollow?.(row, cursorData!);
       }
       return;
     }
@@ -556,7 +561,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         byMouse.current = true;
         setSelection({ anchor: { row, col }, cursor: { row, col } });
       }
-      on = inside ? cellAt(cursor!.row, at!) : cellAt(row, places[col]!);
+      on = inside ? cellAt(cursor!.row, cursorData!) : cellAt(row, places[col]!);
     } else if (added) on = cellAt(Number(added.parentElement!.dataset.target), places[added.cellIndex - 1]!);
     else return;
     event.preventDefault();
@@ -625,9 +630,9 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   };
 
   const cursorRow = cursor && rowAt(cursor.row);
-  const cursorColumn = cursor && columns[at!];
-  const shownValue = cursorRow ? cursorRow[at!] : undefined;
-  const condition = menu && cursorRow ? conditionOf?.(cursorRow, at!) : undefined;
+  const cursorColumn = cursor && columns[cursorData!];
+  const shownValue = cursorRow ? cursorRow[cursorData!] : undefined;
+  const condition = menu && cursorRow ? conditionOf?.(cursorRow, cursorData!) : undefined;
   const viewed = shownValue === undefined ? undefined : valueView(shownValue, cursorColumn?.uuid);
 
   const rows = [];
@@ -650,8 +655,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     );
   }
   const added = [];
-  for (let at = 0; editing && at < editing.added; at++) {
-    added.push(<NewRow key={`new${at}`} target={newRow(at)} columns={columns} places={places} editing={editing} />);
+  for (let insert = 0; editing && insert < editing.added; insert++) {
+    added.push(<NewRow key={`new${insert}`} target={newRow(insert)} columns={columns} places={places} editing={editing} />);
   }
   const span = columns.length + 1;
 
@@ -662,9 +667,9 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   /** Every column as wide as it is now: what a first resize starts from. */
   const measured = (): ColumnWidths => {
     const headers = scroller.current!.querySelectorAll<HTMLElement>('thead th:not(.rn)');
-    return Object.fromEntries(places.map((column, at) => [keys[column]!, headers[at]!.getBoundingClientRect().width]));
+    return Object.fromEntries(places.map((column, place) => [keys[column]!, headers[place]!.getBoundingClientRect().width]));
   };
-  const drag = useRef<{ x: number; key: string; from: ColumnWidths; moved: boolean }>(undefined);
+  const resizing = useRef<{ x: number; key: string; from: ColumnWidths; moved: boolean }>(undefined);
   const startResize = (event: PointerEvent<HTMLElement>, key: string) => {
     if (event.button !== 0) return;
     // The edge is not for moving the column.
@@ -672,61 +677,62 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     // No text is selected by the drag.
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
-    drag.current = { x: event.clientX, key, from: measured(), moved: false };
+    resizing.current = { x: event.clientX, key, from: measured(), moved: false };
   };
   const resize = (event: PointerEvent) => {
-    const now = drag.current;
+    const now = resizing.current;
     if (!now || (!now.moved && event.clientX === now.x)) return;
     now.moved = true;
     onWidths({ ...now.from, [now.key]: Math.max(MIN_WIDTH, now.from[now.key]! + event.clientX - now.x) });
   };
-  const fit = (key: string, at: number) => {
+  const fit = (key: string, place: number) => {
     // The header is the first; a row that only keeps the place of others has no such cell.
-    const cells = scroller.current!.querySelectorAll<HTMLElement>(`tr > :nth-child(${at + 2})`);
+    const cells = scroller.current!.querySelectorAll<HTMLElement>(`tr > :nth-child(${place + 2})`);
     onWidths({ ...measured(), [key]: Math.max(MIN_WIDTH, ...Array.from(cells, contentWidth)) });
   };
   /** Shows the columns at other places. */
   const arrange = (next: number[]) => {
-    onOrder(next.some((column, place) => column !== place) ? next.map((column) => keys[column]!) : undefined);
+    onOrder(isArranged(next) ? next.map((column) => keys[column]!) : undefined);
     // The cursor stays with its column; a range may not be one block any more. A new row is told by its column.
     if (!active) return setSelection(undefined);
-    const cell = { row: active.cursor.row, col: next.indexOf(at!) };
+    const cell = { row: active.cursor.row, col: next.indexOf(cursorData!) };
     byMouse.current = cell.col !== active.cursor.col;
     setSelection({ anchor: cell, cursor: cell });
   };
   /** A header being dragged: the place it left, and the place it would be dropped before, once it is a drag. */
-  const [move, setMove] = useState<{ from: number; before?: number }>();
-  const press = useRef<{ x: number; from: number }>(undefined);
-  /** The pointer was dragged since it went down: the click that follows is not one. */
-  const dragged = useRef(false);
-  const startMove = (event: PointerEvent, from: number) => {
-    dragged.current = false;
+  const [headerMove, setHeaderMove] = useState<{ from: number; before?: number }>();
+  const headerPress = useRef<{ x: number; y: number; from: number }>(undefined);
+  /** The pointer was dragged since it went down on a header: the click that follows is not one. */
+  const headerDragged = useRef(false);
+  const startHeaderMove = (event: PointerEvent, from: number) => {
+    headerDragged.current = false;
     if (event.button !== 0) return;
     // On what was pressed, so that a click still reaches its button.
     (event.target as Element).setPointerCapture(event.pointerId);
-    press.current = { x: event.clientX, from };
+    headerPress.current = { x: event.clientX, y: event.clientY, from };
   };
-  const moving = (event: PointerEvent) => {
-    const now = press.current;
-    if (!now || (!dragged.current && Math.abs(event.clientX - now.x) < DRAG_FROM)) return;
-    dragged.current = true;
+  const moveHeader = (event: PointerEvent) => {
+    const now = headerPress.current;
+    // Up and down counts too: a drag never sorts.
+    if (!now || (!headerDragged.current && Math.hypot(event.clientX - now.x, event.clientY - now.y) < DRAG_FROM)) return;
+    headerDragged.current = true;
     const headers = [...scroller.current!.querySelectorAll('thead th:not(.rn)')];
     const before = headers.filter((header) => {
       const { left, width } = header.getBoundingClientRect();
       return left + width / 2 < event.clientX;
     }).length;
-    setMove({ from: now.from, before });
+    setHeaderMove({ from: now.from, before });
   };
-  const drop = () => {
-    press.current = undefined;
-    setMove(undefined);
-    if (move?.before === undefined || move.before === move.from || move.before === move.from + 1) return;
-    const next = places.filter((_, place) => place !== move.from);
-    next.splice(move.before > move.from ? move.before - 1 : move.before, 0, places[move.from]!);
+  const dropHeader = () => {
+    headerPress.current = undefined;
+    setHeaderMove(undefined);
+    if (headerMove?.before === undefined || headerMove.before === headerMove.from || headerMove.before === headerMove.from + 1) return;
+    const next = places.filter((_, place) => place !== headerMove.from);
+    next.splice(headerMove.before > headerMove.from ? headerMove.before - 1 : headerMove.before, 0, places[headerMove.from]!);
     arrange(next);
   };
   const dropMark = (place: number) =>
-    move?.before === place ? 'drop-before' : move?.before === places.length && place === places.length - 1 ? 'drop-after' : undefined;
+    headerMove?.before === place ? 'drop-before' : headerMove?.before === places.length && place === places.length - 1 ? 'drop-after' : undefined;
   const menuTarget = menu && canChange(menu.cell) ? menu.cell : undefined;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -748,8 +754,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
           {sized && (
             <colgroup>
               <col style={{ width: numbers }} />
-              {sized.map((width, at) => (
-                <col key={at} style={{ width }} />
+              {sized.map((width, place) => (
+                <col key={place} style={{ width }} />
               ))}
             </colgroup>
           )}
@@ -771,17 +777,17 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                     key={column}
                     className={[numeric && 'num', dropMark(place)].filter(Boolean).join(' ') || undefined}
                     aria-sort={direction}
-                    onPointerDown={(event) => startMove(event, place)}
-                    onPointerMove={moving}
-                    onPointerUp={drop}
+                    onPointerDown={(event) => startHeaderMove(event, place)}
+                    onPointerMove={moveHeader}
+                    onPointerUp={dropHeader}
                     onLostPointerCapture={() => {
-                      press.current = undefined;
-                      setMove(undefined);
+                      headerPress.current = undefined;
+                      setHeaderMove(undefined);
                     }}
                   >
                     {onSort ? (
                       // A click from the keyboard has no `detail`.
-                      <button type="button" className="sortbtn" onClick={(event) => !(dragged.current && event.detail) && onSort(name)}>
+                      <button type="button" className="sortbtn" onClick={(event) => !(headerDragged.current && event.detail) && onSort(name)}>
                         <span>{name}</span>
                         {marks}
                         {type && <span className="ty">{type}</span>}
@@ -801,7 +807,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                       aria-hidden
                       onPointerDown={(event) => startResize(event, keys[column]!)}
                       onPointerMove={resize}
-                      onLostPointerCapture={() => (drag.current = undefined)}
+                      onLostPointerCapture={() => (resizing.current = undefined)}
                       onDoubleClick={() => fit(keys[column]!, place)}
                     />
                   </th>
@@ -846,7 +852,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         <button type="button" className="btn btn-sm" aria-pressed={panel} onClick={() => setPanel(!panel)}>
           <PanelBottom size={13} strokeWidth={1.75} aria-hidden /> Value
         </button>
-        {places.some((column, place) => column !== place) && (
+        {isArranged(places) && (
           <button type="button" className="btn btn-sm" onClick={() => arrange(columns.map((_, column) => column))}>
             Reset column order
           </button>
@@ -869,7 +875,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                   {viewed.kind === 'binary' && `, binary, ${viewed.bytes} ${viewed.bytes === 1 ? 'byte' : 'bytes'}`}
                 </span>
                 {cursorColumn.follows && shownValue !== null && cursorRow && (
-                  <button type="button" className="btn btn-sm" onClick={() => onFollow?.(cursorRow, at!)}>
+                  <button type="button" className="btn btn-sm" onClick={() => onFollow?.(cursorRow, cursorData!)}>
                     <Link2 size={13} strokeWidth={1.75} aria-hidden /> Follow foreign key
                   </button>
                 )}
