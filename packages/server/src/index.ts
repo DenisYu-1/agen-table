@@ -39,6 +39,8 @@ import { openConsoleRoutes } from './openConsoles.ts';
 import { tabStateRoutes } from './tabStates.ts';
 import { scanPhpStorm } from './phpstormImport.ts';
 import { knownHostsFile } from './knownHosts.ts';
+import type { McpTools } from './mcpContract.ts';
+import { mcpTools } from './mcpTools.ts';
 import { passwordsIn, secretsKeptBy, type Owner, type SecretKind } from './passwords.ts';
 import { projectsIn } from './projects.ts';
 import { schemaRoutes } from './schemaApply.ts';
@@ -55,6 +57,7 @@ import { isFolderPath, KEYCHAIN_PREFIX, realPath, storesFile } from './stores.ts
 import { testConnection } from './testConnection.ts';
 
 export { memorySecrets, type SecretStore } from './secrets.ts';
+export type { McpConnectionInfo, McpLevel, McpScope, McpTool, McpTools } from './mcpContract.ts';
 
 /** A new random `token` for `createHandler`; whoever starts the server makes one for each launch. */
 export const launchToken = (): string => randomBytes(32).toString('base64url');
@@ -93,6 +96,8 @@ export interface HandlerOptions {
    * writes this Store's folder into it later). Refused, the request is a 403. Left out, any folder may be.
    */
   allowProject?: (folder: string) => boolean | Promise<boolean>;
+  /** How long one call of the `mcp` tools may take before it is cancelled. Default 50 s. */
+  toolTimeoutMs?: number;
 }
 
 export interface StoreIdentity {
@@ -113,6 +118,8 @@ export interface StoreIdentity {
 export interface Handler {
   (req: IncomingMessage, res: ServerResponse, next?: (error?: unknown) => void): void;
   close(): Promise<void>;
+  /** The tools an AI client is lent; they read the same Store as this handler. */
+  mcp: McpTools;
 }
 
 const API_PREFIX = '/api/';
@@ -428,5 +435,15 @@ export function createHandler(options: HandlerOptions): Handler {
       (error: unknown) => (next ? next(error) : void res.writeHead(500).end()),
     );
   };
-  return Object.assign(handle, { close: async () => app.close() });
+  // No prompts: nobody watches a tool's session, so what `ssh` would ask is refused rather than waited for.
+  const mcp = mcpTools({
+    personal,
+    projects,
+    allowProject,
+    passwords,
+    closing: closing.signal,
+    timeoutMs: options.toolTimeoutMs,
+    sessions: (signal) => sessionsFor({ fileOf, passwords, knownHosts, allowedFiles, signal }),
+  });
+  return Object.assign(handle, { close: async () => app.close(), mcp });
 }

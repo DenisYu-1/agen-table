@@ -215,13 +215,16 @@ export function sessionsFor(dependencies: SessionDependencies) {
     { id, project }: ConnectionRef,
     answers: ConnectAnswers = {},
     database?: string,
+    /** How this session is to differ from the saved Connection; what it signs in with stays that Connection's. */
+    change?: Partial<ConnectionInput>,
   ): Promise<Opened> {
     const found = fileOf(project)
       .list()
       .find((connection) => connection.id === id);
     if (!found) throw httpError(404, 'There is no such connection; it may have been deleted');
     const target = inputOf(found);
-    const prepared = await prepare({ target, id, project, saved: target, database }, answers);
+    const wanted = { ...target, ...change } as ConnectionInput;
+    const prepared = await prepare({ target: wanted, id, project, saved: target, database }, answers);
     if (!prepared.link) return { asked: prepared.asked };
     const { link, keep } = prepared;
     const passed = { tunnel: false, signIn: false };

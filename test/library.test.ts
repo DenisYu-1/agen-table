@@ -102,6 +102,21 @@ describe('the library tarball', () => {
     expect(answer.trim()).toBe('true');
   });
 
+  // One copy of zod: a host reads the schemas with its own.
+  it("lends its tools with schemas of the host's zod", () => {
+    expect(JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8')).peerDependencies).toHaveProperty('zod');
+    expect(existsSync(join(installed, 'node_modules/zod'))).toBe(false);
+    const names = inHost(`
+      import { z } from 'zod';
+      import { createHandler, memorySecrets } from 'agentable/server';
+      const handler = createHandler({ token: 't', dataDir: 'data', homeDir: '.', secrets: memorySecrets(),
+        store: { id: 'host', label: 'Host', projectFolder: '.host' } });
+      console.log(handler.mcp.tools.map((tool) => z.object(tool.inputSchema) && tool.name).join());
+      await handler.close();
+    `);
+    expect(names.trim()).toBe('db_connections,db_describe,db_query');
+  });
+
   it('has a component entry and a stylesheet that load', () => {
     const out = inHost(`
       import { createElement } from 'react';
@@ -126,7 +141,7 @@ describe('the library tarball', () => {
   it('has types for a TypeScript host', () => {
     writeFileSync(
       join(host, 'host.ts'),
-      `import { createHandler, type Handler, type HandlerOptions } from 'agentable/server';
+      `import { createHandler, type Handler, type HandlerOptions, type McpTool } from 'agentable/server';
        import { Agentable, createFetchJson, type AgentableProps, type Theme } from 'agentable/react';
        const options: HandlerOptions = { token: 't', dataDir: 'd', homeDir: 'h',
          store: { id: 'host', label: 'Host', projectFolder: '.host' }, origin: 'https://host.example' };
@@ -137,7 +152,8 @@ describe('the library tarball', () => {
        const stuck: AgentableProps = { fetchJson: createFetchJson('t'), theme };
        // @ts-expect-error the store identity is not optional
        const nameless: HandlerOptions = { token: 't', dataDir: 'd', homeDir: 'h' };
-       export { Agentable, handler, props, stuck, nameless };
+       const tools: readonly McpTool[] = handler.mcp.tools;
+       export { Agentable, handler, props, stuck, nameless, tools };
       `,
     );
     const options = ['--noEmit', '--strict', '--module', 'esnext', '--moduleResolution', 'bundler', '--target', 'es2023'];
