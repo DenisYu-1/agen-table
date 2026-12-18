@@ -1,0 +1,101 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`the MCP tools > lists its tools 1`] = `
+[
+  {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {},
+      "type": "object",
+    },
+    "level": "browse",
+    "name": "db_connections",
+  },
+  {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "description": "The id of the connection, as db_connections lists it",
+          "minLength": 1,
+          "type": "string",
+        },
+        "schema": {
+          "description": "A schema, as db_describe lists it",
+          "minLength": 1,
+          "type": "string",
+        },
+        "table": {
+          "description": "A table or view of the schema",
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "connection",
+      ],
+      "type": "object",
+    },
+    "level": "browse",
+    "name": "db_describe",
+  },
+  {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "description": "The id of the connection, as db_connections lists it",
+          "minLength": 1,
+          "type": "string",
+        },
+        "limit": {
+          "description": "Most rows to answer; 100 unless given",
+          "maximum": 1000,
+          "minimum": 1,
+          "type": "integer",
+        },
+        "sql": {
+          "description": "One statement, in the SQL of the connection's engine",
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "connection",
+        "sql",
+      ],
+      "type": "object",
+    },
+    "level": "read",
+    "name": "db_query",
+  },
+  {
+    "input": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "description": "The id of the connection, as db_connections lists it",
+          "minLength": 1,
+          "type": "string",
+        },
+        "sql": {
+          "description": "One statement, in the SQL of the connection's engine",
+          "minLength": 1,
+          "type": "string",
+        },
+      },
+      "required": [
+        "connection",
+        "sql",
+      ],
+      "type": "object",
+    },
+    "level": "write",
+    "name": "db_execute",
+  },
+]
+`;

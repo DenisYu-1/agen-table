@@ -36,10 +36,12 @@ function at(pattern: RegExp, sql: string, from: number): RegExpExecArray | null 
 }
 
 const SPACE = /[ \t\n\r\f\v]+/y;
-const LINE_COMMENT = /--[^\r\n]*/y;
+// Only PostgreSQL ends a line comment at a carriage return; the others read on to the line feed.
+const PG_LINE_COMMENT = /--[^\r\n]*/y;
+const LINE_COMMENT = /--[^\n]*/y;
 // MySQL takes two dashes for a comment only before a space or a control character.
 // eslint-disable-next-line no-control-regex
-const MYSQL_LINE_COMMENT =/(?:#|--(?![^\x00-\x20]))[^\r\n]*/y;
+const MYSQL_LINE_COMMENT =/(?:#|--(?![^\x00-\x20]))[^\n]*/y;
 const WORD = /[\w$\u0080-￿]+/y;
 // PostgreSQL ends a number before a `$`, and a name does not begin with one.
 const PG_WORD = /\d[\w\u0080-￿]*|[A-Za-z_\u0080-￿][\w$\u0080-￿]*/y;
@@ -83,7 +85,8 @@ function tokenAt(engine: Engine, sql: string, from: number): Token {
     const found = at(pattern, sql, from);
     return found && token(kind, from + found[0].length);
   };
-  const space = matched('space', SPACE) ?? matched('comment', mysql ? MYSQL_LINE_COMMENT : LINE_COMMENT);
+  const lineComment = mysql ? MYSQL_LINE_COMMENT : engine === 'postgresql' ? PG_LINE_COMMENT : LINE_COMMENT;
+  const space = matched('space', SPACE) ?? matched('comment', lineComment);
   if (space) return space;
 
   const first = sql[from]!;
@@ -216,6 +219,22 @@ export function tokensOf(engine: Engine, sql: string): Token[] {
   return tokens;
 }
 
+/** A quote after an odd number of backslashes. */
+const ESCAPED_QUOTE = /(?<!\\)(?:\\\\)*\\(['"])/g;
+
+/**
+ * Whether where a string ends depends on the server: MySQL's and MariaDB's `NO_BACKSLASH_ESCAPES` and
+ * PostgreSQL's `standard_conforming_strings` say whether a backslash escapes the quote after it.
+ */
+function quotesInDoubt(engine: Engine, sql: string): boolean {
+  if (engine === 'sqlite') return false;
+  // An `E` or dollar-quoted string is read one way, and begins with no quote.
+  return tokensOf(engine, sql).some(
+    ({ kind, from, to }) =>
+      kind === 'string' && [...sql.slice(from, to).matchAll(ESCAPED_QUOTE)].some(([, quote]) => quote === sql[from]),
+  );
+}
+
 const READ = ['select', 'show', 'explain', 'describe', 'desc', 'with', 'values', 'table'];
 /** These may carry another statement inside. */
 const CARRIES = ['explain', 'describe', 'desc', 'with'];
@@ -235,6 +254,8 @@ export function classify(engine: Engine, sql: string): 'read' | 'write' {
   const { text } = statements[0]!;
   const tokens = tokensOf(engine, text);
   if (tokens.some((token) => token.open && !(engine === 'sqlite' && token.kind === 'comment'))) return 'write';
+  // A read-only session does not keep `INTO OUTFILE` from writing, so it must not pass for quoted text.
+  if (mysqlLike(engine) && quotesInDoubt(engine, text) && /into/i.test(text)) return 'write';
   // Quoted text is neither a keyword nor a semicolon. A word is looked into for keywords the server may find
   // there: it takes `1.0into` for a number and `INTO`.
   const code = tokens.flatMap(({ kind, from, to }) => {
@@ -248,6 +269,55 @@ export function classify(engine: Engine, sql: string): 'read' | 'write' {
   // `SELECT ... INTO` makes a table, or a file on the server.
   if (code.includes('into')) return 'write';
   return CARRIES.includes(first) && code.some((word) => WRITES.includes(word)) ? 'write' : 'read';
+}
+
+/** What `CREATE` may make and be a `write`: what it makes holds nothing that runs later, and replaces nothing. */
+const CREATED = /^create (?:(?:global|local|temp|temporary|unlogged|unique|fulltext|spatial|materialized) )*(?:table|index|view|schema|database|sequence|type) /;
+
+/** Whether every action of an `ALTER TABLE` adds something. */
+function onlyAdds(words: string[]): boolean {
+  if (words[1] !== 'table') return false;
+  let at = 2;
+  while (words[at] === 'if' || words[at] === 'exists' || words[at] === 'only') at++;
+  at++;
+  while (words[at] === '.') at += 2;
+  let depth = 0;
+  const starts = [words[at]];
+  for (const [index, word] of words.entries()) {
+    if (word === '(') depth++;
+    else if (word === ')') depth--;
+    else if (word === ',' && !depth && index > at) starts.push(words[index + 1]);
+  }
+  return starts.every((word) => word === 'add');
+}
+
+/**
+ * What running a statement that is to write may cost: `write` for one surely known to add or change rows that its
+ * `WHERE` picks, or to add to the schema; `destructive` for all else, what cannot be told apart included, and so a
+ * statement that only reads. A function that a `write` calls is not looked into.
+ */
+export function writeLevelOf(engine: Engine, sql: string): 'write' | 'destructive' {
+  const { statements, directive } = scan(engine, sql, ';');
+  // SQLite reads no further than a NUL.
+  if (directive || statements.length !== 1 || sql.includes('\0')) return 'destructive';
+  if (mysqlLike(engine) && /\/\*M?!/i.test(sql)) return 'destructive';
+  const { text } = statements[0]!;
+  if (tokensOf(engine, text).some((token) => token.open && !(engine === 'sqlite' && token.kind === 'comment'))) {
+    return 'destructive';
+  }
+  if (quotesInDoubt(engine, text) || lacksWhere(engine, text)) return 'destructive';
+  // A piece of a longer name is not the keyword it looks like.
+  const words = codeOf(engine, text).map(({ word, part }) => (part ? '?' : word));
+  const said = `${words.join(' ')} `;
+  const surely =
+    /^(?:insert|replace|update|delete) /.test(said) ||
+    // A verb of a `WITH` follows a parenthesis; `FOR UPDATE` and the like do not.
+    (words[0] === 'with' &&
+      !words.includes('merge') &&
+      words.some((word, at) => ['insert', 'update', 'delete'].includes(word) && ['(', ')'].includes(words[at - 1]!))) ||
+    CREATED.test(said) ||
+    (words[0] === 'alter' && onlyAdds(words));
+  return surely ? 'write' : 'destructive';
 }
 
 /**
@@ -271,6 +341,8 @@ interface Code {
   word: string;
   /** It is in a comment that MySQL and MariaDB run, or leave out, as their version says. */
   comment: boolean;
+  /** Cut out of a longer word, such as `éwhere` or `$where`: it may well be a name. */
+  part?: true;
 }
 
 function codeOf(engine: Engine, sql: string, comment = false): Code[] {
@@ -282,8 +354,10 @@ function codeOf(engine: Engine, sql: string, comment = false): Code[] {
     }
     if (kind === 'punct') return [{ word: written, comment }];
     // `t.where`, `@where` and `:where` are names.
-    if (kind !== 'word' || /[.@:]/.test(sql[from - 1] ?? '')) return [{ word: '?', comment }];
-    return (written.match(/[a-z_][\w$]*/g) ?? ['?']).map((word) => ({ word, comment }));
+    if (kind !== 'word' || /[.@:#$]/.test(sql[from - 1] ?? '')) return [{ word: '?', comment }];
+    return (written.match(/[a-z_][\w$]*/g) ?? ['?']).map(
+      (word): Code => ({ word, comment, ...(word !== written && { part: true as const }) }),
+    );
   });
 }
 
@@ -350,11 +424,14 @@ export function lacksWhere(engine: Engine, sql: string, loose = false): boolean 
       (compound && ['atomic', 'then', 'else', 'do', 'loop', 'repeat'].includes(before));
     if (!begins) return false;
     let within = 0;
-    for (const next of code.slice(at + 1)) {
+    for (let i = at + 1; i < code.length; i++) {
+      const next = code[i]!;
       if (next.word === '(') within++;
       else if (next.word === ')') within--;
       if (within < 0 || (!within && next.word === ';')) break;
-      if (!within && next.word === 'where' && (comment || !next.comment)) return false;
+      // `AS where` is a label, which PostgreSQL allows.
+      const clause = next.word === 'where' && !next.part && code[i - 1]!.word !== 'as';
+      if (!within && clause && (comment || !next.comment)) return false;
     }
     return true;
   });

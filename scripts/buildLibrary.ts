@@ -60,6 +60,8 @@ const serverDependencies: Record<string, string> = Object.fromEntries(
     ([name]) => name !== '@agentable/shared',
   ),
 );
+// What the host has one copy of, shared with the library: the schemas of the tools.
+const serverPeers: Record<string, string> = manifest('packages/server/package.json').peerDependencies;
 await esbuild({
   entryPoints: [join(repo, 'packages/server/src/index.ts')],
   outfile: join(pkg, 'server.js'),
@@ -67,7 +69,7 @@ await esbuild({
   platform: 'node',
   format: 'esm',
   target: 'node22',
-  external: Object.keys(serverDependencies),
+  external: [...Object.keys(serverDependencies), ...Object.keys(serverPeers)],
 });
 
 // Types. They keep their folders; only the workspace name, which a host does not have, is rewritten.
@@ -109,7 +111,7 @@ writeFileSync(
         ...serverDependencies,
         'lucide-react': manifest('packages/app/package.json').dependencies['lucide-react'],
       },
-      peerDependencies: { react: '^19.0.0' },
+      peerDependencies: { react: '^19.0.0', ...serverPeers },
     },
     null,
     2,
