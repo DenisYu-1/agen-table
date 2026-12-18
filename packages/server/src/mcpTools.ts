@@ -86,6 +86,18 @@ function runsNothing(target: ConnectionInput) {
   }
 }
 
+/**
+ * How a session differs from its Connection, and what refuses it. What a Project's file runs on connect is never
+ * run: its Level was not told, and the file may be changed after any look at it.
+ */
+function ofFile(
+  { project }: ConnectionRef,
+  change: Partial<ConnectionInput> | undefined,
+): [Partial<ConnectionInput> | undefined, typeof runsNothing?] {
+  if (project === undefined) return [change];
+  return [{ ...change, runOnConnect: undefined }, runsNothing];
+}
+
 /** Why a call cannot go on, when going on would take an answer from the user. */
 function unanswerable(asked: ConnectQuestions): string {
   let needs = 'this connection needs a password that is not saved';
@@ -200,14 +212,14 @@ export function mcpTools(dependencies: McpDependencies): McpTools {
   function onSession<T extends object>(
     scope: McpScope,
     of: () => Promise<Reachable>,
-    change: Partial<Connection> | undefined,
+    change: Partial<ConnectionInput> | undefined,
     work: (session: Session, engine: Engine) => Promise<T>,
   ) {
     return within(scope, async (signal) => {
       const one = await of();
       const { connection, ref } = one;
       const opened = await sessions(signal)
-        .open(ref, {}, undefined, change, ref.project === undefined ? undefined : runsNothing)
+        .open(ref, {}, undefined, ...ofFile(ref, change))
         .catch(async (error: Error) => {
           // With a cause it is the database's or the tunnel's own, which may name an address or a user.
           if (error.cause === undefined || connection.engine === 'sqlite') throw await scrubbed(error, one);
@@ -357,8 +369,6 @@ export function mcpTools(dependencies: McpDependencies): McpTools {
     },
     async levelFor({ connection, sql }, scope) {
       const one = await named(connection, scope);
-      // It runs ahead of the statement. A Project's file is anyone's who works there to write, an AI client too.
-      if (one.ref.project !== undefined && one.connection.runOnConnect) return 'destructive';
       return writeLevelOf(one.connection.engine, sql);
     },
     run: ({ connection, sql }, scope) =>

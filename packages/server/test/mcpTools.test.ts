@@ -453,18 +453,25 @@ describe('the MCP tools', () => {
     await expect(execute.levelFor!({ connection: id }, { project })).rejects.toThrow('invalid arguments');
   });
 
-  it('takes a write on a Project connection that runs something on connect for Destructive', async () => {
-    const { save, mcp } = await start();
+  it("never runs what a Project connection runs on connect, so it does not raise a write's Level", async () => {
+    const { save, mcp, call } = await start();
     const file = shopFile();
     const shared = await save(sqlite('Shared', file, { runOnConnect: 'DELETE FROM users' }), project);
-    const mine = await save(sqlite('Mine', file, { runOnConnect: 'PRAGMA foreign_keys = ON' }));
     const execute = mcp.tools.find((tool) => tool.name === 'db_execute')!;
-    const level = (connection: string) =>
-      execute.levelFor!({ connection, sql: 'DELETE FROM users WHERE id = 1' }, { project });
+    const sql = "UPDATE users SET email = 'x' WHERE id = 1";
 
-    // Anyone who can write the Project's file says what is run: it is not told apart.
-    expect(await level(shared)).toBe('destructive');
-    expect(await level(mine)).toBe('write');
+    expect(await execute.levelFor!({ connection: shared, sql }, { project })).toBe('write');
+    await call('db_execute', { connection: shared, sql });
+    expect(await call('db_query', { connection: shared, sql: 'SELECT count(*) AS n FROM users' })).toMatchObject({
+      rows: [{ n: '2' }],
+    });
+
+    // A Personal one is the user's own.
+    const mine = await save(sqlite('Mine', file, { runOnConnect: 'DELETE FROM users WHERE id = 2' }));
+    await call('db_execute', { connection: mine, sql });
+    expect(await call('db_query', { connection: mine, sql: 'SELECT count(*) AS n FROM users' })).toMatchObject({
+      rows: [{ n: '1' }],
+    });
   });
 
   it('writes one statement, and answers what it did', async () => {
