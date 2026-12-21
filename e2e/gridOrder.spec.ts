@@ -278,3 +278,28 @@ test('a header held at the side of a wide table scrolls it', async ({ page, serv
   await page.mouse.up();
   await expect(grid.locator('thead th:not(.rn)').first()).toContainText('column_number_0');
 });
+
+test('a ghost of the dragged header follows the pointer and the source column dims', async ({ page, server, databases }) => {
+  await openTable(page, server, 'sqlite', databases, TABLE);
+  const grid = tableGrid(page);
+  const ghost = page.locator('.drag-ghost');
+  await expect(ghost).toHaveCount(0);
+
+  const from = (await header(grid, 'note').boundingBox())!;
+  const to = (await header(grid, 'id').boundingBox())!;
+  await page.mouse.move(from.x + from.width / 2, from.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(to.x + 40, to.y + 30, { steps: 5 });
+  await expect(ghost).toHaveCount(1);
+  await expect(ghost).toHaveText(/^note/);
+  await expect(header(grid, 'note')).toHaveClass(/dragging/);
+  await expect(header(grid, 'id')).toHaveClass(/drop-before/);
+  const at = (await ghost.boundingBox())!;
+  expect(at.x).toBeGreaterThan(to.x - 5);
+  expect(at.x).toBeLessThan(to.x + 80);
+  await page.mouse.up();
+
+  await expect(ghost).toHaveCount(0);
+  await expect(grid.locator('th.dragging')).toHaveCount(0);
+  await expect(names(grid)).toHaveText(['note', 'id', 'name']);
+});
