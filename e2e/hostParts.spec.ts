@@ -157,6 +157,33 @@ test("a Table tab's column order is back after a reload", async ({ page, host })
   await expect(cell(page, 'customers', 0, 0)).toHaveText('Ada Park');
 });
 
+test("a Table tab's Hidden columns are back after a reload, and Show all clears them", async ({ page, host }) => {
+  await open(page, host.url, host);
+  await connectSample(page);
+  await node(page, 'customers').dblclick();
+  await expect(cell(page, 'customers', 0, 1)).toHaveText('Ada Park');
+  const names = tabBox(page).locator('table[aria-label="Rows of customers"] thead th:not(.rn) span:first-child').filter({ hasText: /./ });
+  const all = await names.allTextContents();
+  const kept = page.waitForResponse((response) => response.url().includes(API_PATHS.tabStates) && response.request().method() === 'PUT');
+  await tabBox(page).getByRole('button', { name: 'Columns', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: 'Columns' });
+  await modal.getByRole('textbox', { name: 'Filter columns' }).fill(all[1]!);
+  await page.keyboard.press('Space');
+  await page.keyboard.press('Escape');
+  await expect(names).toHaveText(all.filter((_, at) => at !== 1));
+  await kept;
+  await page.reload();
+  await expect(names).toHaveText(all.filter((_, at) => at !== 1));
+  await tabBox(page).getByRole('button', { name: 'Columns · 1 hidden', exact: true }).click();
+  const cleared = page.waitForResponse((response) => response.url().includes(API_PATHS.tabStates) && response.request().method() === 'PUT');
+  await modal.getByRole('button', { name: 'Show all' }).click();
+  await page.keyboard.press('Escape');
+  await expect(names).toHaveText(all);
+  await cleared;
+  await page.reload();
+  await expect(names).toHaveText(all);
+});
+
 test('a Table tab with pending changes reports them and asks before the host closes it', async ({ page, host }) => {
   await open(page, host.url, host);
   await connectSample(page);

@@ -85,6 +85,10 @@ _Avoid_: GUID column, binary id
 A tab that shows one table of a Connection in a Grid, with its filter and sort, and where its rows are changed.
 _Avoid_: Data editor, table view
 
+**Hidden column**:
+A column the user chose not to draw in a Table tab's Grid. Its data is still read and still works in WHERE, ORDER BY and completion; Copy and Export leave it out, and Pending changes, foreign-key follow and Ask agent ignore the hiding. Kept with the Table tab.
+_Avoid_: Masked column (that one keeps values from AI clients)
+
 **Pending changes**:
 The edits, new rows and deletions made in a Table tab's Grid and not yet applied. They are applied together in one transaction, or not at all.
 _Avoid_: Draft, dirty rows

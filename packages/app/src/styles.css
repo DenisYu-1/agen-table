@@ -377,3 +377,8 @@
 .agentable .dg td { position: relative; }
 .agentable .dg .fk-go { position: absolute; left: 4px; top: 50%; transform: translateY(-50%); display: inline-flex; padding: 1px 3px; border-radius: 3px; background: var(--color-surface, #fff); border: 1px solid var(--color-divider, #ccc); cursor: pointer; line-height: 0; }
 .agentable .dg td.fk { padding-left: 24px; }
+.agentable .collist { margin: 0; padding: 0; list-style: none; max-height: 320px; overflow: auto; border: 1px solid var(--color-divider); border-radius: 6px; }
+.agentable .collist li { display: flex; align-items: baseline; gap: 8px; padding: 4px 8px; cursor: default; font-family: var(--font-mono); font-size: 12px; }
+.agentable .collist li[aria-selected="true"] { background: var(--color-surface); }
+.agentable .collist li.hidden-column { opacity: 0.5; }
+.agentable .collist li .ty { margin-left: auto; opacity: 0.7; }
