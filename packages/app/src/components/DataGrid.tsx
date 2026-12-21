@@ -746,7 +746,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     setSelection({ anchor: cell, cursor: cell });
   };
   /** A header being dragged: the place it left, and the place it would be dropped before, once it is a drag. */
-  const [headerMove, setHeaderMove] = useState<{ from: number; before?: number }>();
+  const [headerMove, setHeaderMove] = useState<{ from: number; before?: number; x: number; y: number }>();
   const headerPress = useRef<{ x: number; y: number; from: number }>(undefined);
   /** The pointer was dragged since it went down on a header: the click that follows is not one. */
   const headerDragged = useRef(false);
@@ -785,7 +785,12 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     if (!now || (!headerDragged.current && Math.hypot(event.clientX - now.x, event.clientY - now.y) < DRAG_FROM)) return;
     headerDragged.current = true;
     pointerX.current = event.clientX;
-    setHeaderMove({ from: now.from, before: placeBefore(event.clientX) });
+    setHeaderMove({ from: now.from, before: placeBefore(event.clientX), x: event.clientX, y: event.clientY });
+  };
+  /** The drag ended without a drop (pointercancel): nothing moves. */
+  const cancelHeaderMove = () => {
+    headerPress.current = undefined;
+    setHeaderMove(undefined);
   };
   const dropHeader = () => {
     headerPress.current = undefined;
@@ -800,6 +805,12 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const menuTarget = menu && canChange(menu.cell) ? menu.cell : undefined;
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {headerMove && (
+        // The drag ghost: a copy of the header under the pointer.
+        <div className="drag-ghost" aria-hidden style={{ left: headerMove.x + 8, top: headerMove.y + 8 }}>
+          {columns[places[headerMove.from] ?? -1]?.name}
+        </div>
+      )}
       <div
         ref={scroller}
         className="min-h-0 flex-1 overflow-auto outline-none"
@@ -839,11 +850,12 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                   // Two columns may have one name.
                   <th
                     key={column}
-                    className={[numeric && 'num', dropMark(place)].filter(Boolean).join(' ') || undefined}
+                    className={[numeric && 'num', headerMove?.from === place && 'dragging', dropMark(place)].filter(Boolean).join(' ') || undefined}
                     aria-sort={direction}
                     onPointerDown={(event) => startHeaderMove(event, place)}
                     onPointerMove={moveHeader}
                     onPointerUp={dropHeader}
+                    onPointerCancel={cancelHeaderMove}
                     onLostPointerCapture={() => {
                       headerPress.current = undefined;
                       setHeaderMove(undefined);

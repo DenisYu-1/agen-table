@@ -67,6 +67,35 @@ test('Alt+F12 and the button open the modal; typing filters, Space hides, Esc cl
   await expect(names(grid)).toHaveText(['id', 'secret_code']);
 });
 
+test('a checkbox per row hides or shows; a row click only marks; Space still toggles', async ({ page, server, databases }) => {
+  await openTable(page, server, 'sqlite', databases, TABLE);
+  const grid = tableGrid(page);
+  await button(page, 'Columns').click();
+  const boxes = modal(page).getByRole('checkbox');
+  await expect(boxes).toHaveCount(4);
+  await expect(boxes.first()).toBeChecked();
+  await expect(boxes.first()).toHaveAttribute('tabindex', '-1');
+
+  // A row click marks the row and leaves the column shown.
+  await entries(page).nth(2).click();
+  await expect(entries(page).nth(2)).toHaveAttribute('aria-selected', 'true');
+  await expect(names(grid)).toHaveText(['id', 'name', 'note', 'secret_code']);
+  await expect(boxes.nth(2)).toBeChecked();
+
+  // The checkbox hides and shows.
+  await boxes.nth(1).click();
+  await expect(boxes.nth(1)).not.toBeChecked();
+  await expect(names(grid)).toHaveText(['id', 'note', 'secret_code']);
+  await boxes.nth(1).click();
+  await expect(names(grid)).toHaveText(['id', 'name', 'note', 'secret_code']);
+
+  // Space still toggles the marked row, also after a mouse click.
+  await entries(page).nth(2).click();
+  await page.keyboard.press('Space');
+  await expect(names(grid)).toHaveText(['id', 'name', 'secret_code']);
+  await expect(boxes.nth(2)).not.toBeChecked();
+});
+
 test('a jump keeps the Current row and selects one cell; a jump to a Hidden column shows it', async ({ page, server, databases }) => {
   await openTable(page, server, 'sqlite', databases, TABLE);
   const grid = tableGrid(page);

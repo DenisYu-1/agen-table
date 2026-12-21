@@ -20,7 +20,7 @@ interface Props {
   onClose: () => void;
 }
 
-/** The columns of a table: typing narrows the list, Space hides or shows the one marked, Enter goes to it. */
+/** The columns of a table: typing narrows the list, a click marks, Space or the checkbox hides or shows the one marked, Enter goes to it. */
 export function ColumnsDialog({ columns, onToggle, onJump, onShowAll, onClose }: Props) {
   const [text, setText] = useState('');
   const [at, setAt] = useState(0);
@@ -81,12 +81,22 @@ export function ColumnsDialog({ columns, onToggle, onJump, onShowAll, onClose }:
                 role="option"
                 aria-selected={on}
                 className={hidden ? 'hidden-column' : undefined}
-                onClick={() => {
-                  setAt(place);
-                  onToggle(key);
-                }}
+                // Focus stays in the filter, so Space keeps working after a click.
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => setAt(place)}
                 onDoubleClick={() => onJump(key)}
               >
+                <input
+                  type="checkbox"
+                  tabIndex={-1}
+                  aria-label={`Show ${name}`}
+                  checked={!hidden}
+                  onClick={(event) => event.stopPropagation()}
+                  onChange={() => {
+                    setAt(place);
+                    onToggle(key);
+                  }}
+                />
                 <span>{name}</span>
                 {type && <span className="ty">{type}</span>}
               </li>
@@ -94,7 +104,7 @@ export function ColumnsDialog({ columns, onToggle, onJump, onShowAll, onClose }:
           })}
         </ul>
         {!found.length && <p className="help m-0">No column has “{text.trim()}” in its name.</p>}
-        <p className="help m-0">Up and Down move, Space hides or shows, Enter goes to the column, Esc closes.</p>
+        <p className="help m-0">Up and Down move, Space or the box hides or shows, Enter goes to the column, Esc closes.</p>
         <div className="flex flex-wrap justify-end gap-2">
           <button type="button" className="btn" disabled={!columns.some(({ hidden }) => hidden)} onClick={onShowAll}>
             Show all

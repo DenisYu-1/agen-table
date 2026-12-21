@@ -314,6 +314,10 @@
 .agentable .dg.sized .cellinput { min-width: 0; }
 .agentable .dg .colsize { position: absolute; top: 0; right: 0; bottom: 0; width: 7px; cursor: col-resize; touch-action: none; }
 .agentable .dg .colsize:hover, .agentable .dg .colsize:active { background: var(--color-accent); }
+/* The dragged column's header dims in place; a ghost of it follows the pointer. */
+.agentable .dg th.dragging { opacity: .45; }
+.agentable .drag-ghost { position: fixed; z-index: 50; pointer-events: none; padding: 4px 10px; border: 1px solid var(--color-accent); background: var(--color-neutral-100); font-family: var(--font-mono); font-size: 12px; font-weight: 600; opacity: .8; white-space: pre; }
+.agentable.dark .drag-ghost { background: var(--color-neutral-200); }
 /* Where a dragged column would land. */
 .agentable .dg th.drop-before { box-shadow: inset 2px 0 0 var(--color-accent); }
 .agentable .dg th.drop-after { box-shadow: inset -2px 0 0 var(--color-accent); }
@@ -389,3 +393,4 @@
 .agentable .collist li[aria-selected="true"] { background: var(--color-surface); }
 .agentable .collist li.hidden-column { opacity: 0.5; }
 .agentable .collist li .ty { margin-left: auto; opacity: 0.7; }
+.agentable .collist li input[type="checkbox"] { margin: 0; align-self: center; flex: none; }
