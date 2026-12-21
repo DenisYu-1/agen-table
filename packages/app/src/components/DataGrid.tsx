@@ -787,6 +787,11 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     pointerX.current = event.clientX;
     setHeaderMove({ from: now.from, before: placeBefore(event.clientX), x: event.clientX, y: event.clientY });
   };
+  /** The drag ended without a drop (pointercancel): nothing moves. */
+  const cancelHeaderMove = () => {
+    headerPress.current = undefined;
+    setHeaderMove(undefined);
+  };
   const dropHeader = () => {
     headerPress.current = undefined;
     setHeaderMove(undefined);
@@ -803,7 +808,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
       {headerMove && (
         // The drag ghost: a copy of the header under the pointer.
         <div className="drag-ghost" aria-hidden style={{ left: headerMove.x + 8, top: headerMove.y + 8 }}>
-          {columns[places[headerMove.from]!]!.name}
+          {columns[places[headerMove.from] ?? -1]?.name}
         </div>
       )}
       <div
@@ -850,6 +855,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
                     onPointerDown={(event) => startHeaderMove(event, place)}
                     onPointerMove={moveHeader}
                     onPointerUp={dropHeader}
+                    onPointerCancel={cancelHeaderMove}
                     onLostPointerCapture={() => {
                       headerPress.current = undefined;
                       setHeaderMove(undefined);
