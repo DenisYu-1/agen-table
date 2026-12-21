@@ -247,7 +247,7 @@ export function exportRoutes(
             path: text,
             source: {
               type: 'object',
-              properties: { schema: text, table: text, where: text, orderBy: text, sql: text },
+              properties: { schema: text, table: text, where: text, orderBy: text, sql: text, columns: { type: 'array', items: text } },
               oneOf: [{ required: ['schema', 'table'] }, { required: ['sql'] }],
             },
           },

@@ -62,7 +62,7 @@ async function totalOf(engine: Engine, session: Session, read: TableRead, from: 
   return guess === undefined ? { count: COUNT_UP_TO, kind: 'atLeast' } : { count: guess, kind: 'estimate' };
 }
 
-type Which = Pick<TableRead, 'schema' | 'table' | 'where' | 'orderBy'>;
+type Which = Pick<TableRead, 'schema' | 'table' | 'where' | 'orderBy'> & { columns?: string[] };
 /** What each session is doing for the grid: an export reads on, which a read of a page would end. */
 const turns = new WeakMap<Session, Promise<unknown>>();
 
@@ -77,7 +77,7 @@ const fromOf = (engine: Engine, { schema, table }: Which) => `${quoteName(engine
 
 /** The query for the rows a request means, all of them: the grid reads it a page at a time, an export whole. */
 export const selectOf = (engine: Engine, read: Which) =>
-  `SELECT * FROM ${fromOf(engine, read)}${clause('WHERE', read.where, true)}${clause('ORDER BY', read.orderBy)}`;
+  `SELECT ${read.columns?.length ? read.columns.map((name) => quoteName(engine, name)).join(', ') : '*'} FROM ${fromOf(engine, read)}${clause('WHERE', read.where, true)}${clause('ORDER BY', read.orderBy)}`;
 
 /**
  * Reads some rows of a table, as the grid asks. `where` and `orderBy` are the user's own SQL; the names are

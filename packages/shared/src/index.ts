@@ -989,7 +989,14 @@ export type ExportFormat = (typeof EXPORT_FORMATS)[number];
  * What to export: all rows of a table (or those `where` keeps), or the rows one statement reads. The rows are
  * read again, not taken from what the grid has loaded.
  */
-export type ExportSource = (TableRef & { where?: string; orderBy?: string }) | { sql: string };
+export type ExportSource =
+  | (TableRef & {
+      where?: string;
+      orderBy?: string;
+      /** Only these columns, in this order; left out, all of them. */
+      columns?: string[];
+    })
+  | { sql: string };
 
 export type ExportRequest = ConnectionRef & {
   format: ExportFormat;

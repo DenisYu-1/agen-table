@@ -119,6 +119,11 @@ describe('the Driver contract: exporting rows', () => {
       expect(asSql.text).toBe(`INSERT INTO ${q}result${q} (${q}id${q}) VALUES (1);\n`);
     });
 
+    it('exports only the columns it is given, in that order', async () => {
+      const some = await exported('csv', { ...table('id < 3'), columns: ['label', 'id'] });
+      expect(some.text).toBe('label,id\r\nplain,1\r\n,2\r\n');
+    });
+
     it('refuses a statement that writes, and says what the database refused', async () => {
       await expect(exported('csv', { sql: `DELETE FROM ${q}Exp Rows${q}` })).rejects.toThrow(/only reads/i);
       await expect(exported('csv', { sql: 'SELECT 1; SELECT 2' })).rejects.toThrow(/only reads/i);

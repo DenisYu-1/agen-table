@@ -14,6 +14,7 @@ import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Item } from '../home.ts';
 import { addToFilter, cellCondition, constraintsOf, followedQuery, followWhere, uuidFilter } from '../gridModel.ts';
 import { isNotConnected } from '../reconnect.ts';
+import { pruneHidden } from '../gridColumns.ts';
 import { NotConnected, useReconnect } from './useReconnect.tsx';
 import {
   isBinaryType,
@@ -24,8 +25,10 @@ import {
   pickerOf,
   type PendingJson,
 } from '../gridEdits.ts';
-import { DataGrid, type ColumnWidths, type GridColumn } from './DataGrid.tsx';
+import { ColumnsDialog } from './ColumnsDialog.tsx';
+import { columnKeys, DataGrid, placesOf, type ColumnWidths, type GridColumn } from './DataGrid.tsx';
 import { GridEditBar } from './GridEditBar.tsx';
+import { CompletionInput } from './CompletionInput.tsx';
 import { ReviewDialog } from './ReviewDialog.tsx';
 import { useGridEditing } from './useGridEditing.ts';
 import { ExportButton } from './ExportButton.tsx';
@@ -100,6 +103,8 @@ export interface TableTabState {
   widths?: ColumnWidths;
   /** The columns as the user arranged them. */
   order?: string[];
+  /** The Hidden columns, by name (numbered when two have one). */
+  hidden?: string[];
 }
 
 /** What a Table tab tells an Agent of itself: the table, what narrows its rows, and the Connection. */
@@ -149,6 +154,9 @@ export function TableTab(props: Props) {
   const [reviewing, setReviewing] = useState(false);
   const [widths, setWidths] = useState(kept?.widths);
   const [order, setOrder] = useState(kept?.order);
+  const [hidden, setHidden] = useState(kept?.hidden);
+  const [choosing, setChoosing] = useState(false);
+  const [jump, setJump] = useState<{ key: string; id: number }>();
 
   /** The rows read, by page. */
   const pages = useRef(new Map<number, Value[][]>());
@@ -332,8 +340,8 @@ export function TableTab(props: Props) {
   const { pending } = edits;
   useEffect(() => {
     const changed = pendingCount(pending) > 0;
-    onState?.({ ...applied, ...(changed && { pending: pendingToJson(pending) }), ...(widths && { widths }), ...(order && { order }) });
-  }, [onState, applied, pending, widths, order]);
+    onState?.({ ...applied, ...(changed && { pending: pendingToJson(pending) }), ...(widths && { widths }), ...(order && { order }), ...(hidden?.length && { hidden }) });
+  }, [onState, applied, pending, widths, order, hidden]);
   /** The host asked to close the tab, and waits for the answer. */
   const [closing, setClosing] = useState<(agreed: boolean) => void>();
   const revertAll = useRef(edits.revertAll);
@@ -385,6 +393,45 @@ export function TableTab(props: Props) {
     return undefined;
   }, [engine, columns, applied.orderBy]);
 
+  /** Alt+F12: the columns, in a Table tab on screen. */
+  useEffect(() => {
+    if (!shown) return;
+    const open = (event: globalThis.KeyboardEvent) => {
+      if (event.altKey && event.key === 'F12' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+        event.preventDefault();
+        // Not over another dialog, which holds the keys.
+        if (columns.length && !document.querySelector('dialog[open]')) setChoosing(true);
+      }
+    };
+    window.addEventListener('keydown', open);
+    return () => window.removeEventListener('keydown', open);
+  }, [shown, columns.length]);
+  const columnItems = useMemo(() => {
+    const keys = columnKeys(marked);
+    return placesOf(marked, order).map((column) => {
+      const { name, type } = marked[column]!;
+      return { key: keys[column]!, name, ...(type && { type }), hidden: !!hidden?.includes(keys[column]!) };
+    });
+  }, [marked, order, hidden]);
+  // The keys of renamed or dropped columns are let go.
+  useEffect(() => {
+    if (marked.length) setHidden((now) => pruneHidden(now, columnKeys(marked)));
+  }, [marked]);
+  const hiddenCount = columnItems.filter((column) => column.hidden).length;
+  const toggleColumn = (key: string) =>
+    setHidden((now) => {
+      const next = now?.includes(key) ? now.filter((one) => one !== key) : [...(now ?? []), key];
+      return next.length ? next : undefined;
+    });
+  const jumpTo = (key: string) => {
+    setChoosing(false);
+    setHidden((now) => {
+      const next = now?.filter((one) => one !== key);
+      return next?.length ? next : undefined;
+    });
+    setJump((now) => ({ key, id: (now?.id ?? 0) + 1 }));
+  };
+
   /** Opens the row that a foreign key points at, in its table. */
   const follow = (row: Value[], at: number) => {
     const name = columns[at]?.name;
@@ -407,6 +454,8 @@ export function TableTab(props: Props) {
     reapply(query);
   };
 
+  const columnNames = useMemo(() => structure?.columns.map(({ name }) => name) ?? columns.map(({ name }) => name), [structure, columns]);
+
   const submit = (event: KeyboardEvent) => {
     if (event.key !== 'Enter') return;
     // The dialog this may open takes the focus: the same key must not press its button.
@@ -427,26 +476,24 @@ export function TableTab(props: Props) {
       <div className="gridbar">
         <label>
           <span className="cap">WHERE</span>
-          <input
-            type="text"
-            aria-label="WHERE"
-            spellCheck={false}
-            autoComplete="off"
+          <CompletionInput
+            label="WHERE"
             value={draft.where}
-            onChange={(event) => setDraft({ ...draft, where: event.target.value })}
+            onChange={(where) => setDraft({ ...draft, where })}
             onKeyDown={submit}
+            columns={columnNames}
+            engine={item.connection.engine}
           />
         </label>
         <label>
           <span className="cap">ORDER BY</span>
-          <input
-            type="text"
-            aria-label="ORDER BY"
-            spellCheck={false}
-            autoComplete="off"
+          <CompletionInput
+            label="ORDER BY"
             value={draft.orderBy}
-            onChange={(event) => setDraft({ ...draft, orderBy: event.target.value })}
+            onChange={(orderBy) => setDraft({ ...draft, orderBy })}
             onKeyDown={submit}
+            columns={columnNames}
+            engine={item.connection.engine}
           />
         </label>
         <button type="button" className="btn btn-sm" onClick={() => reapply(draft)} disabled={loading}>
@@ -454,6 +501,15 @@ export function TableTab(props: Props) {
         </button>
         <button type="button" className="btn btn-sm" onClick={() => reapply(applied)} disabled={loading}>
           <RefreshCw size={12} strokeWidth={1.5} aria-hidden /> Reload
+        </button>
+        <button
+          type="button"
+          className="btn btn-sm"
+          title="Show, hide or go to a column (Alt+F12)"
+          disabled={!columns.length}
+          onClick={() => setChoosing(true)}
+        >
+          {hiddenCount ? `Columns · ${hiddenCount} hidden` : 'Columns'}
         </button>
         {onAskAgent && (
           <button
@@ -494,6 +550,8 @@ export function TableTab(props: Props) {
         onWidths={setWidths}
         order={order}
         onOrder={setOrder}
+        hidden={hidden}
+        jump={jump}
       />}
       {!lost && <div className="flex h-7 flex-none items-center gap-3 border-t border-divider px-2">
         <span role="status" aria-label="Row count" className="help">
@@ -504,10 +562,26 @@ export function TableTab(props: Props) {
           fetchJson={fetchJson}
           connection={ref}
           what={applied.where.trim() ? `filtered ${table}` : table}
-          source={{ schema, table, where: uuidFilter(applied.where, uuidColumns.current), orderBy: applied.orderBy }}
+          source={{
+            schema,
+            table,
+            where: uuidFilter(applied.where, uuidColumns.current),
+            orderBy: applied.orderBy,
+            // What is shown, as shown; with all of them hidden, the whole table.
+            ...(hiddenCount > 0 && hiddenCount < columnItems.length && { columns: columnItems.filter((column) => !column.hidden).map(({ name }) => name) }),
+          }}
         />
       </div>}
       {again.dialogs}
+      {shown && choosing && (
+        <ColumnsDialog
+          columns={columnItems}
+          onToggle={toggleColumn}
+          onJump={jumpTo}
+          onShowAll={() => setHidden(undefined)}
+          onClose={() => setChoosing(false)}
+        />
+      )}
       {shown && closing && (
         <DiscardDialog count={edits.count} onKeep={() => closing(false)} onDiscard={() => closing(true)} />
       )}

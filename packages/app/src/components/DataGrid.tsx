@@ -15,7 +15,8 @@ import {
   type PointerEvent,
 } from 'react';
 import { fromPickerValue, insertOf, isNewRow, newRow, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
-import { copied, moveSelection, pasted, selectedRange, toTsv, valueView, type Selection } from '../gridModel.ts';
+import { hiddenColumns as hiddenColumnsOf, nearestShown, shownPlaces } from '../gridColumns.ts';
+import { copied, moveSelection, pasted, selectedRange, toTsv, valueView, type Cell, type Selection } from '../gridModel.ts';
 import { MAC } from '../platform.ts';
 import { CellMenu, CellMenuItem } from './CellMenu.tsx';
 
@@ -45,7 +46,7 @@ const SCROLL_EDGE = 32;
 const SCROLL_STEP = 16;
 
 /** A column's name; two columns may have one, and then the later ones are numbered. */
-function columnKeys(columns: GridColumn[]): string[] {
+export function columnKeys(columns: GridColumn[]): string[] {
   const seen = new Map<string, number>();
   return columns.map(({ name }) => {
     const before = seen.get(name) ?? 0;
@@ -55,7 +56,7 @@ function columnKeys(columns: GridColumn[]): string[] {
 }
 
 /** Which column of the data shows at each place: the kept order, then the columns it does not name. */
-function placesOf(columns: GridColumn[], order: string[] = []): number[] {
+export function placesOf(columns: GridColumn[], order: string[] = []): number[] {
   const left = new Map(columnKeys(columns).map((key, column) => [key, column]));
   const named = order.flatMap((key) => {
     const column = left.get(key);
@@ -174,7 +175,7 @@ const Row = memo(function Row({
   const deleted = editing?.deleted(index);
   return (
     <tr className={deleted ? 'del' : undefined} aria-current={current || undefined}>
-      <td className={from === 0 && to === columns.length - 1 ? 'rn sel' : 'rn'} data-r={index}>
+      <td className={from === 0 && to === places.length - 1 ? 'rn sel' : 'rn'} data-r={index}>
         {index + 1}
       </td>
       {places.map((column, place) => {
@@ -325,13 +326,17 @@ interface Props {
   /** The columns as the user arranged them, by `columnKeys`; left out, as the data has them. */
   order?: string[];
   onOrder: (order: string[] | undefined) => void;
+  /** The Hidden columns, by `columnKeys`: still read, not drawn. */
+  hidden?: string[];
+  /** Put the cursor, and nothing else, on this column of the Current row: a new `id` is a new jump. */
+  jump?: { key: string; id: number };
 }
 
 /**
  * Rows in a table, of which only those in view are drawn: a large table scrolls as smoothly as a small one.
  * It is the one grid of Console results and of tables.
  */
-export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, conditionOf, onFilter, editing, widths, onWidths, order, onOrder }: Props) {
+export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sorted, query, version, onFollow, conditionOf, onFilter, editing, widths, onWidths, order, onOrder, hidden, jump }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
   const [view, setView] = useState({ top: 0, height: GUESSED_HEIGHT });
   const [selection, setSelection] = useState<Selection>();
@@ -374,9 +379,44 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   }, [from, to, onView, version]);
 
   // Everything the user points at is a place shown; what the data and the changes are told by is `places` of it.
-  const places = useMemo(() => placesOf(columns, order), [columns, order]);
-  const last = { row: rowCount - 1, col: columns.length - 1 };
-  const live = rowCount > 0 && columns.length > 0;
+  const keys = useMemo(() => columnKeys(columns), [columns]);
+  const allPlaces = useMemo(() => placesOf(columns, order), [columns, order]);
+  const hiddenKey = JSON.stringify(hidden ?? []);
+  const hiddenColumns = useMemo(() => hiddenColumnsOf(keys, hidden), [keys, hidden]);
+  /** The Hidden columns are not drawn: every place below is a place shown. */
+  const places = useMemo(() => shownPlaces(allPlaces, hiddenColumns), [allPlaces, hiddenColumns]);
+  const last = { row: rowCount - 1, col: places.length - 1 };
+  const live = rowCount > 0 && places.length > 0;
+  // While drawing, as above: a selection follows its column of the data when columns are hidden or shown.
+  const [hiddenSeen, setHiddenSeen] = useState(hiddenKey);
+  if (hiddenSeen !== hiddenKey) {
+    setHiddenSeen(hiddenKey);
+    if (selection) {
+      const before = shownPlaces(allPlaces, hiddenColumnsOf(keys, JSON.parse(hiddenSeen) as string[]));
+      const follow = ({ row, col }: Cell): Cell | undefined => {
+        const column = before[col];
+        const moved = column === undefined ? undefined : nearestShown(allPlaces, hiddenColumns, column);
+        return moved === undefined ? undefined : { row, col: places.indexOf(moved) };
+      };
+      const anchor = follow(selection.anchor);
+      const cursor = follow(selection.cursor);
+      setSelection(anchor && cursor ? { anchor, cursor } : undefined);
+    }
+  }
+  const [jumpSeen, setJumpSeen] = useState(jump?.id);
+  if (jump && jumpSeen !== jump.id) {
+    setJumpSeen(jump.id);
+    const column = keys.indexOf(jump.key);
+    const col = places.indexOf(column);
+    if (col >= 0 && rowCount > 0) {
+      const cell = { row: Math.min(selection?.cursor.row ?? 0, rowCount - 1), col };
+      setSelection({ anchor: cell, cursor: cell });
+    }
+  }
+  useEffect(() => {
+    if (!jump) return;
+    scroller.current?.focus({ preventScroll: true });
+  }, [jump?.id]);
   // Held to what is there: the rows or columns may have become fewer.
   const held = (cell: { row: number; col: number }) => ({
     row: Math.min(cell.row, last.row),
@@ -472,7 +512,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
       // The new rows are above the rows read, the first one on top.
       const { added, active: on, onActivate: activate } = editing!;
       const from = { row: insertOf(target), col: places.indexOf(on!.column) };
-      const next = moveSelection({ anchor: from, cursor: from }, { key: event.key, shift: event.shiftKey, ctrl: modified }, { rows: added + rowCount, cols: columns.length, page })?.cursor;
+      const next = moveSelection({ anchor: from, cursor: from }, { key: event.key, shift: event.shiftKey, ctrl: modified }, { rows: added + rowCount, cols: places.length, page })?.cursor;
       if (!next) return;
       event.preventDefault();
       if (next.row >= added) {
@@ -508,7 +548,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     const next = moveSelection(
       active,
       { key: event.key, shift: event.shiftKey, ctrl: modified },
-      { rows: rowCount, cols: columns.length, page },
+      { rows: rowCount, cols: places.length, page },
     );
     if (!next) return;
     event.preventDefault();
@@ -661,16 +701,16 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   for (let insert = 0; editing && insert < editing.added; insert++) {
     added.push(<NewRow key={`new${insert}`} target={newRow(insert)} columns={columns} places={places} editing={editing} />);
   }
-  const span = columns.length + 1;
+  const span = places.length + 1;
 
-  const keys = columnKeys(columns);
   const sized = widths && places.map((column) => widths[keys[column]!] ?? NEW_WIDTH);
   /** The row numbers, which the user does not size: room for the last one. */
   const numbers = `calc(${Math.max(2, String(rowCount).length)}ch + 17px)`;
   /** Every column as wide as it is now: what a first resize starts from. */
   const measured = (): ColumnWidths => {
     const headers = scroller.current!.querySelectorAll<HTMLElement>('thead th:not(.rn)');
-    return Object.fromEntries(places.map((column, place) => [keys[column]!, headers[place]!.getBoundingClientRect().width]));
+    // The Hidden columns keep the widths they had.
+    return { ...widths, ...Object.fromEntries(places.map((column, place) => [keys[column]!, headers[place]!.getBoundingClientRect().width])) };
   };
   const resizing = useRef<{ x: number; key: string; from: ColumnWidths; moved: boolean }>(undefined);
   const startResize = (event: PointerEvent<HTMLElement>, key: string) => {
@@ -694,8 +734,11 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
     onWidths({ ...measured(), [key]: Math.max(MIN_WIDTH, ...Array.from(cells, contentWidth)) });
   };
   /** Shows the columns at other places. */
-  const arrange = (next: number[]) => {
-    onOrder(isArranged(next) ? next.map((column) => keys[column]!) : undefined);
+  const arrange = (next: number[], reset?: boolean) => {
+    // The Hidden columns stay where they were among the others.
+    let taken = 0;
+    const full = allPlaces.map((column) => (hiddenColumns.has(column) ? column : next[taken++]!));
+    onOrder(!reset && isArranged(full) ? full.map((column) => keys[column]!) : undefined);
     // The cursor stays with its column; a range may not be one block any more. A new row is told by its column.
     if (!active) return setSelection(undefined);
     const cell = { row: active.cursor.row, col: next.indexOf(cursorData!) };
@@ -873,8 +916,8 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
         <button type="button" className="btn btn-sm" aria-pressed={panel} onClick={() => setPanel(!panel)}>
           <PanelBottom size={13} strokeWidth={1.75} aria-hidden /> Value
         </button>
-        {isArranged(places) && (
-          <button type="button" className="btn btn-sm" onClick={() => arrange(columns.map((_, column) => column))}>
+        {isArranged(allPlaces) && (
+          <button type="button" className="btn btn-sm" onClick={() => arrange(shownPlaces(columns.map((_, column) => column), hiddenColumns), true)}>
             Reset column order
           </button>
         )}
