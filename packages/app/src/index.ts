@@ -10,6 +10,7 @@ export {
   ConnectionsDialog,
   Console,
   Explorer,
+  SshPrompt,
   TableTab,
   type ConnectionsDialogProps,
   type ConsoleProps,

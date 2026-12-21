@@ -43,7 +43,12 @@ test.beforeAll(async ({ host, request }) => {
 });
 
 /** Opens the host's page as after a start: no session from an earlier test, nothing the host remembered. */
-async function open(page: Page, url: string, { api, token, dataDir }: { api: string; token: string; dataDir: string }) {
+async function open(
+  page: Page,
+  url: string,
+  { api, token, dataDir }: { api: string; token: string; dataDir: string },
+  extra = '',
+) {
   rmSync(join(dataDir, 'tab-states.json'), { force: true });
   const headers = { [TOKEN_HEADER]: token };
   const { connected } = (await (await page.request.get(api + API_PATHS.explorer, { headers })).json()) as {
@@ -53,7 +58,7 @@ async function open(page: Page, url: string, { api, token, dataDir }: { api: str
     const query = new URLSearchParams({ id, ...(project !== undefined && { project }) });
     await page.request.delete(`${api}${API_PATHS.explorer}?${query}`, { headers });
   }
-  await page.goto(`${url.replace('/?', '/parts.html?')}&a=${encodeURIComponent(projects.a)}&b=${encodeURIComponent(projects.b)}`);
+  await page.goto(`${url.replace('/?', '/parts.html?')}&a=${encodeURIComponent(projects.a)}&b=${encodeURIComponent(projects.b)}${extra}`);
   await page.evaluate(() => sessionStorage.clear());
   await page.reload();
   await expect(node(page, 'Sample shop')).toBeVisible();
@@ -337,5 +342,30 @@ test("a Console's picked database is back after a reload", async ({ page, host }
   } finally {
     await databases.query('postgresql', `DROP DATABASE ${other}`);
     await databases.drop();
+  }
+});
+
+test("a host that mounts SshPrompt shows ssh's PIN prompt there, never in a part", async ({ page, host, request }, testInfo) => {
+  mkdirSync(testInfo.outputDir, { recursive: true });
+  fakeSsh(testInfo.outputDir);
+  const headers = { [TOKEN_HEADER]: host.token };
+  const data = { name: 'Over host ssh', engine: 'postgresql', host: 'db', port: 5432, user: 'app', sshHost: 'bastion', sshAuth: 'system' };
+  expect((await request.post(host.api + API_PATHS.connections, { headers, data })).ok()).toBe(true);
+  await open(page, host.url, host, '&prompt=host');
+  const path = process.env.PATH;
+  process.env.PATH = `${testInfo.outputDir}:${path}`;
+  try {
+    await explorer(page).getByRole('button', { name: 'Connect Over host ssh', exact: true }).click();
+    const password = page.getByRole('dialog', { name: 'Password for app@db' });
+    await password.getByLabel('Password').fill('secret');
+    await password.getByRole('button', { name: 'Connect' }).click();
+    const pin = page.getByRole('dialog', { name: 'Enter PIN for ED25519-SK key' });
+    await expect(pin).toHaveCount(1);
+    await expect(page.locator('#prompt').getByRole('dialog', { name: 'Enter PIN for ED25519-SK key' })).toHaveCount(1);
+    await expect(explorer(page).getByRole('dialog', { name: 'Enter PIN for ED25519-SK key' })).toHaveCount(0);
+    await pin.getByRole('button', { name: 'Cancel' }).click();
+    await expect(pin).toHaveCount(0);
+  } finally {
+    process.env.PATH = path;
   }
 });
