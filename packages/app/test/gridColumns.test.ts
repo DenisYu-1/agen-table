@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { matchingColumns, nearestShown, shownPlaces } from '../src/gridColumns.ts';
+import { hiddenColumns, matchingColumns, nearestShown, pruneHidden, shownPlaces } from '../src/gridColumns.ts';
 
 describe('shownPlaces', () => {
   it('leaves out the hidden columns and keeps the order', () => {
@@ -35,5 +35,24 @@ describe('matchingColumns', () => {
   });
   it('is all of them for no text', () => {
     expect(matchingColumns(names, '')).toEqual([0, 1, 2, 3]);
+  });
+});
+
+describe('hiddenColumns', () => {
+  it('numbers the columns of the data whose keys are hidden', () => {
+    expect(hiddenColumns(['a', 'b', 'c'], ['c', 'a', 'gone'])).toEqual(new Set([0, 2]));
+    expect(hiddenColumns(['a'], undefined)).toEqual(new Set());
+  });
+});
+
+describe('pruneHidden', () => {
+  it('drops the keys of columns that are gone', () => {
+    expect(pruneHidden(['a', 'old'], ['a', 'b'])).toEqual(['a']);
+  });
+  it('is undefined when none is left, and the same list when none is gone', () => {
+    expect(pruneHidden(['old'], ['a'])).toBeUndefined();
+    const same = ['a'];
+    expect(pruneHidden(same, ['a', 'b'])).toBe(same);
+    expect(pruneHidden(undefined, ['a'])).toBeUndefined();
   });
 });

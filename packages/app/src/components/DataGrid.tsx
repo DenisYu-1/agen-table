@@ -15,7 +15,7 @@ import {
   type PointerEvent,
 } from 'react';
 import { fromPickerValue, insertOf, isNewRow, newRow, toPickerValue, uuidText, type Picker } from '../gridEdits.ts';
-import { nearestShown, shownPlaces } from '../gridColumns.ts';
+import { hiddenColumns as hiddenColumnsOf, nearestShown, shownPlaces } from '../gridColumns.ts';
 import { copied, moveSelection, pasted, selectedRange, toTsv, valueView, type Cell, type Selection } from '../gridModel.ts';
 import { MAC } from '../platform.ts';
 import { CellMenu, CellMenuItem } from './CellMenu.tsx';
@@ -382,7 +382,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   const keys = useMemo(() => columnKeys(columns), [columns]);
   const allPlaces = useMemo(() => placesOf(columns, order), [columns, order]);
   const hiddenKey = JSON.stringify(hidden ?? []);
-  const hiddenColumns = useMemo(() => new Set(keys.flatMap((key, column) => (hidden?.includes(key) ? [column] : []))), [keys, hidden]);
+  const hiddenColumns = useMemo(() => hiddenColumnsOf(keys, hidden), [keys, hidden]);
   /** The Hidden columns are not drawn: every place below is a place shown. */
   const places = useMemo(() => shownPlaces(allPlaces, hiddenColumns), [allPlaces, hiddenColumns]);
   const last = { row: rowCount - 1, col: places.length - 1 };
@@ -392,7 +392,7 @@ export function DataGrid({ label, columns, rowCount, rowAt, onView, onSort, sort
   if (hiddenSeen !== hiddenKey) {
     setHiddenSeen(hiddenKey);
     if (selection) {
-      const before = shownPlaces(allPlaces, new Set(keys.flatMap((key, column) => ((JSON.parse(hiddenSeen) as string[]).includes(key) ? [column] : []))));
+      const before = shownPlaces(allPlaces, hiddenColumnsOf(keys, JSON.parse(hiddenSeen) as string[]));
       const follow = ({ row, col }: Cell): Cell | undefined => {
         const column = before[col];
         const moved = column === undefined ? undefined : nearestShown(allPlaces, hiddenColumns, column);

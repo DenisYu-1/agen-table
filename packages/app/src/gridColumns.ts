@@ -22,3 +22,15 @@ export function matchingColumns(names: string[], text: string): number[] {
   const wanted = text.trim().toLowerCase();
   return names.flatMap((name, at) => (name.toLowerCase().includes(wanted) ? [at] : []));
 }
+
+/** The columns of the data, by number, whose keys are in `hidden`. */
+export const hiddenColumns = (keys: string[], hidden: readonly string[] | undefined): Set<number> =>
+  new Set(keys.flatMap((key, column) => (hidden?.includes(key) ? [column] : [])));
+
+/** `hidden` without the keys of columns that are not in `keys` any more (renamed or dropped); undefined when none is left. */
+export function pruneHidden(hidden: string[] | undefined, keys: string[]): string[] | undefined {
+  if (!hidden) return undefined;
+  const kept = hidden.filter((key) => keys.includes(key));
+  if (kept.length === hidden.length) return hidden;
+  return kept.length ? kept : undefined;
+}

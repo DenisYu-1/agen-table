@@ -179,3 +179,13 @@ test('hiding follows the selection, Copy and Export skip Hidden columns, WHERE a
   await expect(page.getByRole('status', { name: 'Pending changes' })).toHaveText('No pending changes');
   expect(await databases.query('sqlite', `SELECT id, name, note FROM ${TABLE} WHERE name = 'fresh'`)).toEqual([{ id: 4, name: 'fresh', note: null }]);
 });
+
+test('Alt+F12 does not open the Columns modal over another dialog', async ({ page, server, databases }) => {
+  await openTable(page, server, 'sqlite', databases, TABLE);
+  await page.getByRole('button', { name: 'Go to' }).click();
+  const goTo = page.getByRole('dialog', { name: 'Go to' });
+  await expect(goTo).toBeVisible();
+  await page.keyboard.press('Alt+F12');
+  await expect(modal(page)).toHaveCount(0);
+  await expect(goTo).toBeVisible();
+});

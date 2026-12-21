@@ -14,6 +14,7 @@ import { errorText, explorerPath, type FetchJson } from '../api.ts';
 import type { Item } from '../home.ts';
 import { addToFilter, cellCondition, constraintsOf, followedQuery, followWhere, uuidFilter } from '../gridModel.ts';
 import { isNotConnected } from '../reconnect.ts';
+import { pruneHidden } from '../gridColumns.ts';
 import { NotConnected, useReconnect } from './useReconnect.tsx';
 import {
   isBinaryType,
@@ -398,7 +399,8 @@ export function TableTab(props: Props) {
     const open = (event: globalThis.KeyboardEvent) => {
       if (event.altKey && event.key === 'F12' && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
         event.preventDefault();
-        if (columns.length) setChoosing(true);
+        // Not over another dialog, which holds the keys.
+        if (columns.length && !document.querySelector('dialog[open]')) setChoosing(true);
       }
     };
     window.addEventListener('keydown', open);
@@ -411,6 +413,10 @@ export function TableTab(props: Props) {
       return { key: keys[column]!, name, ...(type && { type }), hidden: !!hidden?.includes(keys[column]!) };
     });
   }, [marked, order, hidden]);
+  // The keys of renamed or dropped columns are let go.
+  useEffect(() => {
+    if (marked.length) setHidden((now) => pruneHidden(now, columnKeys(marked)));
+  }, [marked]);
   const hiddenCount = columnItems.filter((column) => column.hidden).length;
   const toggleColumn = (key: string) =>
     setHidden((now) => {
