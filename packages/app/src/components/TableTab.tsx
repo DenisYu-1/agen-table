@@ -26,6 +26,7 @@ import {
 } from '../gridEdits.ts';
 import { DataGrid, type ColumnWidths, type GridColumn } from './DataGrid.tsx';
 import { GridEditBar } from './GridEditBar.tsx';
+import { CompletionInput } from './CompletionInput.tsx';
 import { ReviewDialog } from './ReviewDialog.tsx';
 import { useGridEditing } from './useGridEditing.ts';
 import { ExportButton } from './ExportButton.tsx';
@@ -407,6 +408,8 @@ export function TableTab(props: Props) {
     reapply(query);
   };
 
+  const columnNames = useMemo(() => structure?.columns.map(({ name }) => name) ?? columns.map(({ name }) => name), [structure, columns]);
+
   const submit = (event: KeyboardEvent) => {
     if (event.key !== 'Enter') return;
     // The dialog this may open takes the focus: the same key must not press its button.
@@ -427,26 +430,24 @@ export function TableTab(props: Props) {
       <div className="gridbar">
         <label>
           <span className="cap">WHERE</span>
-          <input
-            type="text"
-            aria-label="WHERE"
-            spellCheck={false}
-            autoComplete="off"
+          <CompletionInput
+            label="WHERE"
             value={draft.where}
-            onChange={(event) => setDraft({ ...draft, where: event.target.value })}
+            onChange={(where) => setDraft({ ...draft, where })}
             onKeyDown={submit}
+            columns={columnNames}
+            engine={item.connection.engine}
           />
         </label>
         <label>
           <span className="cap">ORDER BY</span>
-          <input
-            type="text"
-            aria-label="ORDER BY"
-            spellCheck={false}
-            autoComplete="off"
+          <CompletionInput
+            label="ORDER BY"
             value={draft.orderBy}
-            onChange={(event) => setDraft({ ...draft, orderBy: event.target.value })}
+            onChange={(orderBy) => setDraft({ ...draft, orderBy })}
             onKeyDown={submit}
+            columns={columnNames}
+            engine={item.connection.engine}
           />
         </label>
         <button type="button" className="btn btn-sm" onClick={() => reapply(draft)} disabled={loading}>
