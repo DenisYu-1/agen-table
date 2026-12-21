@@ -393,3 +393,4 @@
 .agentable .collist li[aria-selected="true"] { background: var(--color-surface); }
 .agentable .collist li.hidden-column { opacity: 0.5; }
 .agentable .collist li .ty { margin-left: auto; opacity: 0.7; }
+.agentable .collist li input[type="checkbox"] { margin: 0; align-self: center; flex: none; }
