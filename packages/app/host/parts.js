@@ -8,6 +8,7 @@ import {
   createAgentableStore,
   createFetchJson,
   Explorer,
+  SshPrompt,
   TableTab,
 } from '../../../dist/library/package/react.js';
 import '../../../dist/library/package/style.css';
@@ -164,6 +165,8 @@ function Host() {
         ),
       ),
     ),
+    // A host that draws what the system `ssh` asks itself, once, outside the parts.
+    params.get('prompt') === 'host' && h('div', { id: 'prompt' }, h(SshPrompt, { store })),
     h('output', { style: { whiteSpace: 'pre' } }, heard.join('\n')),
   );
 }

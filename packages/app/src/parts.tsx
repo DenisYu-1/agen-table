@@ -66,6 +66,9 @@ export type OpenTableCallback = (connectionId: string, schema: string, table: st
 /** The mounted parts of each store, oldest first: only the first shows what the system `ssh` asks. */
 const promptOwners = new WeakMap<AgentableStore, symbol[]>();
 const promptListeners = new Set<() => void>();
+/** Stores whose host mounts `SshPrompt`: their parts draw no prompt of their own. */
+const hostPrompts = new WeakMap<AgentableStore, number>();
+const notifyPrompts = () => promptListeners.forEach((listener) => listener());
 
 function useOwnsSshPrompt(store: AgentableStore) {
   const [me] = useState(() => Symbol('part'));
@@ -80,7 +83,29 @@ function useOwnsSshPrompt(store: AgentableStore) {
       promptListeners.forEach((listener) => listener());
     };
   }, [store, me]);
-  return promptOwners.get(store)?.[0] === me;
+  return !hostPrompts.get(store) && promptOwners.get(store)?.[0] === me;
+}
+
+/**
+ * What the system `ssh` asks (a PIN, a passphrase, a touch) for a store, drawn once by the host, wherever it
+ * mounts this. While it is mounted the parts of the store draw no prompt, so the question never sits in a part
+ * that is hidden or kept away. Without it, the oldest mounted part draws it.
+ */
+export function SshPrompt({ store, theme }: { store: AgentableStore; theme?: Theme }) {
+  const { dark } = useTheme(store.fetchJson, theme ?? 'system', undefined);
+  useEffect(() => {
+    hostPrompts.set(store, (hostPrompts.get(store) ?? 0) + 1);
+    notifyPrompts();
+    return () => {
+      hostPrompts.set(store, (hostPrompts.get(store) ?? 1) - 1);
+      notifyPrompts();
+    };
+  }, [store]);
+  return (
+    <div className={`agentable${dark ? ' dark' : ''}`}>
+      <SshPromptDialog fetchJson={store.fetchJson} />
+    </div>
+  );
 }
 
 /** The root every part draws in: it fills its box, in the host's theme. */
