@@ -32,6 +32,7 @@ import {
   type DialogStart,
 } from './components/ConnectionsDialog.tsx';
 import { ConsoleView } from './components/ConsoleView.tsx';
+import { CrossCheck } from './components/CrossCheck.tsx';
 import { SshPromptDialog } from './components/SshPromptDialog.tsx';
 import { Dialog } from './components/Dialog.tsx';
 import { ModifyTable } from './components/ModifyTable.tsx';
@@ -153,6 +154,11 @@ export interface ExplorerProps extends PartProps {
   envFile?: string;
   /** Shown in the Connections dialog in place of the library's own controls of what Agents may do. */
   accessSection?: (connection: AccessTarget) => ReactNode;
+  /**
+   * Compares this Store with other installs' when the Explorer mounts and when the Connections change, whatever
+   * `launchCrossCheck` says, and tells of differences in one line whose Review opens the Cross-check.
+   */
+  crossCheck?: boolean;
 }
 
 /** Where a menu is, and for what. */
@@ -167,7 +173,7 @@ interface Menu {
  * context menu on its rows.
  */
 export function Explorer(props: ExplorerProps) {
-  const { store, project, theme, onOpenTable, onOpenConsole, envFile, accessSection } = props;
+  const { store, project, theme, onOpenTable, onOpenConsole, envFile, accessSection, crossCheck } = props;
   const shared = useShared(store);
   const opened = useProject(store, project);
   const scope = useMemo(() => ({ project: opened.path ?? project }), [opened.path, project]);
@@ -342,6 +348,9 @@ export function Explorer(props: ExplorerProps) {
               {text}
             </p>
           ),
+      )}
+      {crossCheck && (
+        <CrossCheck notice fetchJson={store.fetchJson} connections={read} onChanged={() => store.connectionsChanged()} />
       )}
       {explorer.list && !items.length && <p className="help m-0 p-3">No connections yet.</p>}
       <ExplorerTree

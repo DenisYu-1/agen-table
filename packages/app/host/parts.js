@@ -91,6 +91,7 @@ function Host() {
           ...common,
           // The host's switches: the `.env` to import from, and its own access section in the Connections dialog.
           envFile: params.get('env') ?? undefined,
+          crossCheck: params.get('cross') === '1',
           // Its one setting is a draft of the dialog's, saved on Apply or OK and dropped on Cancel.
           accessSection: params.get('access')
             ? (connection) =>

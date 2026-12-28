@@ -22,13 +22,15 @@ interface Props {
   connections: unknown;
   /** A choice was carried out. */
   onChanged: () => void;
+  /** Drawn as one line that shows only when there is something to say; compares without being asked. */
+  notice?: boolean;
 }
 
 /** Either kind of difference, as far as a choice goes. */
 type Chosen = Pick<Difference, 'key' | 'store'>;
 
 /** Says how this Store differs from other installs' Stores, and takes a choice for each difference. */
-export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
+export function CrossCheck({ fetchJson, connections, onChanged, notice = false }: Props) {
   const [result, setResult] = useState<Result>();
   const [open, setOpen] = useState(false);
   const [error, setError] = useState('');
@@ -63,34 +65,49 @@ export function CrossCheck({ fetchJson, connections, onChanged }: Props) {
     );
   }, [fetchJson]);
   useEffect(() => {
-    if (connections && (launch || (launch === false && asked.current))) void check();
-  }, [check, connections, launch]);
+    if (connections && (notice || launch || (launch === false && asked.current))) void check();
+  }, [check, connections, launch, notice]);
 
   const all = [...(result?.differences ?? []), ...(result?.queries ?? [])];
   const count = all.length;
   const stores = [...new Set(all.map(({ store }) => store))].join(', ');
+  const said = count
+    ? `${count} difference${count === 1 ? '' : 's'} with ${stores}`
+    : taken.length
+      ? `${taken.length} copied as you chose`
+      : '';
+  const review = () => {
+    setError('');
+    setOpen(true);
+    asked.current = true;
+    void check();
+  };
 
   return (
     <>
-      <span aria-live="polite" className="help">
-        {count
-          ? `${count} difference${count === 1 ? '' : 's'} with ${stores}`
-          : taken.length
-            ? `${taken.length} copied as you chose`
-            : !!result?.notices.length && 'Not everything could be compared'}
-      </span>
-      <button
-        type="button"
-        className="btn"
-        onClick={() => {
-          setError('');
-          setOpen(true);
-          asked.current = true;
-          void check();
-        }}
-      >
-        Cross-check
-      </button>
+      {notice ? (
+        <div role="status" className={said ? 'flex flex-none items-center gap-2 px-3 py-1' : undefined}>
+          {said && (
+            <>
+              <span className="help min-w-0 flex-1 truncate" title={said}>
+                {said}
+              </span>
+              <button type="button" className="btn btn-ghost" onClick={review}>
+                Review
+              </button>
+            </>
+          )}
+        </div>
+      ) : (
+        <>
+          <span aria-live="polite" className="help">
+            {said || (!!result?.notices.length && 'Not everything could be compared')}
+          </span>
+          <button type="button" className="btn" onClick={review}>
+            Cross-check
+          </button>
+        </>
+      )}
       {open && (
         <CrossCheckDialog
           fetchJson={fetchJson}
